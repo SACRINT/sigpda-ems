@@ -1,4 +1,5 @@
 import type {
+  CycleType,
   PaecAuditCriterion,
   CronogramaRow,
   DetalleCurricularRow,
@@ -6,6 +7,7 @@ import type {
   PlanOperativoData,
 } from '@/types/paec';
 import { auditPaecPlan, type PaecUacCatalogMeta } from '@/lib/qa/paec-pmc-semantic-qa';
+import { analyzePaecTransversalChains } from '@/lib/paec/transversality-and-coverage';
 import { DIMENSIONS } from './shared';
 
 export function evaluateCriterio11(cronograma: CronogramaRow[] | null | undefined): PaecAuditCriterion {
@@ -600,6 +602,106 @@ export function evaluateCriterio18(
   return {
     id: 18,
     name: 'Metodologías activas documentadas',
+    dimension: DIMENSIONS.DIM6,
+    expectedLevel: 'Excelente (4)',
+    score,
+    status,
+    feedback,
+    evidenceFound,
+  };
+}
+
+/**
+ * Criterio 24 (P1.3): Transversalidad operativa real con cadenas de valor explícitas (≥ 3 UACs).
+ * Verifica `chainId`, `fromUac`, `input`, `deliverable`, `toUac`, ausencia de cadenas rotas
+ * y justificación explícita (`isolationJustification`) para actividades disciplinarias aisladas.
+ */
+export function evaluateCriterio24Transversality(
+  planA: PlanOperativoRow[] | null | undefined,
+  planB: PlanOperativoRow[] | null | undefined,
+  planOperativoLegacy?: PlanOperativoData | null,
+  cycleType: CycleType = 'annual'
+): PaecAuditCriterion {
+  const rowsA = planA || planOperativoLegacy?.semestreA || [];
+  const rowsB = planB || planOperativoLegacy?.semestreB || [];
+  const allRows = [...rowsA, ...rowsB];
+
+  if (allRows.length === 0) {
+    return {
+      id: 24,
+      name: 'Cadenas transversales explícitas (insumo → entregable ≥ 3 UACs)',
+      dimension: DIMENSIONS.DIM6,
+      expectedLevel: 'Excelente (4)',
+      score: 1,
+      status: 'fail',
+      feedback: 'Plan Operativo vacío: imposible verificar cadenas transversales reales entre UACs.',
+      evidenceFound: '0 actividades analizadas.',
+    };
+  }
+
+  const audit = analyzePaecTransversalChains({ planA: rowsA, planB: rowsB });
+  const minValidChains = cycleType === 'annual' && rowsA.length > 0 && rowsB.length > 0 ? 2 : 1;
+
+  if (!audit.hasStructuredFields) {
+    return {
+      id: 24,
+      name: 'Cadenas transversales explícitas (insumo → entregable ≥ 3 UACs)',
+      dimension: DIMENSIONS.DIM6,
+      expectedLevel: 'Excelente (4)',
+      score: 1,
+      status: 'fail',
+      feedback:
+        'No se declaran cadenas transversales operativas (chainId, fromUac, input, deliverable, toUac). Las actividades aparecen aisladas en paralelo sin flujo comprobable de insumos entre asignaturas.',
+      evidenceFound: `0 cadenas estructuradas en ${audit.totalActivities} actividades.`,
+    };
+  }
+
+  let score = 1;
+  let status: 'pass' | 'warning' | 'fail' = 'fail';
+  let feedback =
+    `No existe ninguna cadena transversal válida de ≥ 3 UACs distintas (${audit.brokenChainsCount} cadena(s) rota(s)). ` +
+    (audit.brokenChainDetails[0] ? `Detalle: ${audit.brokenChainDetails[0]}` : '');
+
+  if (
+    audit.validChains3PlusCount >= minValidChains &&
+    audit.brokenChainsCount === 0 &&
+    audit.chainedActivitiesPct >= 30 &&
+    audit.unjustifiedIsolatedCount === 0
+  ) {
+    score = 4;
+    status = 'pass';
+    feedback =
+      `Transversalidad operativa excelente: ${audit.validChains3PlusCount} cadena(s) válidas de ≥ 3 UACs sin rupturas, ` +
+      `${audit.chainedActivitiesPct}% de actividades encadenadas y 0 actividades aisladas sin justificación.`;
+  } else if (
+    audit.validChains3PlusCount >= minValidChains &&
+    audit.brokenChainsCount === 0 &&
+    audit.chainedActivitiesPct >= 20
+  ) {
+    score = 3;
+    status = 'pass';
+    feedback =
+      `Transversalidad operativa válida (${audit.validChains3PlusCount} cadena(s) ≥ 3 UACs, 0 rotas). ` +
+      (audit.unjustifiedIsolatedCount > 0
+        ? `Justificar explícitamente ${audit.unjustifiedIsolatedCount} actividad(es) aislada(s) o integrarlas a una cadena.`
+        : `Aumentar el porcentaje de actividades encadenadas (actual: ${audit.chainedActivitiesPct}%, meta óptima: ≥ 30%).`);
+  } else if (audit.validChains3PlusCount >= 1) {
+    score = 2;
+    status = 'warning';
+    feedback =
+      `Transversalidad parcial: ${audit.validChains3PlusCount} cadena(s) válida(s) (mínimo esperado: ${minValidChains}), ` +
+      `${audit.brokenChainsCount} cadena(s) rota(s), ${audit.unjustifiedIsolatedCount} actividad(es) aislada(s) sin justificación.` +
+      (audit.brokenChainDetails[0] ? ` ${audit.brokenChainDetails[0]}` : '');
+  }
+
+  const evidenceFound =
+    `Cadenas válidas ≥3 UACs: ${audit.validChains3PlusCount} | Rotas: ${audit.brokenChainsCount} | ` +
+    `Encadenadas: ${audit.chainedActivitiesCount}/${audit.nonWeek16Activities} (${audit.chainedActivitiesPct}%) | ` +
+    `Aisladas justificadas/sin justificar: ${audit.justifiedIsolatedCount}/${audit.unjustifiedIsolatedCount}.`;
+
+  return {
+    id: 24,
+    name: 'Cadenas transversales explícitas (insumo → entregable ≥ 3 UACs)',
     dimension: DIMENSIONS.DIM6,
     expectedLevel: 'Excelente (4)',
     score,

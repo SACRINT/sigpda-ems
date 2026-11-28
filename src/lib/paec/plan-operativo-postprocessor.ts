@@ -10,7 +10,11 @@
  */
 
 import type { PlanOperativoRow } from '@/types/paec';
-import { uacMatches } from '@/lib/paec-context';
+import {
+  buildStableUacId,
+  paecUacMatchesStrict,
+  parsePaecWeekNumber,
+} from '@/lib/paec/transversality-and-coverage';
 import {
   normalizeQaText,
   resolveExpectedMccemsLabel,
@@ -131,8 +135,9 @@ export interface SanitizePaecPlanResult {
 /**
  * Post-procesa el Plan Operativo de un semestre (A o B):
  *  - Filtra fugas de paridad derivadas del catálogo/mapeo
- *  - Elimina duplicados exactos y near-duplicados (>= 0.80) fuera de Semana 16
- *  - Destila `progression` (<= 280 chars, nomenclatura MCCEMS por ciclo)
+ *  - PAEC P0.3: Deduplica estrictamente por `(uac, semana)` (NUNCA de forma global entre UACs)
+ *    y JAMÁS elimina la única actividad restante de una UAC.
+ *  - Destila `progression` (<= 280 chars, nomenclatura MCCEMS por ciclo) y preserva/ancla `uacId` + cadena.
  */
 export function sanitizePaecOperationalPlan(
   rows: PlanOperativoRow[],
@@ -144,18 +149,26 @@ export function sanitizePaecOperationalPlan(
   }
 ): SanitizePaecPlanResult {
   const { parity, cicloEscolar = '2026-2027', maxProgressionChars = PAEC_QA_THRESHOLDS.progStrictMaxChars } = options;
-  const output: PlanOperativoRow[] = [];
-  const seenNon16Normalized = new Set<string>();
-  const keptNon16Texts: string[] = [];
 
   let droppedParityCount = 0;
   let droppedDuplicateCount = 0;
   let distilledProgressionCount = 0;
 
+  // Paso 1: Filtrado por paridad + resolución estable de UAC y conteo por UAC
+  const parityValidRows: Array<{
+    row: PlanOperativoRow;
+    uacKey: string;
+    resolvedSem: number | null;
+    component: string;
+  }> = [];
+
   for (const row of rows) {
     const uacName = String(row.uac ?? '').trim();
-    const meta = uacCatalog.find((u) => uacMatches(u.uacName, uacName));
-    const resolvedSem = meta?.semester && meta.semester >= 1 && meta.semester <= 6 ? meta.semester : null;
+    const meta = uacCatalog.find((u) => paecUacMatchesStrict(u.uacName, uacName));
+    const explicitSem =
+      typeof row.semester === 'number' && row.semester >= 1 && row.semester <= 6 ? row.semester : null;
+    const resolvedSem =
+      explicitSem ?? (meta?.semester && meta.semester >= 1 && meta.semester <= 6 ? meta.semester : null);
 
     // 1. Guard de paridad (solo si conocemos el semestre en el catálogo/mapeo)
     if (resolvedSem !== null && resolvedSem % 2 !== parity) {
@@ -163,29 +176,66 @@ export function sanitizePaecOperationalPlan(
       continue;
     }
 
-    // 2. Deduplicación (exacta y near-dup >= 0.80) EXCLUYENDO Semana 16 (cierre compartido legítimo)
-    const activity = String(row.activity ?? '').trim();
-    if (!isWeek16(row.week) && activity) {
-      const normAct = normalizeQaText(activity);
-      if (seenNon16Normalized.has(normAct)) {
-        droppedDuplicateCount++;
-        continue;
-      }
-      const isNearDup = keptNon16Texts.some(
-        (prev) => sixGramOverlap(activity, prev) >= PAEC_QA_THRESHOLDS.nearDupOverlap
-      );
-      if (isNearDup) {
-        droppedDuplicateCount++;
-        continue;
-      }
-      seenNon16Normalized.add(normAct);
-      keptNon16Texts.push(activity);
-    }
-
-    // 3. Destilación de progression + nomenclatura MCCEMS
     const component = isLikelyLaboralUac(uacName, meta?.component ?? '')
       ? 'competencias_laborales'
       : meta?.component ?? 'fundamental';
+    const canonicalName = meta?.uacName || uacName;
+    const uacKey = resolvedSem !== null
+      ? buildStableUacId(resolvedSem, canonicalName, component)
+      : normalizeQaText(canonicalName);
+
+    parityValidRows.push({ row, uacKey, resolvedSem, component });
+  }
+
+  // Contar cuántas filas totales tiene cada UAC antes de deduplicar (garantía anti-borrado de UAC única)
+  const remainingByUac = new Map<string, number>();
+  for (const item of parityValidRows) {
+    remainingByUac.set(item.uacKey, (remainingByUac.get(item.uacKey) ?? 0) + 1);
+  }
+
+  // Paso 2: Deduplicación estrictamente acotada a (uacKey, semana) — NUNCA global entre UACs
+  // y NUNCA borra la última actividad restante de una UAC.
+  const output: PlanOperativoRow[] = [];
+  const seenByUacWeek = new Map<string, Set<string>>();
+  const keptByUacWeek = new Map<string, string[]>();
+
+  for (const { row, uacKey, resolvedSem, component } of parityValidRows) {
+    const activity = String(row.activity ?? '').trim();
+    const weekNum = parsePaecWeekNumber(row.week);
+    const scopeKey = `${uacKey}::w${weekNum || normalizeQaText(String(row.week ?? ''))}`;
+    const uacRemaining = remainingByUac.get(uacKey) ?? 1;
+
+    if (!isWeek16(row.week) && activity && uacRemaining > 1) {
+      const normAct = normalizeQaText(activity);
+      const seenSet = seenByUacWeek.get(scopeKey) ?? new Set<string>();
+      const keptList = keptByUacWeek.get(scopeKey) ?? [];
+
+      const isExactDup = seenSet.has(normAct);
+      const isNearDup =
+        !isExactDup &&
+        keptList.some((prev) => sixGramOverlap(activity, prev) >= PAEC_QA_THRESHOLDS.nearDupOverlap);
+
+      if (isExactDup || isNearDup) {
+        droppedDuplicateCount++;
+        remainingByUac.set(uacKey, uacRemaining - 1);
+        continue;
+      }
+
+      seenSet.add(normAct);
+      keptList.push(activity);
+      seenByUacWeek.set(scopeKey, seenSet);
+      keptByUacWeek.set(scopeKey, keptList);
+    } else if (!isWeek16(row.week) && activity) {
+      // Registrar como vista sin eliminar nunca la única actividad de la UAC
+      const seenSet = seenByUacWeek.get(scopeKey) ?? new Set<string>();
+      seenSet.add(normalizeQaText(activity));
+      seenByUacWeek.set(scopeKey, seenSet);
+      const keptList = keptByUacWeek.get(scopeKey) ?? [];
+      keptList.push(activity);
+      keptByUacWeek.set(scopeKey, keptList);
+    }
+
+    // 3. Destilación de progression + nomenclatura MCCEMS + anclaje de uacId/semester
     const rawProg = String(row.progression ?? '');
     const distilled = distillPaecProgression(rawProg, {
       semester: resolvedSem,
@@ -197,6 +247,8 @@ export function sanitizePaecOperationalPlan(
 
     output.push({
       ...row,
+      ...(resolvedSem !== null && !row.semester ? { semester: resolvedSem } : {}),
+      ...(resolvedSem !== null && !row.uacId ? { uacId: uacKey } : {}),
       progression: distilled || rawProg,
     });
   }

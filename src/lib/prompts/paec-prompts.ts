@@ -377,7 +377,16 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
    - evaluationInstrument: Instrumento técnico formativo obligatorio (Rúbrica analítica, Lista de cotejo, Guía de observación, Portafolio de evidencias, Escala estimativa).
 2. REGLA OBLIGATORIA DE CIERRE Y TRANSFERENCIA TÉCNICA (SEMANA 16):
    Las actividades de la Semana 16 del Semestre A deben concentrarse en la evaluación sumativa de fase, rendición preliminar de cuentas y la entrega del "Manual Técnico de Transferencia" para el relevo operativo con el Semestre B.
-3. COBERTURA TOTAL: Cada UAC del bloque debe tener actividades distribuidas a lo largo de las semanas que le correspondan.
+3. COBERTURA TOTAL: Cada UAC del bloque debe tener al menos una actividad real y verificable en su semana correspondiente (0 omisiones).
+4. TRANSVERSALIDAD OPERATIVA REAL (CADENAS DE VALOR DE >= 3 UACs — PAEC P1):
+   - Diseña cadenas transversales reales donde el entregable de una asignatura sea el INSUMO concreto de otra (al menos 3 UACs distintas encadenadas en orden cronológico, ej. Lengua y Comunicación I [encuestas aplicadas] -> Pensamiento Matemático I [tablas y gráficas estadísticas] -> Ciencias Naturales I [diagnóstico técnico o prototipo]).
+   - Incluye en CADA objeto de actividad estos campos estructurados:
+     - "chainId": Identificador de cadena (ej. "CAD-A1", "CAD-A2") cuando la actividad forma parte de una cadena transversal (omite o deja vacío solo si es actividad independiente).
+     - "fromUac": Nombre exacto de la UAC proveedora que entrega el insumo (o "Inicio de cadena" si es el primer eslabón).
+     - "input": Insumo concreto recibido de "fromUac" (ej. "Base de datos de 80 encuestas domiciliarias aplicadas").
+     - "deliverable": Producto/entregable tangible que esta UAC entrega a la siguiente (ej. "Tablas estadísticas y gráficas de consumo hídrico por barrio").
+     - "toUac": Nombre exacto de la UAC receptora que consumirá "deliverable" en una semana igual o posterior (o "Cierre de cadena / Feria" si cierra la cadena).
+     - "isolationJustification": OBLIGATORIO si la actividad NO pertenece a una cadena transversal (y no es Semana 16): explica brevemente por qué es pedagógicamente independiente (PROHIBIDO dejar actividades aisladas sin justificación).
 
 Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estructura exacta:
 [
@@ -389,7 +398,12 @@ Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estr
     "strategy": "Aprendizaje-Servicio (ApS)",
     "week": "Semana 2",
     "responsibles": "Estudiantes de ${uacBlock[0]?.semester || 1}.° Semestre y Docente Titular",
-    "evaluationInstrument": "Rúbrica analítica de desempeño en campo"
+    "evaluationInstrument": "Rúbrica analítica de desempeño en campo",
+    "chainId": "CAD-A1",
+    "fromUac": "Inicio de cadena",
+    "input": "Guía comunitaria del diagnóstico territorial",
+    "deliverable": "Registro tabulado de encuestas aplicadas en campo",
+    "toUac": "${uacBlock[1]?.uacName || 'Pensamiento Matemático I'}"
   }
 ]`;
 }
@@ -445,7 +459,16 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
    - evaluationInstrument: Instrumento técnico formativo obligatorio (Rúbrica analítica, Lista de cotejo, Guía de observación, Portafolio de evidencias, Escala estimativa).
 2. REGLA OBLIGATORIA DE FERIA COMUNITARIA Y CIERRE SOCIAL (SEMANA 16):
    Las actividades de la Semana 16 del Semestre B deben consagrarse a la gran Feria Escolar Comunitaria, socialización pública de resultados, aplicación del cuestionario POST a las familias y entrega formal del proyecto a las autoridades locales.
-3. COBERTURA TOTAL: Cada UAC del bloque debe aparecer al menos una vez en su fase operativa.
+3. COBERTURA TOTAL: Cada UAC del bloque debe aparecer al menos una vez con actividad situada real en su fase operativa (0 omisiones).
+4. TRANSVERSALIDAD OPERATIVA REAL (CADENAS DE VALOR DE >= 3 UACs — PAEC P1):
+   - Diseña cadenas transversales reales donde el entregable de una UAC sea el INSUMO concreto de otra (al menos 3 UACs distintas encadenadas en orden cronológico, ej. UAC 1 [datos/diseño] -> UAC 2 [prototipo/análisis] -> UAC 3 [validación/difusión comunitaria]).
+   - Incluye en CADA actividad los campos estructurados:
+     - "chainId": Identificador de cadena (ej. "CAD-B1", "CAD-B2") cuando participa en una cadena transversal.
+     - "fromUac": Nombre exacto de la UAC proveedora del insumo (o "Inicio de cadena" si abre la cadena).
+     - "input": Insumo concreto recibido de "fromUac".
+     - "deliverable": Entregable concreto producido por esta UAC para la siguiente.
+     - "toUac": Nombre exacto de la UAC receptora en semana igual o posterior (o "Feria Comunitaria / Cierre de cadena").
+     - "isolationJustification": OBLIGATORIO si la actividad no pertenece a una cadena transversal (y no es Semana 16): explica por qué opera de forma independiente.
 
 Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estructura exacta:
 [
@@ -457,7 +480,12 @@ Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estr
     "strategy": "Aprendizaje Basado en Proyectos (ABP)",
     "week": "Semana 4",
     "responsibles": "Estudiantes de ${uacBlock[0]?.semester || 2}.° Semestre y Docente Titular",
-    "evaluationInstrument": "Lista de cotejo de montaje e instalación"
+    "evaluationInstrument": "Lista de cotejo de montaje e instalación",
+    "chainId": "CAD-B1",
+    "fromUac": "Inicio de cadena",
+    "input": "Manual Técnico de Transferencia del Semestre A",
+    "deliverable": "Estaciones piloto instaladas con registro técnico inicial",
+    "toUac": "${uacBlock[1]?.uacName || 'Ciencias Naturales, Experimentales y Tecnología II'}"
   }
 ]`;
 }

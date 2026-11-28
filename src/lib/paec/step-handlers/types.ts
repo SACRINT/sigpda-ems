@@ -1,4 +1,4 @@
-import type { PlanOperativoRow } from '@/types/paec';
+import type { PaecFailedChunkDetail, PlanOperativoRow } from '@/types/paec';
 import type { getPaecProjectById } from '@/lib/db';
 
 export type PaecDbProject = NonNullable<Awaited<ReturnType<typeof getPaecProjectById>>>;
@@ -17,7 +17,14 @@ export interface PaecStepHandlerResult {
   fieldName: string;
   userPrompt: string;
   stepResultData: object | null;
-  errorResponse?: { error: string; status: number };
+  errorResponse?: {
+    error: string;
+    status: number;
+    incomplete?: boolean;
+    retryRequired?: boolean;
+    failedChunks?: PaecFailedChunkDetail[];
+    missingUacs?: string[];
+  };
 }
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

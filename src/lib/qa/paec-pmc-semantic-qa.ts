@@ -14,7 +14,12 @@
 
 import { PMC_NOMBRES_CATEGORIAS, normalizePmcCategoria } from '@/lib/constants/pmc-categorias';
 import { uacMatches } from '@/lib/paec-context';
+import {
+  analyzePaecTransversalChains,
+  paecUacMatchesStrict,
+} from '@/lib/paec/transversality-and-coverage';
 import { findForbiddenPlatformTerms } from '@/lib/qa/forbidden-terms';
+import type { PlanOperativoRow } from '@/types/paec';
 
 export const PLACEHOLDER_RE =
   /\b(sin registro|lorem|ipsum|tbd|n\/a|pendiente de definir|por definir)\b|\[POR DEFINIR/i;
@@ -66,12 +71,19 @@ export interface PaecPlanRowLike {
   phase?: unknown;
   activity?: unknown;
   uac?: unknown;
+  uacId?: unknown;
   progression?: unknown;
   strategy?: unknown;
   week?: unknown;
   responsibles?: unknown;
   evaluationInstrument?: unknown;
   semester?: unknown;
+  chainId?: unknown;
+  fromUac?: unknown;
+  input?: unknown;
+  deliverable?: unknown;
+  toUac?: unknown;
+  isolationJustification?: unknown;
 }
 
 export interface AuditPaecPlanOptions {
@@ -79,8 +91,10 @@ export interface AuditPaecPlanOptions {
   parity: 1 | 0;
   cicloEscolar?: string;
   label?: string;
-  /** En modo estricto (nueva generación), progression >280 y nomenclatura MCCEMS suben a FAIL */
+  /** En modo estricto (nueva generación), progression >280, nomenclatura MCCEMS, UAC faltante y cadenas rotas suben a FAIL */
   strict?: boolean;
+  /** Permite forzar/anular FAIL por UAC mapeada faltante independientemente de strict (default: Boolean(strict)) */
+  failOnMissingUac?: boolean;
 }
 
 export function normalizeQaText(s = ''): string {
@@ -411,13 +425,21 @@ export function auditPaecPlan(
     }
   }
 
-  // 5. Cobertura de UACs del mapeo filtradas por la paridad del semestre
+  // 5. Cobertura exacta de UACs del mapeo filtradas por la paridad del semestre (P0.1)
   const parityCatalog = uacCatalog.filter((u) => u.semester >= 1 && u.semester % 2 === parity);
   const planUacNames = rows.map((r) => String(r.uac ?? '').trim()).filter(Boolean);
+  const enforceMissingAsFail = options.failOnMissingUac ?? strict;
+  let missingUacCount = 0;
   for (const mapped of parityCatalog) {
-    const covered = planUacNames.some((u) => uacMatches(u, mapped.uacName));
+    const covered = planUacNames.some((u) => paecUacMatchesStrict(u, mapped.uacName));
     if (!covered) {
-      warns.push(`UAC mapeada (sem ${mapped.semester}) sin actividad en Semestre ${parity === 1 ? 'A' : 'B'}: ${mapped.uacName}`);
+      missingUacCount++;
+      const msg = `UAC mapeada (sem ${mapped.semester}) sin actividad en Semestre ${parity === 1 ? 'A' : 'B'}: ${mapped.uacName}`;
+      if (enforceMissingAsFail) {
+        fails.push(msg);
+      } else {
+        warns.push(msg);
+      }
     }
   }
 
@@ -428,6 +450,22 @@ export function auditPaecPlan(
     .join(' ');
   if (w16Text && !CLOSURE_RE.test(w16Text)) {
     warns.push('Semana 16 sin hito explícito de cierre/feria/transferencia');
+  }
+
+  // 7. Auditoría de cadenas transversales explícitas (P1.3)
+  const chainAudit = analyzePaecTransversalChains(
+    parity === 1
+      ? { planA: rows as unknown as PlanOperativoRow[] }
+      : { planB: rows as unknown as PlanOperativoRow[] }
+  );
+  if (chainAudit.hasStructuredFields && chainAudit.brokenChainsCount > 0) {
+    for (const detail of chainAudit.brokenChainDetails) {
+      if (strict) {
+        fails.push(`transversalidad rota: ${detail}`);
+      } else {
+        warns.push(`transversalidad rota: ${detail}`);
+      }
+    }
   }
 
   return {
@@ -442,6 +480,9 @@ export function auditPaecPlan(
       noActionCount,
       rawProgCount,
       nearDupCount,
+      missingUacCount,
+      validChains3Plus: chainAudit.validChains3PlusCount,
+      brokenChainsCount: chainAudit.brokenChainsCount,
     },
   };
 }

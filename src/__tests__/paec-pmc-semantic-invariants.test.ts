@@ -136,7 +136,9 @@ describe('PAEC / PMC Semantic QA Invariants (Fase A)', () => {
   describe('PAEC Plan Operativo invariants', () => {
     it('passes a clean 16-week Semestre A plan with operational nominalizations', () => {
       const rows = make16WeekPaecPlan();
-      const res = auditPaecPlan(rows, SAMPLE_CATALOG, {
+      // Catálogo exacto de paridad 1 cubierto por el fixture base (P0.1: en strict, faltar una UAC mapeada es FAIL)
+      const coveredCatalog = SAMPLE_CATALOG.filter((u) => u.semester <= 3);
+      const res = auditPaecPlan(rows, coveredCatalog, {
         parity: 1,
         cicloEscolar: '2026-2027',
         strict: true,

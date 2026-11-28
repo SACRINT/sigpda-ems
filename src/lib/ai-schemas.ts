@@ -257,10 +257,24 @@ export const PaecPaso5Schema = z.preprocess((input: unknown) => {
   return input;
 }, z.array(DetalleCurricularRowSchema).min(1, 'Debe incluir al menos un registro de articulación curricular'));
 
-// PASO 6: Plan Operativo Detallado (8 Columnas)
+// PASO 6: Plan Operativo Detallado (8 Columnas + Cadena de Valor Transversal PAEC P1)
 export const PlanOperativoRowSchema = z.preprocess((val: unknown) => {
   if (val && typeof val === 'object') {
     const v = val as Record<string, unknown>;
+    const optStr = (...keys: string[]): string | undefined => {
+      for (const k of keys) {
+        const raw = v[k];
+        if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim();
+      }
+      return undefined;
+    };
+    const rawSem = v.semester ?? v.semestre;
+    const parsedSem =
+      typeof rawSem === 'number' && Number.isFinite(rawSem)
+        ? rawSem
+        : typeof rawSem === 'string' && /^\d+$/.test(rawSem.trim())
+          ? Number(rawSem.trim())
+          : undefined;
     return {
       phase: String(v.phase || v.fase || ''),
       activity: String(v.activity || v.actividad || ''),
@@ -268,8 +282,18 @@ export const PlanOperativoRowSchema = z.preprocess((val: unknown) => {
       progression: String(v.progression || v.progresion || v.proposito || ''),
       strategy: String(v.strategy || v.estrategia || ''),
       week: String(v.week || v.semana || ''),
-      responsibles: String(v.responsibles || v.responsible || v.responsable || ''),
+      responsibles: String(v.responsibles || v.responsible || v.responsables || v.responsable || ''),
       evaluationInstrument: String(v.evaluationInstrument || v.instrumento || v.evaluacion || ''),
+      ...(optStr('uacId') ? { uacId: optStr('uacId') } : {}),
+      ...(parsedSem !== undefined && parsedSem >= 1 && parsedSem <= 6 ? { semester: parsedSem } : {}),
+      ...(optStr('chainId', 'cadenaId', 'idCadena') ? { chainId: optStr('chainId', 'cadenaId', 'idCadena') } : {}),
+      ...(optStr('fromUac', 'uacProveedora', 'uacOrigen') ? { fromUac: optStr('fromUac', 'uacProveedora', 'uacOrigen') } : {}),
+      ...(optStr('input', 'insumo', 'insumoRecibido') ? { input: optStr('input', 'insumo', 'insumoRecibido') } : {}),
+      ...(optStr('deliverable', 'entregable', 'productoEntregable') ? { deliverable: optStr('deliverable', 'entregable', 'productoEntregable') } : {}),
+      ...(optStr('toUac', 'uacReceptora', 'uacDestino') ? { toUac: optStr('toUac', 'uacReceptora', 'uacDestino') } : {}),
+      ...(optStr('isolationJustification', 'justificacionAislada', 'justificacionIndependiente')
+        ? { isolationJustification: optStr('isolationJustification', 'justificacionAislada', 'justificacionIndependiente') }
+        : {}),
     };
   }
   return val;
@@ -282,6 +306,14 @@ export const PlanOperativoRowSchema = z.preprocess((val: unknown) => {
   week: z.string().min(1, 'Semana de aplicación requerida'),
   responsibles: z.string().min(1, 'Docente o responsable requerido'),
   evaluationInstrument: z.string().min(1, 'Instrumento de evaluación requerido'),
+  uacId: z.string().optional(),
+  semester: z.number().int().min(1).max(6).optional(),
+  chainId: z.string().optional(),
+  fromUac: z.string().optional(),
+  input: z.string().optional(),
+  deliverable: z.string().optional(),
+  toUac: z.string().optional(),
+  isolationJustification: z.string().optional(),
 }));
 
 export const PaecPaso6BlockSchema = z.preprocess((input: unknown) => {

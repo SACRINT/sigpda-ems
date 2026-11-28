@@ -1,5 +1,6 @@
 import {
   getProgramsCatalogForPaec,
+  markPaecProjectIncomplete,
   updatePaecProjectStep,
 } from '@/lib/db';
 import {
@@ -11,11 +12,12 @@ import { generateWithRotation } from '@/lib/ai-provider';
 import { logger } from '@/lib/logger';
 import { parseAIResponse } from '@/lib/ai-response-parser';
 import { PaecPaso6BlockSchema } from '@/lib/ai-schemas';
-import type { MapeoRow, PlanOperativoRow } from '@/types/paec';
+import type { MapeoRow, PaecFailedChunkDetail, PlanOperativoRow } from '@/types/paec';
 import {
   isLikelyLaboralUac,
   sanitizePaecOperationalPlan,
 } from '@/lib/paec/plan-operativo-postprocessor';
+import { buildPaecUacCoverageLedger } from '@/lib/paec/transversality-and-coverage';
 import { SCHOOL_YEAR } from '@/lib/config';
 import { sleep, type LegacyPlanOperativo, type PaecStepHandlerContext, type PaecStepHandlerResult } from './types';
 
@@ -59,7 +61,7 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
         }
 
         const allRowsSemA: PlanOperativoRow[] = [];
-        const failedChunks: { block: number; error: string }[] = [];
+        const failedChunks: PaecFailedChunkDetail[] = [];
 
         for (let i = 0; i < chunks.length; i++) {
           const blockNum = i + 1;
@@ -110,9 +112,9 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
               allRowsSemA.push(...blockRows);
               chunkSuccess = true;
 
-              // Checkpoint parcial en BD
-              await updatePaecProjectStep(id, teacherId, 6, 'fase3_plan_operativo_a', allRowsSemA);
-              logger.info(`[PAEC-Step6] Checkpoint guardado tras bloque ${blockNum}/${chunks.length} (${allRowsSemA.length} filas acumuladas).`);
+              // Checkpoint parcial en BD sin marcar como completo hasta terminar todos los chunks
+              await markPaecProjectIncomplete(id, teacherId, 6, 'fase3_plan_operativo_a', allRowsSemA);
+              logger.info(`[PAEC-Step6] Checkpoint parcial guardado tras bloque ${blockNum}/${chunks.length} (${allRowsSemA.length} filas acumuladas).`);
             } catch (err: unknown) {
               attempt++;
               const errMsg = err instanceof Error ? err.message : String(err);
@@ -123,6 +125,7 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
               } else {
                 failedChunks.push({
                   block: blockNum,
+                  uacs: chunks[i].map((u) => u.uacName),
                   error: errMsg,
                 });
               }
@@ -130,11 +133,29 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
           }
         }
 
-        if (allRowsSemA.length === 0 && failedChunks.length > 0) {
-          throw new Error(`Fallo al generar el Plan Semestre A: ${failedChunks.map((f) => `Bloque ${f.block} (${f.error})`).join(', ')}`);
+        // PAEC P0.2: Cualquier fallo parcial de chunk es FATAL para completitud -> guardar estado `incomplete` y exigir reintento
+        if (failedChunks.length > 0) {
+          await markPaecProjectIncomplete(id, teacherId, 6, 'fase3_plan_operativo_a', allRowsSemA);
+          const missingFromChunks = failedChunks.flatMap((f) => f.uacs);
+          logger.error(
+            `[PAEC-Step6] Generación incompleta Semestre A: ${failedChunks.length}/${chunks.length} bloque(s) fallaron. Proyecto marcado como incomplete.`
+          );
+          return {
+            fieldName,
+            userPrompt,
+            stepResultData: null,
+            errorResponse: {
+              error: `El Plan Operativo Semestre A quedó incompleto: fallaron ${failedChunks.length} de ${chunks.length} bloque(s) (${failedChunks.map((f) => `Bloque ${f.block}`).join(', ')}). Reintenta el Paso 6 para completar el 100% de las UACs.`,
+              status: 502,
+              incomplete: true,
+              retryRequired: true,
+              failedChunks,
+              missingUacs: missingFromChunks,
+            },
+          };
         }
 
-        // Fase C: Post-procesado determinista (paridad impar, dedupe excluyendo Sem 16, destilación progression y MCCEMS)
+        // Fase C + P0.3: Post-procesado determinista (paridad impar, dedupe acotado por UAC/semana, destilación progression y MCCEMS)
         const catalogMetaA = mapeo.map((m) => {
           const catMatch = matchCurricularContent(m.uacName, Number(m.semester), allUacsStep6);
           return {
@@ -153,6 +174,31 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
         logger.info(
           `[PAEC-Step6] Post-procesado Semestre A: ${sanitizedA.rows.length} filas (paridad descartada=${sanitizedA.droppedParityCount}, dedupe=${sanitizedA.droppedDuplicateCount}, progression destiladas=${sanitizedA.distilledProgressionCount}).`
         );
+
+        // PAEC P0.1: Verificar cobertura 100% exacta de las UACs esperadas de Semestre A antes de aceptar el paso
+        const ledgerA = buildPaecUacCoverageLedger({
+          activeUacs: uacListA.map((u) => ({ uacName: u.uacName, semester: u.semester })),
+          mapeo,
+          planA: sanitizedA.rows,
+          cycleType: 'A',
+        });
+        if (ledgerA.missingFromPlanA.length > 0) {
+          await markPaecProjectIncomplete(id, teacherId, 6, 'fase3_plan_operativo_a', sanitizedA.rows);
+          const missingNames = ledgerA.missingFromPlanA.map((m) => `${m.uacName} (${m.semester}°)`);
+          logger.error(`[PAEC-Step6] Cobertura incompleta Semestre A: faltan ${missingNames.length} UAC(s): ${missingNames.join(', ')}`);
+          return {
+            fieldName,
+            userPrompt,
+            stepResultData: null,
+            errorResponse: {
+              error: `El Plan Operativo Semestre A quedó incompleto: faltan actividades para ${missingNames.length} UAC(s) activa(s): ${missingNames.join(', ')}. Reintenta el Paso 6.`,
+              status: 422,
+              incomplete: true,
+              retryRequired: true,
+              missingUacs: missingNames,
+            },
+          };
+        }
 
         // Sincronizar también con la estructura legacy fase2_plan_operativo
         const existingSemB = project.fase3_plan_operativo_b || (project.fase2_plan_operativo as LegacyPlanOperativo | undefined)?.semestreB || [];
@@ -201,7 +247,7 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
         }
 
         const allRowsSemB: PlanOperativoRow[] = [];
-        const failedChunks: { block: number; error: string }[] = [];
+        const failedChunks: PaecFailedChunkDetail[] = [];
 
         for (let i = 0; i < chunks.length; i++) {
           const blockNum = i + 1;
@@ -252,9 +298,9 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
               allRowsSemB.push(...blockRows);
               chunkSuccess = true;
 
-              // Checkpoint parcial en BD
-              await updatePaecProjectStep(id, teacherId, 7, 'fase3_plan_operativo_b', allRowsSemB);
-              logger.info(`[PAEC-Step7] Checkpoint guardado tras bloque ${blockNum}/${chunks.length} (${allRowsSemB.length} filas acumuladas).`);
+              // Checkpoint parcial en BD sin marcar como completo hasta terminar todos los chunks
+              await markPaecProjectIncomplete(id, teacherId, 7, 'fase3_plan_operativo_b', allRowsSemB);
+              logger.info(`[PAEC-Step7] Checkpoint parcial guardado tras bloque ${blockNum}/${chunks.length} (${allRowsSemB.length} filas acumuladas).`);
             } catch (err: unknown) {
               attempt++;
               const errMsg = err instanceof Error ? err.message : String(err);
@@ -265,6 +311,7 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
               } else {
                 failedChunks.push({
                   block: blockNum,
+                  uacs: chunks[i].map((u) => u.uacName),
                   error: errMsg,
                 });
               }
@@ -272,11 +319,29 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
           }
         }
 
-        if (allRowsSemB.length === 0 && failedChunks.length > 0) {
-          throw new Error(`Fallo al generar el Plan Semestre B: ${failedChunks.map((f) => `Bloque ${f.block} (${f.error})`).join(', ')}`);
+        // PAEC P0.2: Cualquier fallo parcial de chunk es FATAL para completitud -> guardar estado `incomplete` y exigir reintento
+        if (failedChunks.length > 0) {
+          await markPaecProjectIncomplete(id, teacherId, 7, 'fase3_plan_operativo_b', allRowsSemB);
+          const missingFromChunks = failedChunks.flatMap((f) => f.uacs);
+          logger.error(
+            `[PAEC-Step7] Generación incompleta Semestre B: ${failedChunks.length}/${chunks.length} bloque(s) fallaron. Proyecto marcado como incomplete.`
+          );
+          return {
+            fieldName,
+            userPrompt,
+            stepResultData: null,
+            errorResponse: {
+              error: `El Plan Operativo Semestre B quedó incompleto: fallaron ${failedChunks.length} de ${chunks.length} bloque(s) (${failedChunks.map((f) => `Bloque ${f.block}`).join(', ')}). Reintenta el Paso 7 para completar el 100% de las UACs.`,
+              status: 502,
+              incomplete: true,
+              retryRequired: true,
+              failedChunks,
+              missingUacs: missingFromChunks,
+            },
+          };
         }
 
-        // Fase C: Post-procesado determinista (paridad par, dedupe excluyendo Sem 16, destilación progression y MCCEMS)
+        // Fase C + P0.3: Post-procesado determinista (paridad par, dedupe acotado por UAC/semana, destilación progression y MCCEMS)
         const catalogMetaB = mapeo.map((m) => {
           const catMatch = matchCurricularContent(m.uacName, Number(m.semester), allUacsStep7);
           return {
@@ -295,6 +360,31 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
         logger.info(
           `[PAEC-Step7] Post-procesado Semestre B: ${sanitizedB.rows.length} filas (paridad descartada=${sanitizedB.droppedParityCount}, dedupe=${sanitizedB.droppedDuplicateCount}, progression destiladas=${sanitizedB.distilledProgressionCount}).`
         );
+
+        // PAEC P0.1: Verificar cobertura 100% exacta de las UACs esperadas de Semestre B antes de aceptar el paso
+        const ledgerB = buildPaecUacCoverageLedger({
+          activeUacs: uacListB.map((u) => ({ uacName: u.uacName, semester: u.semester })),
+          mapeo,
+          planB: sanitizedB.rows,
+          cycleType: 'B',
+        });
+        if (ledgerB.missingFromPlanB.length > 0) {
+          await markPaecProjectIncomplete(id, teacherId, 7, 'fase3_plan_operativo_b', sanitizedB.rows);
+          const missingNames = ledgerB.missingFromPlanB.map((m) => `${m.uacName} (${m.semester}°)`);
+          logger.error(`[PAEC-Step7] Cobertura incompleta Semestre B: faltan ${missingNames.length} UAC(s): ${missingNames.join(', ')}`);
+          return {
+            fieldName,
+            userPrompt,
+            stepResultData: null,
+            errorResponse: {
+              error: `El Plan Operativo Semestre B quedó incompleto: faltan actividades para ${missingNames.length} UAC(s) activa(s): ${missingNames.join(', ')}. Reintenta el Paso 7.`,
+              status: 422,
+              incomplete: true,
+              retryRequired: true,
+              missingUacs: missingNames,
+            },
+          };
+        }
 
         // Sincronizar también con la estructura legacy fase2_plan_operativo
         const existingSemA = project.fase3_plan_operativo_a || (project.fase2_plan_operativo as LegacyPlanOperativo | undefined)?.semestreA || [];

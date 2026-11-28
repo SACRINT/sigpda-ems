@@ -25,6 +25,7 @@ export {
   evaluateCriterio16,
   evaluateCriterio17,
   evaluateCriterio18,
+  evaluateCriterio24Transversality,
 } from './paec/quality-gate/criteria-11-18';
 export {
   evaluateCriterio19,

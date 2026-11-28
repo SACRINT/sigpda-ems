@@ -205,6 +205,37 @@ export async function updatePaecProjectStep(
   return mapRawPaecProject(rows[0]) as PaecProject;
 }
 
+/**
+ * PAEC P0.2: Persiste un checkpoint parcial cuando uno o más chunks fallan o faltan UACs,
+ * marcando explícitamente `status = 'incomplete'` SIN avanzar `current_step` para exigir reintento.
+ */
+export async function markPaecProjectIncomplete(
+  id: string,
+  teacherId: string,
+  step: number,
+  fieldName: string,
+  partialData?: object | null
+): Promise<PaecProject | null> {
+  if (!id || !teacherId) return null;
+  const targetField = fieldName || PAEC_STEP_FIELD_MAP[step];
+  const hasPayload = partialData !== undefined && partialData !== null && ALLOWED_PAEC_FIELDS.has(targetField);
+  const dataStr = hasPayload ? JSON.stringify(partialData) : null;
+
+  const rows = await sql()`
+    UPDATE paec_projects
+    SET
+      fase2_mapeo = CASE WHEN ${hasPayload} AND ${targetField} = 'fase2_mapeo' THEN ${dataStr}::jsonb ELSE fase2_mapeo END,
+      fase2_detalle_curricular = CASE WHEN ${hasPayload} AND ${targetField} = 'fase2_detalle_curricular' THEN ${dataStr}::jsonb ELSE fase2_detalle_curricular END,
+      fase3_plan_operativo_a = CASE WHEN ${hasPayload} AND ${targetField} = 'fase3_plan_operativo_a' THEN ${dataStr}::jsonb ELSE fase3_plan_operativo_a END,
+      fase3_plan_operativo_b = CASE WHEN ${hasPayload} AND ${targetField} = 'fase3_plan_operativo_b' THEN ${dataStr}::jsonb ELSE fase3_plan_operativo_b END,
+      status = 'incomplete',
+      updated_at = NOW()
+    WHERE id = ${id}::uuid AND teacher_id = ${teacherId}::uuid
+    RETURNING *
+  `;
+  return rows[0] ? mapRawPaecProject(rows[0]) : null;
+}
+
 export async function updatePaecQualityAudit(
   id: string,
   teacherId: string,

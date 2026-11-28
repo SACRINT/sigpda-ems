@@ -7,6 +7,7 @@ import type {
   DetalleCurricularRow,
   PlanOperativoRow,
 } from '@/types/paec';
+import { extractPaecValueChainRows } from '@/lib/paec/transversality-and-coverage';
 import {
   NAVY,
   BLUE_MID,
@@ -597,6 +598,51 @@ export function renderPaecPdfCurriculoYPlan(state: PaecPdfRenderState): void {
     }
   });
 
+  // P1.4: Tabla de Cadena de Valor Transversal (solo cuando existen cadenas estructuradas)
+  const chainRows = extractPaecValueChainRows(planA, planB);
+  if (chainRows.length > 0) {
+    doc.addPage('letter', 'landscape');
+    const pW = doc.internal.pageSize.getWidth(); // 279.4 mm
+    const cW = pW - margin * 2;                  // 251.4 mm
+    curY = 24;
+    addSectionBar(
+      doc,
+      'Cadena de Valor Transversal (Flujo Insumo → Entregable entre ≥ 3 UACs)',
+      curY,
+      margin,
+      cW
+    );
+    curY += 10;
+
+    autoTable(doc, {
+      startY: curY,
+      head: [
+        [
+          { content: 'Cadena', styles: { halign: 'center', cellWidth: 20 } },
+          { content: 'Sem. / Scope', styles: { halign: 'center', cellWidth: 22 } },
+          { content: 'UAC Proveedora', styles: { cellWidth: 36 } },
+          { content: 'Insumo Recibido', styles: { cellWidth: 44 } },
+          { content: 'UAC Ejecutora', styles: { cellWidth: 36 } },
+          { content: 'Entregable Producido', styles: { cellWidth: 52 } },
+          { content: 'UAC Receptora', styles: { cellWidth: cW - 210 } },
+        ],
+      ],
+      body: chainRows.map((link) => [
+        { content: safeStr(link.chainId), styles: { halign: 'center' as const, fontStyle: 'bold' as const, fillColor: GRAY_BG } },
+        { content: `${link.semesterScope === 'Semestre A' ? 'Sem. A' : 'Sem. B'} · ${safeStr(link.week, '—')}`, styles: { halign: 'center' as const } },
+        { content: safeStr(link.fromUac, 'Inicio de cadena') },
+        { content: safeStr(link.input, 'Diagnóstico / datos iniciales') },
+        { content: safeStr(link.uac), styles: { fontStyle: 'bold' as const } },
+        { content: safeStr(link.deliverable, link.activity) },
+        { content: safeStr(link.toUac, 'Cierre / Feria Comunitaria') },
+      ]),
+      theme: 'grid',
+      showHead: 'everyPage',
+      styles: { fontSize: 6.8, cellPadding: 2, overflow: 'linebreak' },
+      headStyles: { fillColor: NAVY, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 7.2 },
+      margin: { left: margin, right: margin, top: 20, bottom: 20 },
+    });
+  }
 
   state.curY = curY;
 }

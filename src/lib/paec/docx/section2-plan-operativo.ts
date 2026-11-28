@@ -7,6 +7,7 @@ import {
   PageBreak,
 } from 'docx';
 import type { PlanOperativoRow } from '@/types/paec';
+import { extractPaecValueChainRows } from '@/lib/paec/transversality-and-coverage';
 import {
   C,
   safeStr,
@@ -92,6 +93,48 @@ export function buildPaecDocxSection2(ctx: PaecDocxContext): (Paragraph | Table)
   const planB: PlanOperativoRow[] = p.fase3PlanOperativoB || (p.fase2PlanOperativo as Record<string, any>)?.semestreB || [];
   s2Children.push(tblL(makePlanRows(planB, true), planWidths));
 
+  // P1.4: Tabla de Cadena de Valor Transversal (solo cuando existen cadenas estructuradas)
+  const chainRows = extractPaecValueChainRows(planA, planB);
+  if (chainRows.length > 0) {
+    s2Children.push(new Paragraph({ children: [new PageBreak()] }));
+    s2Children.push(
+      ...macroH(
+        'Cadena de Valor Transversal (Flujo Insumo → Entregable entre ≥ 3 UACs)',
+        'Trazabilidad operativa que demuestra cómo el producto de cada UAC sirve de insumo concreto para la siguiente asignatura'
+      )
+    );
+    const chainWidths = [1150, 1250, 2100, 2500, 2100, 2900, 2400]; // Sum: 14400 DXA (Landscape exacto)
+    const chainTableRows: TableRow[] = [
+      new TableRow({
+        children: [
+          tcH('Cadena', { w: 1150, size: 17 }),
+          tcH('Sem. / Scope', { w: 1250, size: 17 }),
+          tcH('UAC Proveedora', { w: 2100, size: 17 }),
+          tcH('Insumo Recibido', { w: 2500, size: 17 }),
+          tcH('UAC Ejecutora', { w: 2100, size: 17 }),
+          tcH('Entregable Producido', { w: 2900, size: 17 }),
+          tcH('UAC Receptora', { w: 2400, size: 17 }),
+        ],
+      }),
+      ...chainRows.map((link, idx) => {
+        const fill = idx % 2 === 1 ? C.alt : C.white;
+        const scopeShort = link.semesterScope === 'Semestre A' ? 'Sem. A' : 'Sem. B';
+        const weekLabel = link.week ? `${scopeShort} · ${link.week}` : scopeShort;
+        return new TableRow({
+          children: [
+            tc(safeStr(link.chainId), { w: 1150, bold: true, align: AlignmentType.CENTER, fill, color: C.dark, compact: true, size: 16 }),
+            tc(weekLabel, { w: 1250, align: AlignmentType.CENTER, fill, compact: true, size: 16 }),
+            tc(safeStr(link.fromUac, 'Inicio de cadena'), { w: 2100, fill, compact: true, size: 16 }),
+            tc(safeStr(link.input, 'Diagnóstico / datos iniciales'), { w: 2500, fill, compact: true, size: 16 }),
+            tc(safeStr(link.uac), { w: 2100, bold: true, fill, compact: true, size: 16 }),
+            tc(safeStr(link.deliverable, link.activity), { w: 2900, fill, compact: true, size: 16 }),
+            tc(safeStr(link.toUac, 'Cierre / Feria Comunitaria'), { w: 2400, fill, compact: true, size: 16 }),
+          ],
+        });
+      }),
+    ];
+    s2Children.push(tblL(chainTableRows, chainWidths));
+  }
 
   return s2Children;
 }

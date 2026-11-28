@@ -4,6 +4,7 @@ import type {
   Fase2Justificacion,
   MapeoRow,
 } from '@/types/paec';
+import type { PaecUacCoverageLedger } from '@/lib/paec/transversality-and-coverage';
 import { DIMENSIONS, hasDigits, hasPercentage, type LooseTableRow } from './shared';
 
 // --- DIMENSIÓN 1: DIAGNÓSTICO (Criterios 1-4) ---
@@ -331,11 +332,78 @@ export function evaluateCriterio7(fase2: Fase2Justificacion | null | undefined):
 
 // --- DIMENSIÓN 3: MAPEO CURRICULAR (Criterios 8-10) ---
 
-export function evaluateCriterio8(mapeo: MapeoRow[] | null | undefined): PaecAuditCriterion {
+export function evaluateCriterio8(
+  mapeo: MapeoRow[] | null | undefined,
+  coverageLedger?: PaecUacCoverageLedger | null,
+  options?: { verifyOperationalPlan?: boolean }
+): PaecAuditCriterion {
   const rows = mapeo || [];
   const totalCount = rows.length;
 
-  // Semestres representados
+  // P0.1: Evaluación exacta 1:1 contra la lista activa del plantel (`schoolContext.uniqueUacsList`).
+  // Elimina el umbral engañoso ">= 24 UACs y >= 4 semestres = 100%".
+  if (coverageLedger && coverageLedger.totalActiveUacs > 0) {
+    const verifyPlan = Boolean(options?.verifyOperationalPlan);
+    const total = coverageLedger.totalActiveUacs;
+    const missingMapeo = coverageLedger.missingFromMapeo;
+    const missingPlan = verifyPlan
+      ? [...coverageLedger.missingFromPlanA, ...coverageLedger.missingFromPlanB]
+      : [];
+    const coveredPlan = coverageLedger.coveredInPlanA + coverageLedger.coveredInPlanB;
+
+    if (missingMapeo.length === 0 && missingPlan.length === 0) {
+      return {
+        id: 8,
+        name: '100% de UACs activas representadas (sin omisiones)',
+        dimension: DIMENSIONS.DIM3,
+        expectedLevel: 'Excelente (4)',
+        score: 4,
+        status: 'pass',
+        feedback: verifyPlan
+          ? `Cobertura curricular exacta (100%): las ${total}/${total} UACs activas del plantel están cubiertas sin omisiones en Mapeo y Plan Operativo (${coverageLedger.semestersExpected.length} semestres).`
+          : `Cobertura curricular exacta en Mapeo (100%): las ${total}/${total} UACs activas del plantel están mapeadas sin omisiones (${coverageLedger.semestersExpected.length} semestres).`,
+        evidenceFound: verifyPlan
+          ? `Mapeo: ${coverageLedger.coveredInMapeo}/${total} (100%) | Plan Operativo: ${coveredPlan}/${total} (100%) | Semestres: ${coverageLedger.semestersExpected.join(', ')}.`
+          : `Mapeo: ${coverageLedger.coveredInMapeo}/${total} (100%) | Semestres: ${coverageLedger.semestersExpected.join(', ')}.`,
+      };
+    }
+
+    const effectivePct = verifyPlan
+      ? Math.min(coverageLedger.coveragePctMapeo, coverageLedger.coveragePctPlan)
+      : coverageLedger.coveragePctMapeo;
+    const missingSamples: string[] = [];
+    if (missingMapeo.length > 0) {
+      missingSamples.push(
+        `Mapeo (${missingMapeo.length}): ${missingMapeo
+          .slice(0, 4)
+          .map((m) => `${m.uacName} [Sem ${m.semester}]`)
+          .join(', ')}${missingMapeo.length > 4 ? '…' : ''}`
+      );
+    }
+    if (missingPlan.length > 0) {
+      missingSamples.push(
+        `Plan Operativo (${missingPlan.length}): ${missingPlan
+          .slice(0, 4)
+          .map((m) => `${m.uacName} [Sem ${m.semester}]`)
+          .join(', ')}${missingPlan.length > 4 ? '…' : ''}`
+      );
+    }
+
+    return {
+      id: 8,
+      name: '100% de UACs activas representadas (sin omisiones)',
+      dimension: DIMENSIONS.DIM3,
+      expectedLevel: 'Excelente (4)',
+      score: effectivePct >= 80 ? 2 : 1,
+      status: 'fail',
+      feedback: `Cobertura curricular incompleta: faltan UACs activas del plantel (${missingSamples.join(' | ')}). Toda UAC activa debe contar con vinculación y actividad asignada.`,
+      evidenceFound: verifyPlan
+        ? `Mapeo: ${coverageLedger.coveredInMapeo}/${total} (${coverageLedger.coveragePctMapeo}%) | Plan Operativo: ${coveredPlan}/${total} (${coverageLedger.coveragePctPlan}%) | Semestres incompletos: ${coverageLedger.missingSemesters.join(', ') || 'ninguno'}.`
+        : `Mapeo: ${coverageLedger.coveredInMapeo}/${total} (${coverageLedger.coveragePctMapeo}%) | Faltantes en mapeo: ${missingMapeo.length}.`,
+    };
+  }
+
+  // Fallback legado (proyectos antiguos sin `schoolContext.uniqueUacsList`)
   const semesters = new Set(rows.map(r => r.semester).filter(Boolean));
 
   let score = 1;
@@ -346,7 +414,7 @@ export function evaluateCriterio8(mapeo: MapeoRow[] | null | undefined): PaecAud
   if (totalCount >= 24 && semesters.size >= 4) {
     score = 4;
     status = 'pass';
-    feedback = 'Cobertura curricular total. 100% de UACs activas representadas a lo largo de los semestres escolares sin omisiones.';
+    feedback = 'Cobertura curricular amplia en proyecto legado (sin catálogo activo único para verificación 1:1).';
     evidenceFound = `${totalCount} UACs mapeadas con cobertura en ${semesters.size} semestres.`;
   } else if (totalCount >= 14 && semesters.size >= 2) {
     score = 3;

@@ -1,4 +1,5 @@
 import type {
+  CycleType,
   PaecProject,
   PaecAuditCriterion,
   PaecQualityAudit,
@@ -13,6 +14,8 @@ import type {
   PaecGobernanza,
   PaecInformeSupervision,
   PlanOperativoData,
+  SchoolContext,
+  UniqueUacItem,
 } from '@/types/paec';
 import {
   evaluateCriterio1,
@@ -35,6 +38,7 @@ import {
   evaluateCriterio16,
   evaluateCriterio17,
   evaluateCriterio18,
+  evaluateCriterio24Transversality,
 } from './criteria-11-18';
 import {
   evaluateCriterio19,
@@ -44,8 +48,35 @@ import {
   evaluateCriterio23,
 } from './criteria-19-23';
 import { isLikelyLaboralUac } from '@/lib/paec/plan-operativo-postprocessor';
+import {
+  analyzePaecTransversalChains,
+  buildPaecUacCoverageLedger,
+  extractActiveUacsFromSchoolContext,
+  type PaecUacCoverageLedger,
+} from '@/lib/paec/transversality-and-coverage';
 import type { PaecUacCatalogMeta } from '@/lib/qa/paec-pmc-semantic-qa';
 import { SCHOOL_YEAR } from '@/lib/config';
+
+function toAuditCoverageLedgerSummary(
+  ledger: PaecUacCoverageLedger
+): NonNullable<PaecQualityAudit['coverageLedger']> {
+  return {
+    totalActiveUacs: ledger.totalActiveUacs,
+    coveredInMapeo: ledger.coveredInMapeo,
+    coveredInPlanA: ledger.coveredInPlanA,
+    coveredInPlanB: ledger.coveredInPlanB,
+    coveragePctMapeo: ledger.coveragePctMapeo,
+    coveragePctPlan: ledger.coveragePctPlan,
+    isCompleteCoverage: ledger.isCompleteCoverage,
+    missingFromMapeo: ledger.missingFromMapeo.map((m) => `${m.uacName} (${m.semester}°)`),
+    missingFromPlanA: ledger.missingFromPlanA.map((m) => `${m.uacName} (${m.semester}°)`),
+    missingFromPlanB: ledger.missingFromPlanB.map((m) => `${m.uacName} (${m.semester}°)`),
+  };
+}
+
+function normalizeCycleType(raw: unknown): CycleType {
+  return raw === 'A' || raw === 'B' || raw === 'annual' ? raw : 'annual';
+}
 
 function buildUacCatalogFromMapeo(mapeo?: MapeoRow[] | null): PaecUacCatalogMeta[] {
   if (!Array.isArray(mapeo) || mapeo.length === 0) return [];
@@ -61,6 +92,8 @@ function buildUacCatalogFromMapeo(mapeo?: MapeoRow[] | null): PaecUacCatalogMeta
 export interface ValidatePaecStepContext {
   mapeo?: MapeoRow[] | null;
   cicloEscolar?: string;
+  activeUacs?: UniqueUacItem[];
+  cycleType?: CycleType;
 }
 
 export function validatePaecStepResult(
@@ -71,6 +104,10 @@ export function validatePaecStepResult(
   const criterios: PaecAuditCriterion[] = [];
   const record = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
   const uacCatalog = buildUacCatalogFromMapeo(context?.mapeo);
+  const activeUacs = context?.activeUacs || [];
+  const cycleType: CycleType = normalizeCycleType(context?.cycleType);
+  let rawCoverageLedger: PaecUacCoverageLedger | undefined;
+  let transversalityAudit: PaecQualityAudit['transversalityAudit'];
 
   switch (step) {
     case 1: {
@@ -92,7 +129,14 @@ export function validatePaecStepResult(
 
     case 3: {
       const mapeo = (Array.isArray(data) ? data : (record?.mapeo as MapeoRow[] | undefined) || []) as MapeoRow[];
-      criterios.push(evaluateCriterio8(mapeo));
+      if (activeUacs.length > 0) {
+        rawCoverageLedger = buildPaecUacCoverageLedger({
+          activeUacs,
+          mapeo,
+          cycleType,
+        });
+      }
+      criterios.push(evaluateCriterio8(mapeo, rawCoverageLedger, { verifyOperationalPlan: false }));
       criterios.push(evaluateCriterio9(mapeo));
       criterios.push(evaluateCriterio10(mapeo));
       break;
@@ -117,6 +161,11 @@ export function validatePaecStepResult(
       criterios.push(evaluateCriterio15(rowsA, null, uacCatalog, context?.cicloEscolar));
       criterios.push(evaluateCriterio17(rowsA, null, null, 6));
       criterios.push(evaluateCriterio18(rowsA, null));
+      const chainAuditA = analyzePaecTransversalChains({ planA: rowsA });
+      if (chainAuditA.hasStructuredFields || activeUacs.length > 0) {
+        transversalityAudit = chainAuditA;
+        criterios.push(evaluateCriterio24Transversality(rowsA, null, null, 'A'));
+      }
       break;
     }
 
@@ -125,6 +174,11 @@ export function validatePaecStepResult(
       criterios.push(evaluateCriterio16(rowsB, null, uacCatalog, context?.cicloEscolar));
       criterios.push(evaluateCriterio17(null, rowsB, null, 7));
       criterios.push(evaluateCriterio18(null, rowsB));
+      const chainAuditB = analyzePaecTransversalChains({ planB: rowsB });
+      if (chainAuditB.hasStructuredFields || activeUacs.length > 0) {
+        transversalityAudit = chainAuditB;
+        criterios.push(evaluateCriterio24Transversality(null, rowsB, null, 'B'));
+      }
       break;
     }
 
@@ -174,6 +228,8 @@ export function validatePaecStepResult(
       warningCount,
       failedCount,
     },
+    ...(rawCoverageLedger ? { coverageLedger: toAuditCoverageLedgerSummary(rawCoverageLedger) } : {}),
+    ...(transversalityAudit ? { transversalityAudit } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -191,17 +247,20 @@ export type PaecProjectInput = Partial<PaecProject> & {
   fase2_anexos?: AnexosData | null;
   fase4_gobernanza?: PaecGobernanza | null;
   fase4_informe_supervision?: PaecInformeSupervision | null;
+  school_context?: SchoolContext | null;
+  cycle_type?: string | null;
   schoolYear?: string | null;
   ciclo_escolar?: string | null;
 };
 
 /**
- * Calcula la auditoría global completa (los 23 criterios normativos) sobre un proyecto PAEC.
- * 
- * @param project Proyecto PAEC con los datos consolidados de todas las fases
- * @returns PaecQualityAudit con la evaluación completa de los 23 criterios y dictamen final
+ * Calcula la auditoría global completa (23 criterios base + Criterio 24 de transversalidad operativa
+ * cuando el proyecto declara catálogo activo o cadenas estructuradas) sobre un proyecto PAEC.
  */
-export function calculateGlobalPaecScore(project: PaecProjectInput): PaecQualityAudit {
+export function calculateGlobalPaecScore(
+  project: PaecProjectInput,
+  options?: { includeTransversalityCriterion?: boolean }
+): PaecQualityAudit {
   // Normalizar acceso a campos camelCase o snake_case
   const fase1 = project.fase1Diagnostico || project.fase1_diagnostico;
   const fase2 = project.fase2Justificacion || project.fase2_justificacion;
@@ -215,9 +274,36 @@ export function calculateGlobalPaecScore(project: PaecProjectInput): PaecQuality
   const anexos = project.fase2Anexos || project.fase2_anexos || (impl as { anexos?: AnexosData } | null | undefined)?.anexos;
   const gobernanza = project.fase4Gobernanza || project.fase4_gobernanza;
   const informe = project.fase4InformeSupervision || project.fase4_informe_supervision;
+  const schoolCtx = project.schoolContext || project.school_context;
+  const cycleType: CycleType = normalizeCycleType(project.cycleType || project.cycle_type);
 
   const uacCatalog = buildUacCatalogFromMapeo(mapeo);
   const cicloEscolar = project.schoolYear || project.ciclo_escolar || SCHOOL_YEAR;
+
+  const activeUacs = extractActiveUacsFromSchoolContext(schoolCtx, cycleType);
+  const effectivePlanA = planA || planLegacy?.semestreA || [];
+  const effectivePlanB = planB || planLegacy?.semestreB || [];
+  const coverageLedger =
+    activeUacs.length > 0
+      ? buildPaecUacCoverageLedger({
+          activeUacs,
+          mapeo,
+          detalleCurricular: detalle,
+          planA: effectivePlanA,
+          planB: effectivePlanB,
+          cycleType,
+        })
+      : undefined;
+
+  const transversalityAudit = analyzePaecTransversalChains({
+    planA: effectivePlanA,
+    planB: effectivePlanB,
+  });
+  const includeC24 = Boolean(
+    transversalityAudit.hasStructuredFields ||
+      activeUacs.length > 0 ||
+      options?.includeTransversalityCriterion
+  );
 
   const criterios: PaecAuditCriterion[] = [
     // Dimensión 1 (1-4)
@@ -232,7 +318,7 @@ export function calculateGlobalPaecScore(project: PaecProjectInput): PaecQuality
     evaluateCriterio7(fase2),
 
     // Dimensión 3 (8-10)
-    evaluateCriterio8(mapeo),
+    evaluateCriterio8(mapeo, coverageLedger, { verifyOperationalPlan: true }),
     evaluateCriterio9(mapeo),
     evaluateCriterio10(mapeo),
 
@@ -244,7 +330,7 @@ export function calculateGlobalPaecScore(project: PaecProjectInput): PaecQuality
     evaluateCriterio13(detalle),
     evaluateCriterio14(detalle),
 
-    // Dimensión 6 (15-18)
+    // Dimensión 6 (15-18 + C24 transversalidad)
     evaluateCriterio15(planA, planLegacy, uacCatalog, cicloEscolar),
     evaluateCriterio16(planB, planLegacy, uacCatalog, cicloEscolar),
     evaluateCriterio17(planA, planB, planLegacy),
@@ -260,8 +346,11 @@ export function calculateGlobalPaecScore(project: PaecProjectInput): PaecQuality
     evaluateCriterio23(informe),
   ];
 
-  // Máximo 92 puntos (23 criterios * 4)
-  const totalMaxPoints = 23 * 4;
+  if (includeC24) {
+    criterios.push(evaluateCriterio24Transversality(planA, planB, planLegacy, cycleType));
+  }
+
+  const totalMaxPoints = criterios.length * 4;
   const totalRawScore = criterios.reduce((acc, c) => acc + c.score, 0);
   const score = Math.round((totalRawScore / totalMaxPoints) * 100);
 
@@ -286,6 +375,8 @@ export function calculateGlobalPaecScore(project: PaecProjectInput): PaecQuality
       warningCount,
       failedCount,
     },
+    ...(coverageLedger ? { coverageLedger: toAuditCoverageLedgerSummary(coverageLedger) } : {}),
+    ...(includeC24 ? { transversalityAudit } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -322,16 +413,19 @@ export function formatAuditReport(audit: PaecQualityAudit, schoolZone?: string):
   report += `**Subsecretaría de Educación Media Superior | SEMS - COSFAC**\n`;
   report += `*Fecha de Evaluación:* ${dateStr}\n\n`;
 
+  const totalCriteria = audit.criterios.length || 23;
+  const totalMaxPts = totalCriteria * 4;
+
   report += `---\n\n`;
   report += `### RESULTADO GLOBAL DEL PROYECTO\n\n`;
   report += `| Métrica Normativa | Valor Obtenido |\n`;
   report += `| :--- | :--- |\n`;
   report += `| **Puntaje Global Ponderado** | **${audit.score} / 100** |\n`;
-  report += `| **Puntos Brutos de Rúbrica** | **${audit.totalScore ?? audit.criterios.reduce((s, c) => s + c.score, 0)} / 92** |\n`;
+  report += `| **Puntos Brutos de Rúbrica** | **${audit.totalScore ?? audit.criterios.reduce((s, c) => s + c.score, 0)} / ${totalMaxPts}** |\n`;
   report += `| **Estatus Técnico Oficial** | ${dictamenBadge} |\n`;
-  report += `| **Criterios Acreditados (Pass)** | ${audit.summary?.passedCount ?? audit.criterios.filter(c => c.status === 'pass').length} de 23 |\n`;
-  report += `| **Criterios con Observación (Warning)** | ${audit.summary?.warningCount ?? audit.criterios.filter(c => c.status === 'warning').length} de 23 |\n`;
-  report += `| **Criterios Deficientes / Omisos (Fail)** | ${audit.summary?.failedCount ?? audit.criterios.filter(c => c.status === 'fail').length} de 23 |\n\n`;
+  report += `| **Criterios Acreditados (Pass)** | ${audit.summary?.passedCount ?? audit.criterios.filter(c => c.status === 'pass').length} de ${totalCriteria} |\n`;
+  report += `| **Criterios con Observación (Warning)** | ${audit.summary?.warningCount ?? audit.criterios.filter(c => c.status === 'warning').length} de ${totalCriteria} |\n`;
+  report += `| **Criterios Deficientes / Omisos (Fail)** | ${audit.summary?.failedCount ?? audit.criterios.filter(c => c.status === 'fail').length} de ${totalCriteria} |\n\n`;
 
   report += `---\n\n`;
   report += `### DESGLOSE DE EVALUACIÓN POR DIMENSIÓN Y CRITERIO\n\n`;

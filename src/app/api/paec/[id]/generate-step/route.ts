@@ -36,6 +36,10 @@ import {
   distillPaecProgression,
   isLikelyLaboralUac,
 } from '@/lib/paec/plan-operativo-postprocessor';
+import {
+  buildStableUacId,
+  extractActiveUacsFromSchoolContext,
+} from '@/lib/paec/transversality-and-coverage';
 import { SCHOOL_YEAR } from '@/lib/config';
 import { handlePaecSteps1To5 } from '@/lib/paec/step-handlers/steps-1-5';
 import { handlePaecSteps6To7 } from '@/lib/paec/step-handlers/steps-6-7';
@@ -137,9 +141,16 @@ export async function POST(
         : await handlePaecSteps8To9(handlerCtx);
 
     if (dispatchResult.errorResponse) {
+      const errRes = dispatchResult.errorResponse;
       return NextResponse.json(
-        { error: dispatchResult.errorResponse.error },
-        { status: dispatchResult.errorResponse.status }
+        {
+          error: errRes.error,
+          ...(errRes.incomplete ? { incomplete: true } : {}),
+          ...(errRes.retryRequired ? { retryRequired: true } : {}),
+          ...(errRes.failedChunks ? { failedChunks: errRes.failedChunks } : {}),
+          ...(errRes.missingUacs ? { missingUacs: errRes.missingUacs } : {}),
+        },
+        { status: errRes.status }
       );
     }
 
@@ -189,15 +200,17 @@ export async function POST(
       parsedJson = parseResult.data as object;
     }
 
-    // Fase C: Enriquecer component en Paso 3 (no-chunked) y destilar progressionsOrPurposes en Paso 5
+    // Fase C + P0.1: Enriquecer component + uacId estable en Paso 3 (no-chunked) y destilar progressionsOrPurposes en Paso 5
     if (step === 3 && Array.isArray(parsedJson)) {
       const step3Semesters = project.cycle_type === 'A' ? [1, 3, 5] : project.cycle_type === 'B' ? [2, 4, 6] : [1, 2, 3, 4, 5, 6];
       const allUacsStep3 = await getProgramsCatalogForPaec(step3Semesters);
       parsedJson = (parsedJson as MapeoRow[]).map((row) => {
         const catMatch = matchCurricularContent(row.uacName, Number(row.semester), allUacsStep3);
+        const component = resolveAuthoritativeUacComponent(catMatch?.component, row.component);
         return {
           ...row,
-          component: resolveAuthoritativeUacComponent(catMatch?.component, row.component),
+          component,
+          uacId: row.uacId || buildStableUacId(Number(row.semester), row.uacName, component),
         };
       });
     }
@@ -229,10 +242,17 @@ export async function POST(
       parsedJson
     );
 
-    // FASE C: Quality Gate Oficial — Evaluación normativa por paso
+    // FASE C + PAEC P0/P1: Quality Gate Oficial — Evaluación normativa por paso con lista activa exacta
+    const projectCycle = (updatedProject?.cycleType || project?.cycle_type || 'annual') as 'A' | 'B' | 'annual';
+    const activeUacs = extractActiveUacsFromSchoolContext(
+      updatedProject?.schoolContext || project?.schoolContext,
+      projectCycle
+    );
     const stepAudit = validatePaecStepResult(step, parsedJson, {
-      mapeo: (updatedProject.fase2_mapeo || project.fase2_mapeo) as MapeoRow[] | null | undefined,
+      mapeo: (updatedProject?.fase2_mapeo || project?.fase2_mapeo) as MapeoRow[] | null | undefined,
       cicloEscolar: SCHOOL_YEAR,
+      activeUacs,
+      cycleType: projectCycle,
     });
     logger.info(`[PAEC Quality Gate] Paso ${step} evaluado: Score ${stepAudit.score}/100 (${stepAudit.estatus})`);
 
@@ -245,9 +265,9 @@ export async function POST(
       }
     }
 
-    // Al completar el paso 9: calcular auditoría global de los 23 criterios y persistir en BD Neon
+    // Al completar el paso 9: calcular auditoría global de los criterios y persistir en BD Neon
     let globalAudit = null;
-    if (step === 9) {
+    if (step === 9 && updatedProject) {
       globalAudit = calculateGlobalPaecScore(updatedProject);
       await updatePaecQualityAudit(id, teacher.id, globalAudit);
       updatedProject.qualityAudit = globalAudit;

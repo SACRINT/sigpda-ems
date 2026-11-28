@@ -1,5 +1,5 @@
 export type CycleType = 'A' | 'B' | 'annual';
-export type PaecStatus = 'draft' | 'completed';
+export type PaecStatus = 'draft' | 'incomplete' | 'completed';
 
 export interface CommunityContext {
   location?: string;
@@ -97,6 +97,8 @@ export interface MapeoRow {
   topic: string;
   linking: string;
   component?: string;
+  /** Identificador estable de UAC en el ledger de cobertura (PAEC P0). */
+  uacId?: string;
 }
 
 export interface CronogramaRow {
@@ -125,6 +127,21 @@ export interface PlanOperativoRow {
   week: string;
   responsibles: string;
   evaluationInstrument: string;
+  /** Campos estructurados PAEC P0/P1 de trazabilidad curricular y cadena de valor transversal */
+  uacId?: string;
+  semester?: number;
+  chainId?: string;
+  fromUac?: string;
+  input?: string;
+  deliverable?: string;
+  toUac?: string;
+  isolationJustification?: string;
+}
+
+export interface PaecFailedChunkDetail {
+  block: number;
+  uacs: string[];
+  error: string;
 }
 
 export interface PlanOperativoData {
@@ -314,6 +331,30 @@ export interface PaecQualityAudit {
     passedCount: number;
     warningCount: number;
     failedCount: number;
+  };
+  /** Ledger exacto de cobertura por UAC activa (PAEC P0). */
+  coverageLedger?: {
+    totalActiveUacs: number;
+    coveredInMapeo: number;
+    coveredInPlanA: number;
+    coveredInPlanB: number;
+    coveragePctMapeo: number;
+    coveragePctPlan: number;
+    isCompleteCoverage: boolean;
+    missingFromMapeo: string[];
+    missingFromPlanA: string[];
+    missingFromPlanB: string[];
+  };
+  /** Métricas verificables de transversalidad operativa (PAEC P1). */
+  transversalityAudit?: {
+    hasStructuredFields: boolean;
+    validChains3PlusCount: number;
+    brokenChainsCount: number;
+    chainedActivitiesCount: number;
+    chainedActivitiesPct: number;
+    justifiedIsolatedCount: number;
+    unjustifiedIsolatedCount: number;
+    brokenChainDetails: string[];
   };
   updatedAt?: string;
 }
