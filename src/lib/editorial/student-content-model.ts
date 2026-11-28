@@ -118,6 +118,36 @@ export const DigitalToolQrSchema = z.object({
 
 export type DigitalToolQr = z.infer<typeof DigitalToolQrSchema>;
 
+export const GuidedRootInquiryAxisSchema = z.enum([
+  'origen',
+  'problema_inicial',
+  'supuestos_limites',
+  'evidencia_huecos',
+  'intereses_sesgos',
+  'consecuencias_criticas',
+  'alternativas',
+]);
+
+export type GuidedRootInquiryAxis = z.infer<typeof GuidedRootInquiryAxisSchema>;
+
+/**
+ * PR 4.6 · Cápsula opcional «Para ir a la raíz · Aprende a Preguntar» (Plan v2 aprobado).
+ * Complementa (nunca sustituye) la explicación base del libro; no es evaluable por defecto.
+ */
+export const GuidedRootInquirySchema = z.object({
+  heading: z.string().min(5),
+  optionalTag: z.string().min(5),
+  inquiryAxes: z.array(GuidedRootInquiryAxisSchema).min(2).max(3),
+  guidedPrompt: z.string().min(30),
+  epistemicWarning: z.string().min(20),
+  criticalVerification: z.array(z.string().min(10)).min(2).max(3),
+  offlineAlternative: z.string().min(20),
+  privacyReminder: z.string().min(10).optional(),
+  teacherMediationTip: z.string().optional(),
+});
+
+export type GuidedRootInquiry = z.infer<typeof GuidedRootInquirySchema>;
+
 export const StudentMissionFramingSchema = z.object({
   blockNumber: z.number().int().positive(),
   missionIndex: z.number().int().positive(),
@@ -223,6 +253,7 @@ export interface StudentSession {
   embeddedDiagram?: EmbeddedDiagram;
   digitalToolQr?: DigitalToolQr;
   activeSpaces?: ActiveSpaceItem[];
+  guidedRootInquiry?: GuidedRootInquiry;
 }
 
 export const PrintEditionConfigSchema = z.object({
@@ -308,6 +339,7 @@ export const StudentSessionSchema = z.object({
   embeddedDiagram: EmbeddedDiagramSchema.optional(),
   digitalToolQr: DigitalToolQrSchema.optional(),
   activeSpaces: z.array(ActiveSpaceSchema).optional(),
+  guidedRootInquiry: GuidedRootInquirySchema.optional(),
 });
 
 export const StudentChapterSchema = z.object({

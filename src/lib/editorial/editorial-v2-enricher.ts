@@ -22,10 +22,17 @@ import { resolveDigitalToolsForMission } from '@/lib/visual-engine/digital-tools
 import { extractDisciplinaryConceptPhrase } from '@/lib/editorial/topic-title-resolver';
 import type { VisualAnnotation } from '@/lib/visual-engine/generators/stem-generator';
 import { normalizeUnicode } from '@/lib/utils/normalize';
+import {
+  buildGuidedRootInquiryForMission,
+  isGuidedRootInquiryPilotEnabled,
+  MAX_ROOT_INQUIRY_CAPSULES_PER_BOOK,
+  MAX_ROOT_INQUIRY_CAPSULES_PILOT_BLOCK,
+} from './guided-root-inquiry-builder';
 import type {
   ActiveSpaceItem,
   DigitalToolQr,
   EmbeddedDiagram,
+  GuidedRootInquiry,
   StudentMissionFraming,
   StudentSession,
 } from './student-content-model';
@@ -484,16 +491,32 @@ export async function enrichEditorialSessionsV2(params: {
   uacName: string;
   sessions: StudentSession[];
   missions?: StudentMissionFraming[];
+  /** Piloto PR 4.6.1 («Para ir a la raíz»): false por defecto; override explícito para A/B y tests. */
+  guidedRootInquiryPilot?: boolean;
+  /** Alcance del piloto PR 4.6.1 (`'pilot_cd1_b1'` por defecto = 4 cápsulas en CD1 B1). */
+  guidedRootInquiryScope?: 'pilot_cd1_b1' | 'all';
 }): Promise<StudentSession[]> {
-  const { uacName, sessions, missions = [] } = params;
+  const {
+    uacName,
+    sessions,
+    missions = [],
+    guidedRootInquiryPilot,
+    guidedRootInquiryScope,
+  } = params;
   const missionStartMap = new Map<number, StudentMissionFraming>();
+  const missionEndMap = new Map<number, StudentMissionFraming>();
   for (const m of missions) {
     missionStartMap.set(m.startSession, m);
+    missionEndMap.set(m.endSession, m);
   }
+
+  let rootInquiryCount = 0;
+  const privacyEmittedBlocks = new Set<number>();
 
   const enriched: StudentSession[] = [];
   for (const session of sessions) {
     const mission = missionStartMap.get(session.numero);
+    const closingMission = missionEndMap.get(session.numero);
     const shouldAttachVisual = Boolean(mission) || session.numero === 1;
 
     let embeddedDiagram: EmbeddedDiagram | undefined = session.embeddedDiagram;
@@ -559,10 +582,43 @@ export async function enrichEditorialSessionsV2(params: {
         ? session.activeSpaces
         : buildActiveSpacesForSession(uacName, session);
 
+    // PR 4.6.1 · Cápsula opcional «Para ir a la raíz» (1 por misión, al cierre de misión, detrás de flag)
+    let guidedRootInquiry: GuidedRootInquiry | undefined = session.guidedRootInquiry;
+    if (!guidedRootInquiry && closingMission) {
+      const pilotAllowed = isGuidedRootInquiryPilotEnabled({
+        uacName,
+        blockNumber: closingMission.blockNumber,
+        forceEnabled: guidedRootInquiryPilot,
+        scope: guidedRootInquiryScope,
+      });
+      const maxCap =
+        (guidedRootInquiryScope ??
+          (process.env.GUIDED_AI_INQUIRY_PILOT_SCOPE === 'all' ? 'all' : 'pilot_cd1_b1')) === 'all'
+          ? MAX_ROOT_INQUIRY_CAPSULES_PER_BOOK
+          : MAX_ROOT_INQUIRY_CAPSULES_PILOT_BLOCK;
+
+      if (pilotAllowed && rootInquiryCount < maxCap) {
+        const cleanRootTopic = resolveSpecificDiagramTopic(session, closingMission);
+        const richRootContext = buildMissionVisualContext(session, closingMission, sessions);
+        const includePrivacy = !privacyEmittedBlocks.has(closingMission.blockNumber);
+        privacyEmittedBlocks.add(closingMission.blockNumber);
+        guidedRootInquiry = buildGuidedRootInquiryForMission({
+          uacName,
+          missionIndex: closingMission.missionIndex,
+          blockNumber: closingMission.blockNumber,
+          topic: cleanRootTopic,
+          contextText: richRootContext,
+          includePrivacyReminder: includePrivacy,
+        });
+        rootInquiryCount++;
+      }
+    }
+
     enriched.push({
       ...session,
       ...(embeddedDiagram ? { embeddedDiagram } : {}),
       ...(digitalToolQr ? { digitalToolQr } : {}),
+      ...(guidedRootInquiry ? { guidedRootInquiry } : {}),
       activeSpaces,
     });
   }

@@ -1,7 +1,7 @@
 # Plan de Implementación PR 4.6 — «Para ir a la raíz · Aprende a Preguntar» (Enriquecimiento Opcional de Indagación Crítica)
 
-- **Fecha:** 2026-11-28 (revisión v2 — encuadre pedagógico corregido)
-- **Estado:** Planificado en revisión — **NO arrancar PR 4.6.1 todavía** hasta aprobación explícita tras revisión del plan ajustado. Toda implementación futura nacerá detrás de la bandera `GUIDED_AI_INQUIRY_PILOT=false` (apagada por defecto), con piloto A/B en 1 UAC / 1 bloque y rollback inmediato.
+- **Fecha:** 2026-11-28 (revisión v2 — aprobado por OpenCode; piloto PR 4.6.1 implementado detrás de flag)
+- **Estado:** **PR 4.6.1 ejecutado detrás de `GUIDED_AI_INQUIRY_PILOT=false`** (apagado por defecto; acotado a 4 cápsulas en *Cultura Digital I · Bloque 1* con comparativa A/B verificada en DOCX V2 + Typst 0.15.1 y rollback instantáneo). Pendiente validación A/B en aula (**PR 4.6.2**) antes de extender.
 - **Origen pedagógico:** Visión del docente/creador de SIGPDA-EMS:
   - El libro de texto cubre lo esencial del currículo MCCEMS, pero el formato impreso/semestral no tiene espacio ni gráficos para desmenuzar desde su origen cada tema complejo (p. ej., cómo el núcleo de un sistema operativo gestiona el hardware, o cómo surge y se estudia el ADN).
   - La tarea más transformadora de un maestro es **enseñar al estudiante a preguntar**: que aquel alumno al que le despierte genuina curiosidad un tema sepa **cómo indagar hasta la raíz**, en lugar de quedarse con una lectura superficial o confiar a ciegas en quien desarrolló o promueve una tecnología, producto o teoría.

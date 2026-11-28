@@ -54,6 +54,7 @@ import {
   StudentChapterSchema,
   type ActiveSpaceItem,
   type ContenidoBloque,
+  type GuidedRootInquiry,
   type StudentChapter,
   type StudentEvaluationSection,
   type StudentMissionFraming,
@@ -165,6 +166,10 @@ export interface UnifiedEditorialDocxCompileParams {
     cct?: string | null;
     schoolZone?: string | null;
   };
+  /** Piloto PR 4.6.1 («Para ir a la raíz»): false por defecto; override explícito para A/B y tests. */
+  guidedRootInquiryPilot?: boolean;
+  /** Alcance del piloto PR 4.6.1 (`'pilot_cd1_b1'` por defecto). */
+  guidedRootInquiryScope?: 'pilot_cd1_b1' | 'all';
 }
 
 export type UnifiedDocxEngine = 'editorial_v2_docx' | 'legacy_docx_fallback';
@@ -2159,7 +2164,114 @@ async function buildV2SessionSection(
     }
   }
 
+  // 11. PR 4.6.1 · Cápsula Opcional «Para ir a la raíz · Aprende a Preguntar» (solo si el piloto está activo)
+  if (s.guidedRootInquiry) {
+    elements.push(spacer(65), buildGuidedRootInquiryCard(s.guidedRootInquiry));
+  }
+
   return elements;
+}
+
+function buildGuidedRootInquiryCard(inq: GuidedRootInquiry): Table {
+  const indigo = '4338CA';
+  const indigoBg = 'EEF2FF';
+  const bodyChildren: Paragraph[] = [
+    new Paragraph({
+      spacing: { before: 0, after: 25, line: 236 },
+      children: [
+        new TextRun({ text: 'Pregunta para ir a la raíz (opcional): ', bold: true, size: 17, color: indigo, font: HEADING_FONT }),
+        new TextRun({ text: cleanText(inq.guidedPrompt), italics: true, size: 16, color: COLORS.slateDark, font: BODY_FONT }),
+      ],
+    }),
+    new Paragraph({
+      spacing: { before: 35, after: 20, line: 236 },
+      children: [
+        new TextRun({ text: 'Verifica antes de creer: ', bold: true, size: 17, color: COLORS.amberDark, font: HEADING_FONT }),
+        new TextRun({ text: cleanText(inq.epistemicWarning), bold: true, size: 15, color: COLORS.slateDark, font: BODY_FONT }),
+      ],
+    }),
+    ...inq.criticalVerification.map(
+      (step, idx) =>
+        new Paragraph({
+          spacing: { before: 0, after: 18, line: 232 },
+          children: [
+            new TextRun({ text: `${idx + 1}. `, bold: true, size: 15, color: indigo, font: BODY_FONT }),
+            new TextRun({ text: cleanText(step), size: 15, color: COLORS.slateDark, font: BODY_FONT }),
+          ],
+        }),
+    ),
+    new Paragraph({
+      spacing: { before: 30, after: inq.privacyReminder ? 25 : 0, line: 236 },
+      children: [
+        new TextRun({ text: '¿Sin internet o sin cuenta? Profundiza así: ', bold: true, size: 16, color: COLORS.greenDark, font: HEADING_FONT }),
+        new TextRun({ text: cleanText(inq.offlineAlternative), size: 15, color: COLORS.slateDark, font: BODY_FONT }),
+      ],
+    }),
+  ];
+
+  if (inq.privacyReminder) {
+    bodyChildren.push(
+      new Paragraph({
+        spacing: { before: 20, after: 0, line: 224 },
+        children: [
+          new TextRun({ text: cleanText(inq.privacyReminder), italics: true, size: 14, color: COLORS.slateMuted, font: BODY_FONT }),
+        ],
+      }),
+    );
+  }
+
+  return fixedTable(
+    [CONTENT_W],
+    [
+      new TableRow({
+        cantSplit: true,
+        children: [
+          new TableCell({
+            width: { size: CONTENT_W, type: WidthType.DXA },
+            shading: { fill: indigoBg, type: ShadingType.CLEAR },
+            borders: {
+              top: borderSpec(indigo, 10),
+              bottom: borderSpec(COLORS.border, 4),
+              left: borderSpec(indigo, 24),
+              right: borderSpec(COLORS.border, 4),
+            },
+            margins: { top: 55, bottom: 55, left: 120, right: 110 },
+            children: [
+              new Paragraph({
+                spacing: { before: 0, after: 12 },
+                children: [
+                  new TextRun({ text: cleanText(inq.heading), bold: true, size: 18, color: indigo, font: HEADING_FONT }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { before: 0, after: 0 },
+                children: [
+                  new TextRun({ text: cleanText(inq.optionalTag), bold: true, size: 14, color: COLORS.slateMuted, font: BODY_FONT }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+      new TableRow({
+        cantSplit: true,
+        children: [
+          new TableCell({
+            width: { size: CONTENT_W, type: WidthType.DXA },
+            shading: { fill: COLORS.bgCard, type: ShadingType.CLEAR },
+            borders: {
+              top: { style: BorderStyle.NONE, size: 0, color: 'auto' },
+              bottom: borderSpec(COLORS.border, 6),
+              left: borderSpec(indigo, 24),
+              right: borderSpec(COLORS.border, 4),
+            },
+            margins: { top: 65, bottom: 65, left: 120, right: 110 },
+            children: bodyChildren,
+          }),
+        ],
+      }),
+    ],
+  );
 }
 
 function buildV2ProjectSection(
@@ -3243,6 +3355,8 @@ export async function compileUnifiedEditorialDocx(
       uacName: resolvedUacName,
       sessions: composed.sessions,
       missions: composed.missions,
+      guidedRootInquiryPilot: params.guidedRootInquiryPilot,
+      guidedRootInquiryScope: params.guidedRootInquiryScope,
     });
 
     const chapter = StudentChapterSchema.parse({

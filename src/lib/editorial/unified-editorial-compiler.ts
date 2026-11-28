@@ -89,6 +89,10 @@ export interface UnifiedEditorialCompileParams {
   awaitShadowForTests?: boolean;
   /** Activa Edición Imprenta PR 4.4 (`bleed: 3mm`, marcas de corte, lomo/CCT y colofón técnico). */
   printEdition?: boolean | Partial<PrintEditionConfig>;
+  /** Piloto PR 4.6.1 («Para ir a la raíz»): false por defecto; override explícito para A/B y tests. */
+  guidedRootInquiryPilot?: boolean;
+  /** Alcance del piloto PR 4.6.1 (`'pilot_cd1_b1'` por defecto). */
+  guidedRootInquiryScope?: 'pilot_cd1_b1' | 'all';
   /** Deshabilita lectura/escritura en Neon/Blob (útil en tests aislados). */
   skipCache?: boolean;
   /** Presupuesto de tiempo para compilar en Render (default 50s). */
@@ -334,6 +338,8 @@ export async function compileUnifiedEditorialPdf(
       uacName: resolvedUacName,
       sessions: composed.sessions,
       missions: composed.missions,
+      guidedRootInquiryPilot: params.guidedRootInquiryPilot,
+      guidedRootInquiryScope: params.guidedRootInquiryScope,
     });
 
     const chapter = StudentChapterSchema.parse({

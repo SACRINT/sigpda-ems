@@ -144,6 +144,51 @@
   ]
 ]
 
+#let guided-root-inquiry-card(inq) = [
+  #let c-indigo = rgb("4338ca")
+  #block(
+    width: 100%,
+    breakable: false,
+    fill: rgb("f8fafc"),
+    stroke: (left: 3pt + c-indigo, top: 0.8pt + c-indigo, rest: 0.5pt + c-border),
+    radius: (right: 3pt),
+    inset: (x: 7pt, y: 5pt),
+    spacing: 3pt,
+    [
+      #grid(
+        columns: (1fr, auto),
+        gutter: 6pt,
+        align(left)[
+          #text(fill: c-indigo, weight: "bold", size: 8.4pt)[#inq.heading]
+        ],
+        align(right)[
+          #rect(
+            fill: rgb("eef2ff"),
+            stroke: 0.4pt + c-indigo,
+            radius: 2pt,
+            inset: (x: 4pt, y: 1.5pt),
+            [#text(fill: c-indigo, weight: "bold", size: 6.5pt)[OPCIONAL · NO EVALUABLE]]
+          )
+        ]
+      )
+      #v(2pt)
+      #set par(spacing: 1.2pt, leading: 0.44em)
+      #text(fill: c-indigo, weight: "bold", size: 7.7pt)[Pregunta para ir a la raíz:] #text(size: 7.6pt, style: "italic", fill: c-slate-dark)[#inq.guidedPrompt]\
+      #v(1.5pt)
+      #text(fill: rgb("b45309"), weight: "bold", size: 7.7pt)[Verifica antes de creer:] #text(weight: "bold", size: 7.3pt, fill: c-slate-dark)[#inq.epistemicWarning]\
+      #for (idx, step) in inq.criticalVerification.enumerate() [
+        #text(fill: c-indigo, weight: "bold", size: 7.3pt)[#(idx + 1).] #text(size: 7.3pt, fill: c-slate-dark)[#step]\
+      ]
+      #v(1pt)
+      #text(fill: rgb("166534"), weight: "bold", size: 7.6pt)[¿Sin internet o sin cuenta? Profundiza así:] #text(size: 7.3pt, fill: c-slate-dark)[#inq.offlineAlternative]
+      #if "privacyReminder" in inq and inq.privacyReminder != none and inq.privacyReminder != "" [
+        #v(1pt)
+        #text(size: 6.8pt, style: "italic", fill: c-slate-muted)[#inq.privacyReminder]
+      ]
+    ]
+  )
+]
+
 // ============================================================================
 // Portada Escolar Institucional
 // ============================================================================
@@ -634,6 +679,11 @@
       ]
     )
   )
+
+  #if "guidedRootInquiry" in s and s.guidedRootInquiry != none [
+    #v(2pt)
+    #guided-root-inquiry-card(s.guidedRootInquiry)
+  ]
   ];
   // Auto-escalado: ajusta la sesión para llenar la página disponible.
   // `measure` envuelve el contenido en un box de ancho fijo para no
