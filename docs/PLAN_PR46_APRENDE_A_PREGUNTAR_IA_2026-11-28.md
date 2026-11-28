@@ -1,118 +1,131 @@
-# Plan de Implementación PR 4.6 — «Aprende a Preguntar con IA» (Cápsulas de Indagación Guiada)
+# Plan de Implementación PR 4.6 — «Para ir a la raíz · Aprende a Preguntar» (Enriquecimiento Opcional de Indagación Crítica)
 
-- **Fecha:** 2026-11-28
-- **Estado:** Planificado (piloto separado bajo feature flag `GUIDED_AI_INQUIRY_PILOT=false`; se activa solo tras cerrar PR 4.3.4, validar burn-in de PR 4.4 y pasar evaluación A/B en 1 UAC / 1 bloque).
-- **Origen pedagógico:** Propuesta del director/docente de SIGPDA-EMS: *"Si la tarea más importante de un maestro es enseñar al alumno a preguntar —porque quien pregunta es porque le interesa el tema—, el libro también debe enseñarle a formular buenas preguntas a la IA para profundizar sus dudas, sin perder rigor ni equidad"*.
-- **Alineación normativa:** Marco Curricular Común de la Educación Media Superior (**MCCEMS**) y Nueva Escuela Mexicana (**NEM**) — pensamiento crítico, autonomía intelectual, alfabetización informacional y ética digital.
-
----
-
-## 1. Diagnóstico Honesto y Regla Pedagógica Fundamental (dos problemas distintos)
-
-Antes de construir la cápsula *"Aprende a Preguntar"*, conviene separar con rigor dos necesidades distintas que aparecieron en la revisión del libro real (*Cultura Digital I*, sesión sobre *"Analizas la arquitectura de sistemas operativos para identificar cómo gestionan los recursos de hardware"*):
-
-1. **Regla 1 — La cápsula de IA NUNCA puede tapar un vacío del libro de texto:**
-   - Si el objetivo de la sesión dice *"Analizas la arquitectura de sistemas operativos para identificar cómo gestionan los recursos de hardware"*, la sección `Aprende` del libro **debe explicar primero** los componentes esenciales (núcleo/kernel, planificador de CPU, administración de memoria RAM, controladores de E/S y sistema de archivos) con claridad autosuficiente.
-   - **Acción previa obligatoria (Fase 4.6.0 · Alineación Objetivo↔Explicación):** agregar en el validador determinista de calidad de sesión una verificación de cobertura léxica entre `objetivo` y `contenido` (detectar conceptos clave del objetivo ausentes en `contenido` durante la generación del workbook, antes de depender de enlaces externos o IA).
-2. **Regla 2 — La cápsula *"Aprende a Preguntar con IA"* profundiza y entrena el pensamiento crítico:**
-   - No es un atajo para que la IA haga la tarea ni sustituye la investigación documental ni el acompañamiento del docente.
-   - Su propósito formativo es **enseñar al estudiante a preguntar bien** (contexto + objetivo + nivel + petición de ejemplo/analogía + exigencia de verificación), entrenar la **duda metódica** frente a alucinaciones de los modelos y ofrecer siempre una **ruta offline/sin cuenta** para garantizar equidad escolar.
+- **Fecha:** 2026-11-28 (revisión v2 — encuadre pedagógico corregido)
+- **Estado:** Planificado en revisión — **NO arrancar PR 4.6.1 todavía** hasta aprobación explícita tras revisión del plan ajustado. Toda implementación futura nacerá detrás de la bandera `GUIDED_AI_INQUIRY_PILOT=false` (apagada por defecto), con piloto A/B en 1 UAC / 1 bloque y rollback inmediato.
+- **Origen pedagógico:** Visión del docente/creador de SIGPDA-EMS:
+  - El libro de texto cubre lo esencial del currículo MCCEMS, pero el formato impreso/semestral no tiene espacio ni gráficos para desmenuzar desde su origen cada tema complejo (p. ej., cómo el núcleo de un sistema operativo gestiona el hardware, o cómo surge y se estudia el ADN).
+  - La tarea más transformadora de un maestro es **enseñar al estudiante a preguntar**: que aquel alumno al que le despierte genuina curiosidad un tema sepa **cómo indagar hasta la raíz**, en lugar de quedarse con una lectura superficial o confiar a ciegas en quien desarrolló o promueve una tecnología, producto o teoría.
+  - **Propósito central:** formar criterio propio y pensamiento científico/crítico (origen del conocimiento, supuestos, evidencia, intereses, límites y consecuencias), **nunca** ayudar a resolver tareas ni sustituir la explicación base del libro.
+- **Nombre editorial sugerido para la cápsula:** **«Para ir a la raíz · Aprende a Preguntar»** (en lugar de *"Investiga aquí"* o *"Pregunta a la IA"*).
+- **Alineación normativa:** Marco Curricular Común de la Educación Media Superior (**MCCEMS**) y Nueva Escuela Mexicana (**NEM**) — pensamiento crítico, autonomía intelectual, alfabetización científica/digital y ética de la información.
 
 ---
 
-## 2. Anatomía Obligatoria de la Cápsula (3 Partes Inseparables)
+## 1. Principios Pedagógicos Innegociables (Encuadre Correcto)
 
-Toda cápsula *"Aprende a Preguntar"* que genere SIGPDA-EMS deberá incluir estrictamente las **3 piezas** en un bloque compacto (máximo 8–10 líneas visuales en el libro para no inflar paginación ni desplazar ejercicios):
+1. **Regla 1 — La cápsula complementa, no sustituye la explicación base:**
+   - El libro de texto es autosuficiente para cubrir el propósito de cada sesión y los aprendizajes esenciales del MCCEMS.
+   - Esta cápsula **no existe para tapar fallas del libro ni como parche de cobertura**; es una **ventana de profundización opcional** para estudiantes que quieran ir más allá de lo esencial y entender un tema desde su origen o raíz.
+2. **Regla 2 — Enriquecimiento 100 % opcional y NO evaluado por defecto:**
+   - No es obligatoria para acreditar la sesión ni entra en la calificación ordinaria.
+   - Si un docente decide incorporarla voluntariamente en su grupo, lo que se valora es **la calidad de la pregunta formulada por el estudiante y su verificación crítica con fuentes**, jamás la respuesta generada por la IA.
+3. **Regla 3 — Cero resolución de tareas o actividades:**
+   - Ninguna pregunta sugerida pedirá redactar entregables, contestar cuestionarios ni resolver los ejercicios de la sección `Practica`. Su único objetivo es **comprender desde la raíz** y **desarrollar criterio propio**.
+4. **Regla 4 — La IA no es autoridad (desconfianza metódica):**
+   - Toda cápsula advierte explícitamente: **«La IA no es una autoridad ni fuente primaria; puede equivocarse o inventar referencias. Exígele declarar incertidumbre (qué no sabe o qué sigue en debate) y contrasta siempre con al menos 2 fuentes verificables.»**
+5. **Regla 5 — Privacidad y equidad sin cuenta obligatoria:**
+   - Aviso visible al inicio de cada bloque: *"No ingreses tu nombre completo, CURP, plantel ni datos personales en herramientas externas."*
+   - Diseño **agnóstico de plataforma** (sin exigir cuentas comerciales ni suscripciones) y con **ruta equivalente 100 % sin IA / offline** en cada cápsula.
 
-| Parte | Etiqueta visible en el material | Qué contiene | Ejemplo concreto (CD1 · Sistemas Operativos) |
+> **Nota de separación de alcance (`PR 4.6.0` en paralelo):**
+> Se mantiene en backlog, como mejora independiente y **en paralelo** (no como prerrequisito ni justificación de esta cápsula), un auditor determinista de suficiencia base (`Objetivo ↔ Contenido`) para garantizar que toda sesión del libro mantenga alta densidad explicativa por sí misma.
+
+---
+
+## 2. Eje de Indagación «Ir a la Raíz» (7 Preguntas Generadoras de Criterio)
+
+Para que la sección no se reduzca a prompts genéricos de *"explícame con una analogía"*, toda cápsula se construye a partir del **Eje de Origen, Evidencia y Consecuencias**, seleccionando en cada misión las **2 a 3 dimensiones más pertinentes al tema real** (evitando fórmulas repetitivas):
+
+| Dimensión crítica | Pregunta raíz que entrena en el estudiante | Qué hábito mental forma |
+|---|---|---|
+| **1. Origen** | *¿De dónde surge este concepto, tecnología o descubrimiento?* | Entender que el conocimiento tiene historia, contexto y autores falibles. |
+| **2. Problema inicial** | *¿Qué problema concreto intentaba resolver cuando se creó?* | Distinguir el fin original del uso comercial o actual. |
+| **3. Supuestos y límites** | *¿Qué supuestos da por ciertos y en qué condiciones deja de funcionar?* | Reconocer fronteras técnicas, científicas o contextuales. |
+| **4. Evidencia y huecos** | *¿Qué evidencia sólida lo sostiene y qué evidencia aún falta o sigue en debate?* | Separar hechos verificados de hipótesis o consensos provisionales. |
+| **5. Intereses y sesgos** | *¿Qué intereses económicos, institucionales o sesgos pueden haber influido en cómo se presenta?* | No aceptar narrativas sin preguntar quién la produjo y qué pudo omitir. |
+| **6. Consecuencias y críticas** | *¿Qué consecuencias no previstas, riesgos o críticas documentadas han surgido?* | Evaluar beneficios **y** costos/daños a largo plazo antes de adoptar algo. |
+| **7. Alternativas** | *¿Qué otras soluciones existían, por qué se eligió esta y qué podría mejorarse hoy?* | Abrir espacio a la innovación y a diseñar soluciones mejores que las actuales. |
+
+---
+
+## 3. Anatomía Obligatoria de la Cápsula (Trípode Inseparable)
+
+Cada cápsula **«Para ir a la raíz · Aprende a Preguntar»** ocupa un recuadro compacto (`breakable: false`, máx. 9–11 líneas visuales) integrado por **3 partes obligatorias**:
+
+| Parte | Etiqueta visible | Qué contiene | Ejemplo concreto (CD1 · Misión 3 · Sistemas Operativos) |
 |---|---|---|---|
-| **1. Pregunta guiada** | **Pregunta sugerida para tu tutor IA** | Un *prompt* modelo listo para copiar/adaptar que fija **rol socrático**, **tema específico de la sesión**, **nivel bachillerato** y pide **explicación paso a paso + analogía + pregunta de comprobación** (prohibido pedir "resuelve mi tarea"). | *"Actúa como tutor de bachillerato. Explica con una analogía cotidiana cómo el núcleo (kernel) de un sistema operativo reparte CPU y memoria RAM entre 3 aplicaciones abiertas al mismo tiempo, y hazme 2 preguntas cortas para comprobar si lo entendí."* |
-| **2. Verificación crítica** | **Contrasta la respuesta (no confíes a ciegas)** | 2–3 pasos concretos para auditar a la IA contra el propio libro, apuntes de clase o fuentes verificables, detectando errores o generalidades y redactando una síntesis propia. | *"1) Compara la explicación con el diagrama y la sección «Aprende» de esta sesión. 2) Pide 2 fuentes técnicas verificables (documentación GNU/Linux o manual académico) y anota en 3 líneas qué te aclaró y qué corregiste con tus propias palabras."* |
-| **3. Ruta sin IA / offline** | **¿Sin internet o sin cuenta? Hazlo así** | Alternativa equivalente realizable en cuaderno, en pares, con biblioteca escolar o con observación directa en el equipo del plantel (sin celular ni registro en cuentas de terceros). | *"En parejas, abran el Administrador de Tareas o Monitor del Sistema (o revisen la tabla de procesos de esta sesión), identifiquen los 3 procesos con mayor consumo de RAM/CPU y expliquen oralmente qué pasaría si el sistema operativo dejara de asignarles turnos."* |
-
-> **Salvaguardas éticas y de privacidad (menores de edad en EMS):**
-> - Incluir una línea breve de higiene digital al pie del primer recuadro de cada bloque: *"Usa la IA sin ingresar tu nombre completo, CURP, escuela ni datos personales; la IA puede equivocarse, verifica siempre con tu docente y tus fuentes"*.
-> - **Agnóstico de marca:** nunca exigir una plataforma comercial específica ni cuentas de pago; hablar de *"tu asistente de IA de confianza"* o la herramienta autorizada por el plantel.
-> - **Cero envío de respuestas resueltas:** ningún *prompt* sugerido pedirá redactar entregas, ensayos ni resolver los ejercicios de la sección `Practica`.
+| **1. Pregunta guiada a la raíz** | **Pregunta para ir a la raíz (opcional)** | Modelo de pregunta profunda sobre el tema de la misión que fija rol de tutor crítico (sin resolver tareas), indaga **origen, supuestos, límites, alternativas o consecuencias** y exige a la IA declarar qué puntos tienen debate o incertidumbre. | *"Actúa como tutor de ciencias de la computación. Quiero entender de raíz los sistemas operativos: 1) ¿Qué problema concreto del hardware obligó a inventar el núcleo (kernel) y cómo evolucionó desde las primeras computadoras? 2) ¿Qué supuestos o limitaciones tiene la arquitectura monolítica frente a un microkernel y qué alternativas existen hoy? 3) Indica qué aspectos siguen siendo debate técnico y dame 2 fuentes técnicas verificables para profundizar."* |
+| **2. Verificación crítica** | **Verifica antes de creer (la IA no es autoridad)** | Regla explícita anti-alucinación + 2 pasos breves de contraste contra el libro y al menos **2 fuentes verificables**, cerrando con criterio propio del estudiante. | *"La IA no es una autoridad y puede inventar fuentes. 1) Contrasta la respuesta con el diagrama y la sección «Aprende» de esta misión. 2) Verifica las 2 fuentes citadas (p. ej. documentación oficial de Linux/GNU o libro de arquitectura) y anota en 3 líneas qué te sorprendió del origen del tema y qué limitación no conocías."* |
+| **3. Ruta sin IA / offline** | **¿Sin internet o sin cuenta? Profundiza así** | Alternativa equivalente realizable sin celular, sin internet ni registro en plataformas externas (observación directa, biblioteca escolar, entrevista o análisis en pares). | *"En el equipo del aula o en tu cuaderno, abre el Monitor del Sistema / Administrador de Tareas (o revisa el glosario de la misión), identifica 3 procesos simultáneos y discute con un compañero: ¿qué pasaría si ningún programa coordinara los turnos de CPU y RAM, y qué riesgos habría si ese coordinador fuera de código cerrado?"* |
 
 ---
 
-## 3. Matriz de Ubicación por Material (dónde SÍ y dónde NO)
+## 4. Matriz Estricta de Ubicación y Límites por Material
 
-Siguiendo la naturaleza normativa y pedagógica de cada uno de los 9 artefactos del paquete SIGPDA-EMS:
-
-| Artefacto | ¿Incluye cápsula? | Cómo y dónde aparece | Restricción estricta |
+| Artefacto | ¿Incluye cápsula? | Ubicación y tope estricto | Regla de calidad |
 |---|---|---|---|
-| **01 · Planeación Didáctica Semestral** | **NO** | Nunca. Documento rector normativo ante supervisión/DGB. | 0 menciones operativas de prompts. |
-| **02 · Secuencia Didáctica** | **NO** | Nunca. Instrumento de dosificación curricular oficial. | 0 menciones operativas de prompts. |
-| **06 · Libro Semestral / por Bloque (`PDF` y `DOCX`)** | **SÍ (principal)** | **1 cápsula compacta por sesión clave** (o 1 por misión en el piloto inicial, ~12–18 por libro) ubicada al cierre de `Aprende` o junto a `Para saber más`. | Máx. 1 caja compacta (~12 % de página); nunca sustituye la explicación base. |
-| **05 · Guías de Práctica** | **SÍ (selectivo)** | Al final de la ficha como **«Extensión crítica opcional»** cuando la práctica involucra análisis, modelado o depuración. | Siempre acompañada de verificación y ruta sin IA. |
-| **03 · Planes de Clase (Docente)** | **SÍ (guía de mediación)** | Nota breve en **Mediación Docente (2–3 min)**: qué errores frecuentes comete la IA en ese tema y cómo moderar la puesta en común en aula. | Orientado al docente, no copiado literal del estudiante. |
-| **04 · Solucionario (Docente)** | **SÍ (criterio de revisión)** | 1 criterio en la guía de retroalimentación: **«Evidencia de comprensión propia vs. copia literal de IA»** (qué preguntar oralmente para validar autoría). | Solo visible para el docente. |
-| **08 · Presentaciones (`.pptx`)** | **SÍ (muy sobrio)** | Exclusivamente en las **Notas del Orador** o en una línea breve en el **slide de cierre / reto de profundización** de la misión. | Nunca saturar slides con párrafos largos de prompts. |
-| **09 · Infografías** | **OPCIONAL (solo pie)** | A lo sumo 1 micro-pregunta de 1 línea en la franja inferior (sin invadir la zona visual ni la síntesis). | Nunca degradar jerarquía visual ni añadir texto denso. |
-| **07 · Instrumentos de Evaluación** | **SÍ (solo 1 indicador)** | Cuando el docente habilite el piloto, sumar 1 criterio en la lista de cotejo/rúbrica: *"Contrasta respuestas digitales con fuentes confiables y redacta con voz propia"*. | Opcional; no altera ponderaciones oficiales por defecto. |
+| **01 · Planeación Didáctica Semestral** | **NO (0)** | Nunca. Documento normativo oficial. | 0 menciones. |
+| **02 · Secuencia Didáctica** | **NO (0)** | Nunca. Dosificación curricular oficial. | 0 menciones. |
+| **06 · Libro Semestral / por Bloque (`PDF` y `DOCX`)** | **SÍ (principal)** | **1 cápsula por misión (máximo 12 por libro semestral, NO 18)**, al cierre de la misión o junto a `Para saber más`, claramente rotulada como **Opcional · Para ir a la raíz**. | Compacta (`≤ 12–15 %` de página); nunca desplaza `Aprende` ni `Practica`; impacto ≤ 3–4 págs en todo el libro semestral. |
+| **05 · Guías de Práctica** | **OPCIONAL** | Recuadro breve opcional al pie de prácticas de indagación/análisis. | Siempre con el trípode completo; nunca requisito de entrega. |
+| **03 · Planes de Clase (Docente)** | **SÍ (solo docente)** | Nota breve de mediación docente (2 min): cómo animar a los estudiantes curiosos a formular mejores preguntas y cuestionar supuestos/fuentes. | Guía pedagógica para el maestro, no duplicado del cuadro estudiantil. |
+| **04 · Solucionario (Docente)** | **SÍ (solo docente)** | Nota breve de orientación: si el grupo usa la cápsula, qué observar (calidad de la pregunta y contraste con 2 fuentes, nunca calificación de respuestas copiadas de IA). | Solo visible para el docente. |
+| **08 · Presentaciones (`.pptx`)** | **SOLO NOTAS DEL ORADOR** | Exclusivamente en las **Speaker Notes** de cierre de misión. | 0 texto extra en diapositivas visuales. |
+| **07 · Instrumentos de Evaluación** | **OPCIONAL (1 criterio, apagado por defecto)** | Solo si el docente habilita expresamente la opción: 1 criterio cualitativo/formativo (*"Formula preguntas críticas sobre origen/evidencia y contrasta con ≥ 2 fuentes verificables"*). | Apagado por defecto; nunca altera ponderaciones oficiales ni califica la respuesta de la IA. |
+| **09 · Infografías** | **OPCIONAL (solo pie 1 línea)** | Como máximo 1 micro-pregunta detonadora de origen/raíz en el pie (sin invadir la zona visual ni la síntesis). | Nunca degradar densidad ni aire visual de las 52 láminas actuales. |
 
 ---
 
-## 4. Arquitectura Técnica y Costo (\$0 Tokens Extra por Defecto)
+## 5. Arquitectura Técnica (Costo \$0 en Tokens por Defecto)
 
-### 4.1 Contrato de datos (`src/lib/editorial/student-content-model.ts`)
-Agregar un campo opcional y retrocompatible en `StudentSession` (y en el modelo de misión):
+### 5.1 Contrato de datos (`src/lib/editorial/student-content-model.ts`)
+Campo opcional y retrocompatible a nivel de misión (`StudentMissionFraming`):
 
 ```ts
-export interface GuidedAiInquiry {
-  /** Pregunta/prompt socrático listo para que el alumno formule a una IA */
+export interface GuidedRootInquiry {
+  /** Título visible (ej. "Para ir a la raíz · Aprende a Preguntar") */
+  heading: string;
+  /** Etiqueta de carácter voluntario ("Enriquecimiento opcional · No evaluable") */
+  optionalTag: string;
+  /** Ejes críticos seleccionados para esta misión (2-3 de las 7 dimensiones raíz) */
+  inquiryAxes: Array<
+    'origen' | 'problema_inicial' | 'supuestos_limites' | 'evidencia_huecos' | 'intereses_sesgos' | 'consecuencias_criticas' | 'alternativas'
+  >;
+  /** Pregunta guiada contextualizada a la UAC y tema de la misión (sin resolver tareas) */
   guidedPrompt: string;
-  /** Lista breve (2 pasos) para verificar y contrastar la respuesta contra el libro/fuentes */
+  /** Cláusula epistémica + 2 pasos de contraste con el libro y >= 2 fuentes verificables */
   criticalVerification: string[];
-  /** Alternativa equivalente 100 % offline / sin cuenta de IA */
+  /** Alternativa 100 % sin IA / sin cuenta / offline */
   offlineAlternative: string;
-  /** Nota breve de mediación para 03 Planes de Clase / 04 Solucionario (solo docente) */
+  /** Nota breve para 03 Planes de Clase / 04 Solucionario (solo docente) */
   teacherMediationTip?: string;
 }
 ```
 
-### 4.2 Estrategia de generación en 2 niveles (control total de costos)
-1. **Nivel 0 — Motor determinista contextualizado (`$0.00 USD`, 0 tokens Gemini):**
-   - Nuevo módulo `src/lib/editorial/guided-ai-inquiry-builder.ts` que construye la cápsula a partir del **adaptador disciplinar** (`getDisciplinaryAdapter(uacName)`), el **objetivo específico de la sesión**, los **términos clave reales** extraídos del `contenido` (`extractGlossaryTerms` / `extractMissionTopicPhrases`) y el contexto escolar.
-   - Plantillas diferenciadas por familia epistemológica (no un prompt genérico repetido):
-     - *Computacional / Cultura Digital*: pide analogía de funcionamiento interno, caso de depuración y 2 preguntas diagnósticas.
-     - *STEM / Matemáticas*: pide explicar *el porqué* de un paso sin dar el resultado del ejercicio del alumno, y proponer un contraejemplo.
-     - *Ciencias Experimentales*: pide variables controladas/independientes, hipótesis falsable y precaución de laboratorio.
-     - *Humanidades / Ciencias Sociales*: pide contrastar 2 posturas históricas/sociales con fuentes primarias y detectar sesgos.
-     - *Formación Laboral*: pide protocolo seguro NOM-STPS, diagnóstico de fallas paso a paso y criterio de control de calidad.
-   - Ventaja inmediata: funciona **retroactivamente** sobre planeaciones ya generadas en Neon sin gastar 1 solo token de IA ni obligar al docente a regenerar su libro.
-2. **Nivel 1 — Enriquecimiento opcional en generación nueva de libro (futuro, solo si el piloto valida valor):**
-   - Incorporar 1 campo opcional breve dentro del mismo JSON que ya genera `sessionPlans` (0 llamadas extra a Gemini, < 70 tokens marginales por sesión) validado con Zod + fallback automático al Nivel 0 determinista.
+### 5.2 Motor determinista por familia epistemológica (`$0.00 USD`, 0 tokens Gemini)
+- Nuevo módulo `src/lib/editorial/guided-root-inquiry-builder.ts` que combina:
+  1. `getDisciplinaryAdapter(uacName)` (familia epistemológica real de las 17 áreas).
+  2. Tema y conceptos reales de la misión (`cleanEditorialDiagramTopic` + `extractMissionTopicPhrases`).
+  3. Selección rotada de 2–3 de las **7 dimensiones raíz** adaptadas a la disciplina:
+     - *Ciencias Experimentales / Biología / Química (ej. ADN, materiales, nutrición):* origen del descubrimiento, evidencia experimental vs. evidencia faltante, consecuencias a largo plazo/salud y sesgos de financiamiento.
+     - *Cultura Digital / TI:* problema técnico original, limitaciones de arquitectura, intereses económicos/privacidad y alternativas abiertas.
+     - *Matemáticas / Física:* problema real que originó el modelo, supuestos donde el modelo se rompe y límites de validez.
+     - *Humanidades / Ciencias Sociales / Historia:* contexto histórico de origen, intereses en disputa, voces omitidas y consecuencias no previstas.
+     - *Formación Laboral / Técnica:* evolución del estándar/norma, fallas históricas que originaron el protocolo de seguridad, límites del material y alternativas más seguras/sostenibles.
+- Funciona **retroactivamente** sobre planeaciones ya almacenadas en Neon sin consumir tokens de IA ni obligar a regenerar libros.
 
-### 4.3 Bandera de despliegue y control por docente (`Feature Flag`)
-- Variable de entorno: `GUIDED_AI_INQUIRY_PILOT=false` por defecto (cero impacto en producción actual ni en pruebas golden).
-- Preferencia opt-in futura en el modal de exportación / configuración de planeación: checkbox *"Incluir cápsulas «Aprende a Preguntar con IA» (piloto)"* para que cada plantel o docente decida según el acceso tecnológico de sus estudiantes.
-
-### 4.4 Renderizado unificado (Typst PDF + Motor Editorial V2 DOCX)
-- **Typst (`workbook-template.typ` + `worker-editorial/templates/editorial/workbook-template.typ`):** componente `#guided_ai_inquiry_card(inquiry)` con acento visual suave distinto a `Aprende` y `Practica`, icono tipográfico limpio, 3 sub-bloques compactos (`Pregunta sugerida`, `Verifica antes de creer`, `Ruta sin IA`) y `breakable: false` (nunca se corta a la mitad entre páginas).
-- **DOCX V2 (`unified-editorial-docx-renderer.ts`):** tabla fija `10320 DXA` (`TableLayoutType.FIXED`, `cantSplit`) con borde izquierdo de acento disciplinar, paridad 1:1 con Typst PDF.
+### 5.3 Bandera de despliegue y render unificado
+- **Feature flag:** `GUIDED_AI_INQUIRY_PILOT=false` por defecto (cero cambios en producción ni en goldens actuales).
+- **Render Typst (`workbook-template.typ` + espejo en `worker-editorial`) y Motor V2 DOCX (`unified-editorial-docx-renderer.ts`):** tarjeta compacta (`breakable: false`, tabla fija `10320 DXA` con `cantSplit` en DOCX), claramente diferenciada visualmente de `Aprende` y `Practica` mediante banda superior suave `OPCIONAL · PARA IR A LA RAÍZ`.
 
 ---
 
-## 5. Fases del Piloto y Criterios Objetivos de Aceptación (Go / No-Go)
+## 6. Hoja de Ruta Controlada (Piloto A/B + Rollback)
 
-| Fase | Entregable | Criterio de salida (Gate) |
+| Paso | Alcance | Compuerta de salida (Go / No-Go) |
 |---|---|---|
-| **PR 4.6.0 · Alineación Objetivo↔Contenido** | Auditor determinista que alerta/corrige cuando los conceptos clave del `objetivo` de una sesión no aparecen desarrollados en `contenido` (ej. *arquitectura de sistemas operativos / gestión de recursos de hardware*). | 0 sesiones en el piloto con conceptos del objetivo huérfanos en `Aprende`. |
-| **PR 4.6.1 · Motor Determinista + Piloto en `06` (1 UAC / 1 bloque)** | `guided-ai-inquiry-builder.ts` + schema + render Typst y DOCX V2 detrás de `GUIDED_AI_INQUIRY_PILOT=true` en *Cultura Digital I* Bloque 1 (solo 1 cápsula por misión = 4 cápsulas). | +≤ 2 páginas totales en Bloque 1; 0 prompts que pidan resolver tareas; 100 % con las 3 partes obligatorias; auditoría humana (docente) + auditoría OpenCode `PASS`. |
-| **PR 4.6.2 · Prueba A/B en aula real** | Comparar 1 grupo/bloque **con** cápsula vs. **sin** cápsula evaluando: (a) calidad de preguntas formuladas por estudiantes, (b) comprensión demostrada en evaluación oral/escrita, (c) ausencia de copia literal de IA y (d) utilidad de la ruta offline. | **Go** solo si el docente confirma mejora real en participación/comprensión y 0 degradación visual; **No-Go / rollback instantáneo** vía flag si añade ruido. |
-| **PR 4.6.3 · Extensión selectiva (`05`, `03`, `04`, `08`, `07`)** | Activar notas de mediación docente en `03`/`04`, extensión opcional en `05`, nota de orador en `08` y criterio opcional en `07`. Mantener `01` y `02` 100 % excluidos. | Gate completo en verde (`tsc`, `eslint`, goldens `0` diffs, Vitest, `next build`) + opt-in activable por docente. |
-
----
-
-## 6. Riesgos y Mitigaciones Explícitas
-
-| Riesgo | Mitigación en diseño |
-|---|---|
-| **Dependencia o copia acrítica de la IA** | Prompt redactado en modo tutor socrático + obligación de contrastar contra `Aprende` y resumir en voz propia + guía de preguntas orales en `04 Solucionario`. |
-| **Brecha digital (alumnos sin celular, datos o cuenta)** | Bloque obligatorio **«Ruta sin IA / offline»** con igual valor formativo en cada cápsula. |
-| **Inflación de páginas en el libro `06`** | Límite inicial de 1 cápsula compacta por misión (~12 por libro semestral, ≤ 3–4 páginas netas totales) antes de evaluar formato por sesión. |
-| **Datos personales de menores en chats externos** | Aviso visible de privacidad al inicio de cada bloque + diseño agnóstico de plataforma sin requerir cuentas obligatorias. |
-| **Sustituir explicaciones faltantes del libro con prompts** | Compuerta previa **PR 4.6.0** garantiza que el libro sea 100 % autosuficiente aunque nadie abra una IA. |
+| **Paso 0 · Aprobación de este Plan v2 (actual)** | Revisión del encuadre revisado por el usuario y OpenCode. **NO iniciar código de PR 4.6.1 todavía.** | Aprobación explícita para abrir PR 4.6.1. |
+| **PR 4.6.1 · Piloto acotado en `06` (1 UAC / 1 bloque)** | Implementar `guided-root-inquiry-builder.ts` + render Typst/DOCX detrás de `GUIDED_AI_INQUIRY_PILOT=true` **solo en Cultura Digital I · Bloque 1** (`4` cápsulas = 1/misión). | ≤ +2 págs en Bloque 1; 0 prompts de tareas; 100 % con eje origen/raíz + advertencia epistémica ("la IA no es autoridad, exige incertidumbre y 2 fuentes") + ruta offline; auditoría humana + OpenCode `PASS`. |
+| **PR 4.6.2 · Evaluación A/B real** | Comparar PDF/DOCX **con** vs. **sin** cápsula (y validación docente en aula): calidad de preguntas formuladas, ausencia de ruido visual, utilidad real para alumnos curiosos y valor de la ruta offline. | **Go** solo con mejora clara y 0 degradación visual; **Rollback instantáneo** (`GUIDED_AI_INQUIRY_PILOT=false`) si no aporta valor real. |
+| **PR 4.6.3 · Extensión selectiva y opt-in docente** | Habilitar interruptor opcional en la UI para que cada docente elija activarlo; extender notas docentes en `03/04`, notas de orador en `08`, extensión opcional en `05` y criterio opcional (apagado por defecto) en `07`. Mantener `01` y `02` en 0. | Gate completo en verde (`tsc`, `eslint`, goldens `0` diffs, Vitest, `next build`). |
+| **En paralelo (independiente) · PR 4.6.0** | Auditor determinista de suficiencia base (`Objetivo ↔ Contenido`) para calidad general del libro, desacoplado de las cápsulas opcionales. | Métrica diagnóstica sin romper flujos existentes. |
