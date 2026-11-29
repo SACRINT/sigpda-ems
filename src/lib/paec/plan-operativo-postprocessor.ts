@@ -12,6 +12,7 @@
 import type { PlanOperativoRow } from '@/types/paec';
 import {
   buildStableUacId,
+  normalizeChainIdToken,
   paecUacMatchesStrict,
   parsePaecWeekNumber,
 } from '@/lib/paec/transversality-and-coverage';
@@ -245,12 +246,20 @@ export function sanitizePaecOperationalPlan(
     });
     if (distilled !== rawProg) distilledProgressionCount++;
 
-    output.push({
+    const validChainId = normalizeChainIdToken(row.chainId);
+    const cleanedRow: PlanOperativoRow = {
       ...row,
       ...(resolvedSem !== null && !row.semester ? { semester: resolvedSem } : {}),
       ...(resolvedSem !== null && !row.uacId ? { uacId: uacKey } : {}),
       progression: distilled || rawProg,
-    });
+    };
+    if (!validChainId && 'chainId' in cleanedRow) {
+      delete cleanedRow.chainId;
+    } else if (validChainId) {
+      cleanedRow.chainId = validChainId;
+    }
+
+    output.push(cleanedRow);
   }
 
   return {

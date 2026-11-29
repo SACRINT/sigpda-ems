@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { normalizeChainIdToken } from '@/lib/paec/transversality-and-coverage';
 import { nullableString } from './prompts/zod-helpers';
 
 // ============================================================================
@@ -275,6 +276,7 @@ export const PlanOperativoRowSchema = z.preprocess((val: unknown) => {
         : typeof rawSem === 'string' && /^\d+$/.test(rawSem.trim())
           ? Number(rawSem.trim())
           : undefined;
+    const normalizedChainId = normalizeChainIdToken(optStr('chainId', 'cadenaId', 'idCadena'));
     return {
       phase: String(v.phase || v.fase || ''),
       activity: String(v.activity || v.actividad || ''),
@@ -286,7 +288,7 @@ export const PlanOperativoRowSchema = z.preprocess((val: unknown) => {
       evaluationInstrument: String(v.evaluationInstrument || v.instrumento || v.evaluacion || ''),
       ...(optStr('uacId') ? { uacId: optStr('uacId') } : {}),
       ...(parsedSem !== undefined && parsedSem >= 1 && parsedSem <= 6 ? { semester: parsedSem } : {}),
-      ...(optStr('chainId', 'cadenaId', 'idCadena') ? { chainId: optStr('chainId', 'cadenaId', 'idCadena') } : {}),
+      ...(normalizedChainId ? { chainId: normalizedChainId } : {}),
       ...(optStr('fromUac', 'uacProveedora', 'uacOrigen') ? { fromUac: optStr('fromUac', 'uacProveedora', 'uacOrigen') } : {}),
       ...(optStr('input', 'insumo', 'insumoRecibido') ? { input: optStr('input', 'insumo', 'insumoRecibido') } : {}),
       ...(optStr('deliverable', 'entregable', 'productoEntregable') ? { deliverable: optStr('deliverable', 'entregable', 'productoEntregable') } : {}),

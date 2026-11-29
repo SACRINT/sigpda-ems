@@ -1542,5 +1542,201 @@ describe('PAEC P0 + P1: Cobertura Exacta 36 UACs (6 Semestres) y Cadenas Transve
       expect(finalRows.some((r) => r.chainId === 'CAD-A1')).toBe(true);
       expect(finalRows.some((r) => r.chainId === 'CAD-A2')).toBe(true);
     });
+
+    it('ignora tokens centinela ("aislado", "independiente", "N/A") en chainId para Zod, postprocesador y auditoría C24', () => {
+      const parsedAislado = PlanOperativoRowSchema.parse({
+        phase: 'Fase 1',
+        week: 'Semana 3',
+        uac: 'Educación para la Salud',
+        activity: 'Diseña cartel diagnóstico de nutrición comunitaria en el plantel.',
+        progression: 'Propósito Formativo 1: Identifica factores de salud.',
+        strategy: 'ApS',
+        responsibles: 'Estudiantes 3°',
+        evaluationInstrument: 'Lista de cotejo',
+        chainId: 'aislado',
+        isolationJustification: 'Actividad disciplinar independiente centrada en hábitos saludables.',
+      });
+      expect(parsedAislado.chainId).toBeUndefined();
+
+      const odd3 = REAL_SCHOOL_36_UACS.filter((u) => u.semester % 2 === 1).slice(0, 4);
+      const rowsWithSentinels: PlanOperativoRow[] = [
+        {
+          phase: 'Fase 1',
+          week: 'Semana 2',
+          uac: odd3[0]!.uacName,
+          semester: odd3[0]!.semester,
+          activity: `Aplica encuestas diagnósticas desde ${odd3[0]!.uacName}.`,
+          progression: 'Propósito Formativo 1: Indaga.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: 'Inicio de cadena',
+          input: 'Guía comunitaria',
+          deliverable: 'Encuesta tabulada de percepción local',
+          toUac: odd3[1]!.uacName,
+        },
+        {
+          phase: 'Fase 2',
+          week: 'Semana 4',
+          uac: odd3[1]!.uacName,
+          semester: odd3[1]!.semester,
+          activity: `Elabora gráficas de encuesta tabulada de percepción local en ${odd3[1]!.uacName}.`,
+          progression: 'Propósito Formativo 2: Analiza.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: odd3[0]!.uacName,
+          input: 'Encuesta tabulada de percepción local',
+          deliverable: 'Tablero gráfico estadístico de hábitos',
+          toUac: odd3[2]!.uacName,
+        },
+        {
+          phase: 'Fase 3',
+          week: 'Semana 6',
+          uac: odd3[2]!.uacName,
+          semester: odd3[2]!.semester,
+          activity: `Redacta dictamen con tablero gráfico estadístico de hábitos en ${odd3[2]!.uacName}.`,
+          progression: 'Propósito Formativo 3: Valida.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: odd3[1]!.uacName,
+          input: 'Tablero gráfico estadístico de hábitos',
+          deliverable: 'Dictamen técnico comunitario',
+          toUac: 'Cierre de cadena',
+        },
+        {
+          phase: 'Fase 2',
+          week: 'Semana 8',
+          uac: odd3[3]!.uacName,
+          semester: odd3[3]!.semester,
+          activity: `Desarrolla práctica autónoma de laboratorio digital en ${odd3[3]!.uacName}.`,
+          progression: 'Propósito Formativo 2: Experimenta.',
+          strategy: 'ApS',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Lista de cotejo',
+          chainId: 'independiente',
+          isolationJustification: 'Práctica técnica autónoma de fortalecimiento disciplinar.',
+        },
+      ];
+
+      const sanitized = sanitizePaecOperationalPlan(rowsWithSentinels, odd3, { parity: 1 });
+      const isolatedRow = sanitized.rows.find((r) => r.uac === odd3[3]!.uacName);
+      expect(isolatedRow?.chainId).toBeUndefined();
+
+      const chainAudit = analyzePaecTransversalChains({ planA: sanitized.rows });
+      expect(chainAudit.validChains3PlusCount).toBe(1);
+      expect(chainAudit.brokenChainsCount).toBe(0);
+      expect(chainAudit.justifiedIsolatedCount).toBe(1);
+    });
+
+    it('auto-repara un bloque con ruptura puntual de grafo en el reintento interno del mismo Paso 6', async () => {
+      const odd4 = REAL_SCHOOL_36_UACS.filter((u) => u.semester % 2 === 1).slice(0, 4);
+      const mapeo4 = buildMapeoFor36Uacs(odd4);
+      const detalle4 = buildDetalleFor36Uacs(odd4);
+
+      // Intento 1: toUac asimétrico roto (A declara toUac=C, pero B declara fromUac=A -> idéntico al fallo real CAD-A6)
+      const brokenAttempt: PlanOperativoRow[] = [
+        {
+          phase: 'Fase 1',
+          week: 'Semana 2',
+          uac: odd4[0]!.uacName,
+          semester: odd4[0]!.semester,
+          activity: `Aplica encuestas desde ${odd4[0]!.uacName}.`,
+          progression: 'Propósito Formativo 1: Indaga.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: 'Inicio de cadena',
+          input: 'Guía diagnóstica',
+          deliverable: 'Encuestas codificadas locales',
+          toUac: odd4[2]!.uacName, // salto erróneo a [2] en lugar de [1]
+        },
+        {
+          phase: 'Fase 2',
+          week: 'Semana 4',
+          uac: odd4[1]!.uacName,
+          semester: odd4[1]!.semester,
+          activity: `Tabula encuestas codificadas locales en ${odd4[1]!.uacName}.`,
+          progression: 'Propósito Formativo 2: Modela.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: odd4[0]!.uacName,
+          input: 'Encuestas codificadas locales',
+          deliverable: 'Gráficas de frecuencia',
+          toUac: odd4[2]!.uacName,
+        },
+        {
+          phase: 'Fase 3',
+          week: 'Semana 7',
+          uac: odd4[2]!.uacName,
+          semester: odd4[2]!.semester,
+          activity: `Formula dictamen con gráficas de frecuencia en ${odd4[2]!.uacName}.`,
+          progression: 'Propósito Formativo 3: Valida.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: odd4[1]!.uacName,
+          input: 'Gráficas de frecuencia',
+          deliverable: 'Dictamen técnico',
+          toUac: 'Cierre de cadena',
+        },
+        {
+          phase: 'Fase 3',
+          week: 'Semana 16',
+          uac: odd4[3]!.uacName,
+          semester: odd4[3]!.semester,
+          activity: `Cierre y transferencia de resultados en ${odd4[3]!.uacName}.`,
+          progression: 'Propósito Formativo 4: Comunica.',
+          strategy: 'ApS',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+        },
+      ];
+
+      // Intento 2: responde ya reparado tras recibir la corrección en el prompt
+      const repairedAttempt: PlanOperativoRow[] = [
+        { ...brokenAttempt[0]!, toUac: odd4[1]!.uacName },
+        ...brokenAttempt.slice(1),
+      ];
+
+      dbMocks.getProgramsCatalogForPaec.mockResolvedValue([]);
+      dbMocks.markPaecProjectIncomplete.mockResolvedValue({});
+      dbMocks.updatePaecProjectStep.mockResolvedValue({});
+
+      aiMocks.generateWithRotation
+        .mockResolvedValueOnce(JSON.stringify(brokenAttempt))
+        .mockResolvedValueOnce(JSON.stringify(repairedAttempt));
+
+      const res = await handlePaecSteps6To7({
+        id: 'paec-self-repair-test',
+        step: 6,
+        teacherId: 'teacher-36',
+        stepSystemPrompt: 'SYS',
+        libraryContext: null,
+        project: {
+          status: 'draft',
+          fase2_mapeo: mapeo4,
+          fase2_cronograma: SAMPLE_CRONOGRAMA,
+          fase2_detalle_curricular: detalle4,
+          school_context: { uniqueUacsList: odd4 },
+          cycle_type: 'A',
+          ciclo_escolar: '2026-2027',
+        } as unknown as Parameters<typeof handlePaecSteps6To7>[0]['project'],
+      });
+
+      expect(res.errorResponse).toBeUndefined();
+      expect(aiMocks.generateWithRotation).toHaveBeenCalledTimes(2);
+      // Confirmar que el segundo prompt incluyó el feedback correctivo exacto
+      const secondPrompt = aiMocks.generateWithRotation.mock.calls[1]?.[1] as string;
+      expect(secondPrompt).toContain('CORRECCIÓN OBLIGATORIA RESPECTO A TU INTENTO ANTERIOR');
+    });
   });
 });

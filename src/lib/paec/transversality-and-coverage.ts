@@ -116,6 +116,20 @@ const ORIGIN_TERMINAL_RE =
 const DESTINATION_TERMINAL_RE =
   /^(?:cierre(?:\s+de\s+cadena)?|feria(?:\s+comunitaria)?|comunidad|autoridades(?:\s+locales)?|manual(?:\s+t[eé]cnico)?|semestre\s*b|producto\s+final|ninguno|n\/a|destino\s+final)$/i;
 
+/**
+ * Tokens que los modelos LLM suelen emitir en `chainId` para marcar actividades independientes.
+ * Se normalizan a `undefined` para no tratarse como una cadena transversal rota.
+ */
+export const NON_CHAIN_SENTINEL_RE =
+  /^(?:aislad[oa]s?|independientes?|aut[oó]nom[oa]s?|ningun[oa]s?|sin[\s_-]*cadena|no[\s_-]*aplica|n\/?a|na|none|null|undefined|no|false|individual(?:es)?|cierre(?:\s+de\s+fase)?|semana\s*16|-+|0)$/i;
+
+/** Normaliza el identificador de cadena transversal devolviendo `undefined` ante valores centinela. */
+export function normalizeChainIdToken(raw: unknown): string | undefined {
+  const s = String(raw ?? '').trim();
+  if (!s || NON_CHAIN_SENTINEL_RE.test(s)) return undefined;
+  return s;
+}
+
 function extractRomanToken(name: string): string | null {
   const m = String(name || '').match(/\b(VI|IV|V|III|II|I)\b(?:\s*[:.\-–].*)?$/i);
   return m ? m[1].toUpperCase() : null;
@@ -361,7 +375,7 @@ export function countRawPaecProgressions(rows: PlanOperativoRow[] = []): number 
 
 function hasAnyStructuredChainMetadata(row: PlanOperativoRow): boolean {
   return Boolean(
-    row.chainId?.trim() ||
+    normalizeChainIdToken(row.chainId) ||
     row.fromUac?.trim() ||
     row.toUac?.trim() ||
     row.input?.trim() ||
@@ -401,7 +415,7 @@ export function analyzePaecTransversalChains(params: {
     const byChain = new Map<string, PlanOperativoRow[]>();
 
     for (const row of rows) {
-      const cid = String(row.chainId || '').trim();
+      const cid = normalizeChainIdToken(row.chainId);
       if (cid) {
         const list = byChain.get(cid) ?? [];
         list.push(row);
@@ -716,10 +730,21 @@ export function scopeChunkChainsForBlock(
   chainPrefix: 'CAD-A' | 'CAD-B',
   blockNum: number
 ): PlanOperativoRow[] {
+  // Primero limpiar valores centinela ("aislado", "independiente", "N/A") heredados o emitidos por el LLM
+  const cleanedRows = blockRows.map((row) => {
+    const rawCid = String(row.chainId || '').trim();
+    if (!rawCid) return row;
+    const validCid = normalizeChainIdToken(rawCid);
+    if (validCid) return row;
+    const copy = { ...row };
+    delete copy.chainId;
+    return copy;
+  });
+
   const blockChainIds = Array.from(
-    new Set(blockRows.map((r) => String(r.chainId || '').trim()).filter(Boolean))
+    new Set(cleanedRows.map((r) => normalizeChainIdToken(r.chainId)).filter((x): x is string => Boolean(x)))
   );
-  if (blockChainIds.length === 0) return blockRows;
+  if (blockChainIds.length === 0) return cleanedRows;
 
   const renameMap = new Map<string, string>();
   const allocatedHere = new Set<string>(usedChainIds);
@@ -742,7 +767,7 @@ export function scopeChunkChainsForBlock(
     }
     // Si las filas de este chunk referencian UACs externas a este bloque bajo el mismo ID, respetar vínculo explícito;
     // en caso contrario es una subcadena autocontenida del bloque que solo repitió el ejemplo `"CAD-A1"`.
-    const rowsOfChain = blockRows.filter((r) => String(r.chainId || '').trim() === rawId);
+    const rowsOfChain = cleanedRows.filter((r) => normalizeChainIdToken(r.chainId) === rawId);
     const referencesExternalUac = rowsOfChain.some((r) => {
       const refs = [String(r.fromUac || '').trim(), String(r.toUac || '').trim()].filter(
         (u) => u && !ORIGIN_TERMINAL_RE.test(u) && !DESTINATION_TERMINAL_RE.test(u)
@@ -756,10 +781,47 @@ export function scopeChunkChainsForBlock(
 
   for (const cid of allocatedHere) usedChainIds.add(cid);
 
-  if (renameMap.size === 0) return blockRows;
-  return blockRows.map((row) => {
-    const cid = String(row.chainId || '').trim();
+  if (renameMap.size === 0) return cleanedRows;
+  return cleanedRows.map((row) => {
+    const cid = normalizeChainIdToken(row.chainId);
     const mapped = cid ? renameMap.get(cid) : undefined;
     return mapped ? { ...row, chainId: mapped } : row;
   });
+}
+
+/**
+ * Audita las cadenas transversales de un bloque recién generado y devuelve únicamente
+ * los defectos imputables al propio bloque, ignorando enlaces deliberados cross-chunk hacia
+ * UACs válidas de otros bloques del mismo semestre (que se validarán en el grafo global).
+ */
+export function findIntraBlockChainDefects(
+  blockRows: PlanOperativoRow[],
+  blockUacNames: string[],
+  allSemesterUacNames: string[],
+  parity: 1 | 0
+): string[] {
+  const localAudit = analyzePaecTransversalChains(
+    parity === 1 ? { planA: blockRows } : { planB: blockRows }
+  );
+  const defects: string[] = [];
+
+  for (const chain of localAudit.chains) {
+    if (!chain.isBroken) continue;
+    const refs = chain.links
+      .flatMap((link) => [link.fromUac, link.toUac])
+      .map((u) => String(u || '').trim())
+      .filter((u) => Boolean(u) && !ORIGIN_TERMINAL_RE.test(u) && !DESTINATION_TERMINAL_RE.test(u));
+
+    const referencesPeerInOtherChunk = refs.some(
+      (ref) =>
+        !blockUacNames.some((bu) => paecUacMatchesStrict(bu, ref)) &&
+        allSemesterUacNames.some((su) => paecUacMatchesStrict(su, ref))
+    );
+
+    if (!referencesPeerInOtherChunk) {
+      defects.push(...chain.brokenReasons);
+    }
+  }
+
+  return defects;
 }

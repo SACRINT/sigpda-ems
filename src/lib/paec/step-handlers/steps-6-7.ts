@@ -20,6 +20,7 @@ import {
 import {
   analyzePaecTransversalChains,
   buildPaecUacCoverageLedger,
+  findIntraBlockChainDefects,
   paecUacMatchesStrict,
   partitionBalancedPaecChunks,
   scopeChunkChainsForBlock,
@@ -36,7 +37,9 @@ import {
 function pickReusableChunkCheckpointRows(
   existingRows: PlanOperativoRow[],
   chunkUacs: { uacName: string; semester: number }[],
-  parity: 1 | 0
+  parity: 1 | 0,
+  chainPrefix: 'CAD-A' | 'CAD-B',
+  blockNum: number
 ): PlanOperativoRow[] | null {
   if (existingRows.length === 0 || chunkUacs.length === 0) return null;
   const matchedRows = existingRows.filter((r) =>
@@ -51,14 +54,23 @@ function pickReusableChunkCheckpointRows(
   );
   if (!allCovered) return null;
 
+  // Limpiar valores centinela ("aislado", "independiente") heredados de checkpoints anteriores
+  const cleanedMatched = scopeChunkChainsForBlock(
+    matchedRows,
+    chunkUacs.map((u) => u.uacName),
+    new Set<string>(),
+    chainPrefix,
+    blockNum
+  );
+
   const chainAudit = analyzePaecTransversalChains(
-    parity === 1 ? { planA: matchedRows } : { planB: matchedRows }
+    parity === 1 ? { planA: cleanedMatched } : { planB: cleanedMatched }
   );
   if (chainAudit.brokenChainsCount > 0) return null;
   if (chunkUacs.length >= 3 && chainAudit.validChains3PlusCount === 0) {
     return null;
   }
-  return matchedRows;
+  return cleanedMatched;
 }
 
 async function executeOperationalPlanStep(
@@ -128,7 +140,13 @@ async function executeOperationalPlanStep(
     const blockNum = i + 1;
     const chunkUacNames = chunks[i]!.map((u) => u.uacName);
 
-    const reusableRows = pickReusableChunkCheckpointRows(existingSavedRows, chunks[i]!, parity);
+    const reusableRows = pickReusableChunkCheckpointRows(
+      existingSavedRows,
+      chunks[i]!,
+      parity,
+      chainPrefix,
+      blockNum
+    );
     if (reusableRows) {
       const scopedSaved = scopeChunkChainsForBlock(
         reusableRows,
@@ -158,10 +176,11 @@ async function executeOperationalPlanStep(
       }
     );
     const curricularBlock = formatCurricularCatalogForPrompt(matchedCatalog);
-    const chunkPrompt = libraryContext
+    const baseChunkPrompt = libraryContext
       ? `${blockPrompt}\n\n${curricularBlock}\n\n${libraryContext}`
       : `${blockPrompt}\n\n${curricularBlock}`;
 
+    let correctiveFeedback = '';
     let chunkSuccess = false;
     let attempt = 0;
     const maxRetries = 2;
@@ -172,7 +191,10 @@ async function executeOperationalPlanStep(
         logger.info(
           `[${logTag}] Generando bloque ${blockNum}/${chunks.length} ${semLabel} (intento ${attempt + 1}/${maxRetries + 1})...`
         );
-        const blockText = await generateWithRotation(stepSystemPrompt, chunkPrompt, teacherId);
+        const promptForAttempt = correctiveFeedback
+          ? `${baseChunkPrompt}${correctiveFeedback}`
+          : baseChunkPrompt;
+        const blockText = await generateWithRotation(stepSystemPrompt, promptForAttempt, teacherId);
         if (!blockText) {
           throw new Error(`Respuesta vacía del proveedor en bloque ${blockNum}`);
         }
@@ -189,11 +211,39 @@ async function executeOperationalPlanStep(
         const scopedRows = scopeChunkChainsForBlock(
           parsedRows,
           chunkUacNames,
+          new Set(usedChainIds),
+          chainPrefix,
+          blockNum
+        );
+
+        // Validar integridad local del grafo en este bloque antes de aceptarlo (sin bloquear enlaces deliberados cross-chunk);
+        // si hay ruptura intra-bloque o hacia UAC inexistente, auto-reparar con feedback puntual
+        const intraBlockDefects = findIntraBlockChainDefects(
+          scopedRows,
+          chunkUacNames,
+          uacList.map((u) => u.uacName),
+          parity
+        );
+        if (intraBlockDefects.length > 0) {
+          const reasonSummary = intraBlockDefects.slice(0, 3).join(' | ');
+          correctiveFeedback =
+            `\n\nCORRECCIÓN OBLIGATORIA RESPECTO A TU INTENTO ANTERIOR:\n` +
+            `Se detectó una ruptura en la cadena transversal de este bloque (${reasonSummary}).\n` +
+            `Verifica estrictamente:\n` +
+            `1) En actividades independientes NO pongas "chainId" (déjalo ausente; PROHIBIDO escribir "aislado", "independiente" o "N/A").\n` +
+            `2) En "${chainPrefix}${blockNum}", forma una línea exacta A → B → C de 3 UACs (no 4 ni saltos): A.toUac === B.uac, B.fromUac === A.uac, B.toUac === C.uac, C.fromUac === B.uac, y repite exactamente la misma frase clave del deliverable al input del siguiente eslabón.`;
+          throw new Error(`Cadena rota detectada en bloque ${blockNum}: ${reasonSummary}`);
+        }
+
+        // Registrar chainIds válidos ya consumidos por bloques confirmados
+        const committedRows = scopeChunkChainsForBlock(
+          parsedRows,
+          chunkUacNames,
           usedChainIds,
           chainPrefix,
           blockNum
         );
-        allRows.push(...scopedRows);
+        allRows.push(...committedRows);
         chunkSuccess = true;
 
         // Guardar checkpoint parcial con `status = 'incomplete'` SIN avanzar `current_step`

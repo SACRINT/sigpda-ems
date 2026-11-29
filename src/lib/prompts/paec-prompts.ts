@@ -392,7 +392,9 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
      c) Continuidad EXACTA de artefacto: el campo "input" del eslabón receptor B DEBE conservar exactamente la misma frase clave del campo "deliverable" del proveedor A (ej. si A entrega "Base tabulada de 80 encuestas domiciliarias", B recibe "Base tabulada de 80 encuestas domiciliarias").
      d) El primer eslabón usa "fromUac": "Inicio de cadena" y el último eslabón usa "toUac": "Cierre de cadena".
      e) NUNCA referencies UACs que no aparezcan en la lista de este bloque.
-   - Para las demás UACs del bloque que no pertenezcan a "${blockChainId}" (y no sean Semana 16), incluye "isolationJustification" (mínimo 15 caracteres explicando su independencia formativa; PROHIBIDO dejarlas sin justificación).
+   - Para las demás UACs del bloque que no pertenezcan a "${blockChainId}" (y no sean Semana 16):
+     - OMITIR por completo "chainId", "fromUac", "input", "deliverable" y "toUac" (NO escribas "aislado", "independiente", "ninguno" ni "N/A" en "chainId").
+     - Incluye ÚNICAMENTE "isolationJustification" (mínimo 15 caracteres explicando su independencia formativa; PROHIBIDO dejarlas sin justificación).
 
 Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estructura exacta:
 [
@@ -480,7 +482,9 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
      c) Continuidad EXACTA de artefacto: el campo "input" de B DEBE conservar exactamente la misma frase clave del campo "deliverable" de A.
      d) El primer eslabón usa "fromUac": "Inicio de cadena" y el último eslabón usa "toUac": "Feria Comunitaria".
      e) NUNCA referencies UACs que no aparezcan en la lista de este bloque.
-   - Para las demás UACs del bloque que no pertenezcan a "${blockChainId}" (y no sean Semana 16), incluye "isolationJustification" (mínimo 15 caracteres explicando su independencia formativa).
+   - Para las demás UACs del bloque que no pertenezcan a "${blockChainId}" (y no sean Semana 16):
+     - OMITIR por completo "chainId", "fromUac", "input", "deliverable" y "toUac" (NO escribas "aislado", "independiente", "ninguno" ni "N/A" en "chainId").
+     - Incluye ÚNICAMENTE "isolationJustification" (mínimo 15 caracteres explicando su independencia formativa).
 
 Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estructura exacta:
 [
