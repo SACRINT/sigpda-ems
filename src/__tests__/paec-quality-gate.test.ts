@@ -479,6 +479,73 @@ describe('paec-quality-gate — criterios individuales', () => {
     expect(result.id).toBe(21);
   });
 
+  it('C21: reconoce Responsable de Plantel, Supervisión y Colectivo estudiantil/brigadas en los 4 niveles', () => {
+    const threeSessionsAllStakeholders = evaluateCriterio21({
+      calendario: [
+        {
+          tipo: 'Sesión de Colegiado Docente (CTE)',
+          frecuencia: 'Mensual',
+          participantes: 'Docentes de UACs, Responsable de Plantel',
+          objetivo: 'Ajuste de cadena transversal',
+          evidencia: 'Minuta CTE',
+        },
+        {
+          tipo: 'Asamblea de Comité PEC',
+          frecuencia: 'Trimestral',
+          participantes: 'Colectivo estudiantil, padres de familia, autoridades auxiliares',
+          objetivo: 'Rendición de cuentas comunitaria',
+          evidencia: 'Registro fotográfico',
+        },
+        {
+          tipo: 'Sesión con Supervisión Escolar',
+          frecuencia: 'Semestral',
+          participantes: 'Supervisión Escolar, Responsable de Plantel',
+          objetivo: 'Evaluación PAEC-PEC',
+          evidencia: 'Oficio de retroalimentación',
+        },
+      ],
+      metodologiaEvaluacion: { ambitos: ['Formativo'], preguntasGuiaNem: { dondeEstamos: 'x', haciaDondeVamos: 'y', comoSuperamos: 'z' } },
+    });
+    expect(threeSessionsAllStakeholders.score).toBe(3);
+    expect(threeSessionsAllStakeholders.status).toBe('pass');
+
+    const fourLevelsComplete = evaluateCriterio21({
+      calendario: [
+        {
+          tipo: 'Coordinación Directiva y Supervisión',
+          frecuencia: 'Bimestral',
+          participantes: 'Directora del plantel, Supervisión Escolar y Coordinador PAEC',
+          objetivo: 'Seguimiento directivo e institucional',
+          evidencia: 'Oficio',
+        },
+        {
+          tipo: 'Colegiado Docente / CTE',
+          frecuencia: 'Mensual',
+          participantes: 'Docentes de UACs y academias',
+          objetivo: 'Articulación transversal',
+          evidencia: 'Acta',
+        },
+        {
+          tipo: 'Brigadas Estudiantiles en Aula',
+          frecuencia: 'Quincenal',
+          participantes: 'Estudiantes brigadistas de aula',
+          objetivo: 'Seguimiento operativo de campo',
+          evidencia: 'Bitácora',
+        },
+        {
+          tipo: 'Asamblea Comunitaria y Familias',
+          frecuencia: 'Trimestral',
+          participantes: 'Comunidad escolar, padres de familia y aliados externos',
+          objetivo: 'Rendición de cuentas territorial',
+          evidencia: 'Minuta',
+        },
+      ],
+      metodologiaEvaluacion: { ambitos: ['Formativo'], preguntasGuiaNem: { dondeEstamos: 'x', haciaDondeVamos: 'y', comoSuperamos: 'z' } },
+    });
+    expect(fourLevelsComplete.score).toBe(4);
+    expect(fourLevelsComplete.status).toBe('pass');
+  });
+
 });
 
 describe('paec-quality-gate — calculateGlobalPaecScore', () => {

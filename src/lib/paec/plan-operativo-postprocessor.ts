@@ -17,6 +17,7 @@ import {
 } from '@/lib/paec/transversality-and-coverage';
 import {
   findPaecUacCatalogMeta,
+  isLaboralComponent,
   normalizeQaText,
   resolveExpectedMccemsLabel,
   sixGramOverlap,
@@ -34,14 +35,10 @@ export interface DistillProgressionOptions {
 const RAW_CONTENIDOS_SPLIT_RE = /\s*(?:\[?\bContenidos(?:\s+(?:formativos|clave|tem[aá]ticos))?\s*:|\bSaberes\s+asociados\s*:)/i;
 
 /**
- * Detecta UACs de Formación Laboral incluso cuando `fase2_mapeo` no persistió `component`,
- * reconociendo competencias laborales expresadas en 3.ª persona singular operativa.
+ * Detecta UACs de Formación Laboral delegando en la SSoT `isLaboralComponent`.
  */
 export function isLikelyLaboralUac(uacName: string, component = ''): boolean {
-  if (/laboral|competencias_laborales|capacitaci[oó]n|t[eé]cnic/i.test(component)) return true;
-  return /^(?:Elabora|Emplea|Establece|Opera|Aplica|Instala|Configura|Dise[nñ]a|Produce|Prepara|Administra|Gestiona|Desarrolla|Mantiene|Diagnostica|Construye|Maneja|Controla|Realiza|Ejecuta|Programa|Repara|Supervisa|Utiliza|Verifica|Integra)\s+[a-záéíóúñ]/u.test(
-    uacName.trim()
-  );
+  return isLaboralComponent(component, uacName);
 }
 
 /**
@@ -76,7 +73,7 @@ export function distillPaecProgression(
     );
     if (expected === 'Propósito Formativo') {
       text = text.replace(
-        /^Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?\s*(\d+)?\s*[:.\-–]?\s*/i,
+        /^(?:Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?|Prop[oó]sito(?:s)?(?:\s+de\s+Aprendizaje)?(?!\s+Formativo))\s*(\d+)?\s*[:.\-–]?\s*/i,
         (_, num) => (num ? `Propósito Formativo ${num}: ` : 'Propósito Formativo: ')
       );
       // Limpiar menciones residuales internas de "Progresión" en fundamental 1-4 / 2027+
@@ -126,11 +123,95 @@ function isWeek16(week: string | undefined): boolean {
   return /\bsemana\s*16\b/i.test(s) || /^\s*16\s*$/.test(s);
 }
 
+function resolvePhaseForParityAndWeek(parity: 1 | 0, weekNum: number): string {
+  if (parity === 1) {
+    if (weekNum <= 6) return 'Fase 1';
+    if (weekNum <= 12) return 'Fase 2';
+    return 'Fase 3';
+  }
+  if (weekNum <= 6) return 'Fase 4';
+  if (weekNum <= 12) return 'Fase 5';
+  return 'Fase 6';
+}
+
+/**
+ * Garantiza cobertura continua de las semanas 1..15 en planes completos (>= 16 filas)
+ * redistribuyendo únicamente filas excedentes NO encadenadas ni de Semana 16 desde
+ * semanas sobrecargadas (>= 2 actividades) hacia semanas vacías del calendario.
+ */
+export function rebalanceOperationalPlanWeeks(
+  rows: PlanOperativoRow[],
+  parity: 1 | 0
+): { rows: PlanOperativoRow[]; rebalancedCount: number } {
+  if (rows.length < 16) {
+    return { rows, rebalancedCount: 0 };
+  }
+
+  const weekCounts = new Map<number, number>();
+  for (const row of rows) {
+    const w = parsePaecWeekNumber(row.week);
+    if (w >= 1 && w <= 16) {
+      weekCounts.set(w, (weekCounts.get(w) ?? 0) + 1);
+    }
+  }
+
+  const missingWeeks: number[] = [];
+  for (let w = 1; w <= 15; w++) {
+    if ((weekCounts.get(w) ?? 0) === 0) {
+      missingWeeks.push(w);
+    }
+  }
+  if (missingWeeks.length === 0) {
+    return { rows, rebalancedCount: 0 };
+  }
+
+  const result = rows.map((r) => ({ ...r }));
+  let rebalancedCount = 0;
+
+  for (const targetWeek of missingWeeks) {
+    let bestIdx = -1;
+    let bestCrowd = 1;
+    let bestDist = Number.POSITIVE_INFINITY;
+
+    for (let idx = 0; idx < result.length; idx++) {
+      const candidate = result[idx]!;
+      if (isWeek16(candidate.week) || normalizeChainIdToken(candidate.chainId)) continue;
+      const curWeek = parsePaecWeekNumber(candidate.week);
+      if (curWeek < 1 || curWeek > 15) continue;
+      const crowd = weekCounts.get(curWeek) ?? 0;
+      if (crowd < 2) continue;
+
+      const dist = Math.abs(curWeek - targetWeek);
+      if (crowd > bestCrowd || (crowd === bestCrowd && dist < bestDist)) {
+        bestIdx = idx;
+        bestCrowd = crowd;
+        bestDist = dist;
+      }
+    }
+
+    if (bestIdx === -1) break;
+    const chosen = result[bestIdx]!;
+    const prevWeek = parsePaecWeekNumber(chosen.week);
+    weekCounts.set(prevWeek, (weekCounts.get(prevWeek) ?? 1) - 1);
+    weekCounts.set(targetWeek, (weekCounts.get(targetWeek) ?? 0) + 1);
+
+    result[bestIdx] = {
+      ...chosen,
+      week: `Semana ${targetWeek}`,
+      phase: resolvePhaseForParityAndWeek(parity, targetWeek),
+    };
+    rebalancedCount++;
+  }
+
+  return { rows: result, rebalancedCount };
+}
+
 export interface SanitizePaecPlanResult {
   rows: PlanOperativoRow[];
   droppedParityCount: number;
   droppedDuplicateCount: number;
   distilledProgressionCount: number;
+  rebalancedWeeksCount: number;
 }
 
 /**
@@ -265,10 +346,13 @@ export function sanitizePaecOperationalPlan(
     output.push(cleanedRow);
   }
 
+  const rebalanced = rebalanceOperationalPlanWeeks(output, parity);
+
   return {
-    rows: output,
+    rows: rebalanced.rows,
     droppedParityCount,
     droppedDuplicateCount,
     distilledProgressionCount,
+    rebalancedWeeksCount: rebalanced.rebalancedCount,
   };
 }

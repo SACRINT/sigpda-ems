@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getTeacherByEmail, getPaecProjectById, mapRawPaecProject } from '@/lib/db';
 import { generatePaecPDF } from '@/lib/paec-pdf-generator';
-import { auditPaecPlan } from '@/lib/qa/paec-pmc-semantic-qa';
+import { prepareAndAuditPaecExport } from '@/lib/paec/export-semantic-gate';
 import { SCHOOL_YEAR } from '@/lib/config';
 import { logger } from '@/lib/logger';
 
@@ -32,43 +32,25 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       return NextResponse.json({ error: 'Error al procesar el proyecto' }, { status: 500 });
     }
 
-    // Gate de exportación Q3: HTTP 422 solo en FAIL duro; WARN se registra y permite descarga con aviso
-    const mapeoCatalog = (project.fase2Mapeo ?? []).map((m) => ({
-      uacName: m.uacName,
-      semester: Number(m.semester),
-      component: '',
-    }));
-    const hardFails: string[] = [];
-    const warns: string[] = [];
-    const rowsA = project.fase3PlanOperativoA ?? project.fase2PlanOperativo?.semestreA ?? [];
-    const rowsB = project.fase3PlanOperativoB ?? project.fase2PlanOperativo?.semestreB ?? [];
-    if (rowsA.length > 0) {
-      const qaA = auditPaecPlan(rowsA, mapeoCatalog, { parity: 1, cicloEscolar: SCHOOL_YEAR, strict: false });
-      hardFails.push(...qaA.fails.map((f) => `[Sem A] ${f}`));
-      warns.push(...qaA.warns.map((w) => `[Sem A] ${w}`));
-    }
-    if (rowsB.length > 0) {
-      const qaB = auditPaecPlan(rowsB, mapeoCatalog, { parity: 0, cicloEscolar: SCHOOL_YEAR, strict: false });
-      hardFails.push(...qaB.fails.map((f) => `[Sem B] ${f}`));
-      warns.push(...qaB.warns.map((w) => `[Sem B] ${w}`));
-    }
-    if (hardFails.length > 0) {
-      logger.warn(`[PAEC PDF Export] Bloqueado por FAIL duro en QA semántico (${id}):`, { fails: hardFails });
+    // Gate unificado de exportación SSoT: normalización no destructiva + HTTP 422 solo en FAIL duro
+    const exportGate = prepareAndAuditPaecExport(project, SCHOOL_YEAR);
+    if (!exportGate.ok) {
+      logger.warn(`[PAEC PDF Export] Bloqueado por FAIL duro en QA semántico (${id}):`, { fails: exportGate.hardFails });
       return NextResponse.json(
         {
           error: 'El proyecto PAEC presenta defectos críticos en el Plan Operativo que bloquean la exportación.',
           code: 'PAEC_SEMANTIC_QA_FAILED',
-          fails: hardFails,
-          warns,
+          fails: exportGate.hardFails,
+          warns: exportGate.warns,
         },
         { status: 422 }
       );
     }
-    if (warns.length > 0) {
-      logger.warn(`[PAEC PDF Export] Descarga permitida con ${warns.length} advertencia(s) (${id}).`);
+    if (exportGate.warns.length > 0) {
+      logger.warn(`[PAEC PDF Export] Descarga permitida con ${exportGate.warns.length} advertencia(s) (${id}).`);
     }
 
-    const pdfBuffer = await generatePaecPDF(project, teacher.name);
+    const pdfBuffer = await generatePaecPDF(exportGate.projectForExport, teacher.name);
 
     const safeProjName = project.projectName
       .substring(0, 30)
@@ -83,7 +65,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
         'Content-Length': String(uint8.byteLength),
-        'X-Quality-Warnings-Count': String(warns.length),
+        'X-Quality-Warnings-Count': String(exportGate.warns.length),
       },
     });
   } catch (error: unknown) {

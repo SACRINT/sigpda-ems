@@ -329,6 +329,17 @@ Debes retornar un arreglo JSON de objetos DetalleCurricularRow con la siguiente 
 ]`;
 }
 
+function buildBlockWeekDistributionHint(blockIndex: number, totalBlocks: number): string {
+  const safeTotal = Math.max(1, totalBlocks);
+  const startWeek = Math.max(1, Math.min(15, Math.floor(((blockIndex - 1) * 15) / safeTotal) + 1));
+  const endWeek = Math.max(startWeek, Math.min(15, Math.floor((blockIndex * 15) / safeTotal) + 1));
+  const targetWeeks: number[] = [];
+  for (let w = startWeek; w <= endWeek; w++) targetWeeks.push(w);
+  if (targetWeeks.length < 3 && startWeek > 1) targetWeeks.unshift(startWeek - 1);
+  if (targetWeeks.length < 3 && endWeek < 15) targetWeeks.push(endWeek + 1);
+  return `Para garantizar cobertura del calendario continuo (Semanas 1 a 16 sin huecos iniciales), distribuye el arranque de este bloque cubriendo prioritariamente las semanas ${targetWeeks.map((w) => `Semana ${w}`).join(', ')} (además de Semana 16 si corresponde a cierre).`;
+}
+
 // ============================================================================
 // PROMPT 6: Plan Operativo Semestre A (16 Semanas / 8 Columnas)
 // ============================================================================
@@ -358,6 +369,7 @@ export function buildPrompt6PlanOperativoSemestreA(
   const chainHintUac1 = uacBlock[0]?.uacName || 'Asignatura 1';
   const chainHintUac2 = uacBlock[1]?.uacName || chainHintUac1;
   const chainHintUac3 = uacBlock[2]?.uacName || chainHintUac2;
+  const weekWindowHint = buildBlockWeekDistributionHint(blockIndex, totalBlocks);
 
   return `Diseña la programación operativa de 16 SEMANAS para el SEMESTRE A (Fases 1, 2 y 3: Septiembre a Enero) del PEC (Ciclo Escolar ${SCHOOL_YEAR}) para el siguiente bloque de asignaturas (Bloque ${blockIndex} de ${totalBlocks}).
 
@@ -372,13 +384,13 @@ ${detalleCurricularSummary}
 
 DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
 1. ESTRUCTURA OFICIAL DE 8 COLUMNAS:
-   - phase: Fase 1, Fase 2 o Fase 3.
-   - activity: Actividad práctica, situada y formativa con metodologías activas (ABP, ApS, STEAM, Design Thinking).
+   - phase: Fase 1 (Semanas 1–6), Fase 2 (Semanas 7–12) o Fase 3 (Semanas 13–16).
+   - activity: Actividad práctica, situada y formativa con metodologías activas (ABP, ApS, STEAM, Design Thinking) redactada iniciando con verbo operativo claro.
    - uac: Nombre EXACTO de la UAC según la lista autorizada de este bloque.
    - semester: Número entero del semestre que cursa la UAC en este bloque (1, 3 o 5).
-   - progression: Cita destilada (máximo 240 caracteres, SIN volcar "[Contenidos: ...]" crudos) de "Propósito Formativo [N]" (1°-4° fundamental, o 1°-6° en ciclos 2027-2028+), "Progresión [N]" (5°-6° fundamental solo ciclos <2027-2028) o "Actividad Clave [N]" (Formación Laboral).
+   - progression: Cita destilada (máximo 240 caracteres, SIN volcar "[Contenidos: ...]" crudos) usando la etiqueta exacta: "Propósito Formativo [N]" (1°-4° fundamental, o 1°-6° en ciclos 2027-2028+), "Progresión [N]" (5°-6° fundamental solo ciclos <2027-2028) o "Actividad Clave [N]" (Formación Laboral). No escribas "Propósito 0" sin la palabra "Formativo".
    - strategy: Metodología activa empleada (ej. Aprendizaje Basado en Proyectos, Aprendizaje-Servicio, Estudio de Caso).
-   - week: Semana de ejecución programada ("Semana 1", "Semana 2", ..., "Semana 16").
+   - week: Semana de ejecución programada ("Semana 1", "Semana 2", ..., "Semana 16"). ${weekWindowHint}
    - responsibles: Estudiantes del semestre y Docente Titular de la UAC.
    - evaluationInstrument: Instrumento técnico formativo obligatorio (Rúbrica analítica, Lista de cotejo, Guía de observación, Portafolio de evidencias, Escala estimativa).
 2. REGLA OBLIGATORIA DE CIERRE Y TRANSFERENCIA TÉCNICA (SEMANA 16):
@@ -450,6 +462,7 @@ export function buildPrompt7PlanOperativoSemestreB(
   const chainHintUac1 = uacBlock[0]?.uacName || 'Asignatura 1';
   const chainHintUac2 = uacBlock[1]?.uacName || chainHintUac1;
   const chainHintUac3 = uacBlock[2]?.uacName || chainHintUac2;
+  const weekWindowHint = buildBlockWeekDistributionHint(blockIndex, totalBlocks);
 
   return `Diseña la programación operativa de 16 SEMANAS para el SEMESTRE B (Fases 4, 5 y 6: Febrero a Junio) del PEC (Ciclo Escolar ${SCHOOL_YEAR}) para el siguiente bloque de asignaturas (Bloque ${blockIndex} de ${totalBlocks}).
 
@@ -464,13 +477,13 @@ ${detalleCurricularSummary}
 
 DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
 1. ESTRUCTURA OFICIAL DE 8 COLUMNAS:
-   - phase: Fase 4, Fase 5 o Fase 6.
-   - activity: Despliegue territorial, instalación en la comunidad, pruebas de funcionamiento, campañas de concientización y evaluación de impacto.
+   - phase: Fase 4 (Semanas 1–6 de Febrero–Marzo), Fase 5 (Semanas 7–12 de Marzo–Mayo) o Fase 6 (Semanas 13–16 de Mayo–Junio). NOTA: La Fase 4 INICIA en la "Semana 1" del Semestre B (NO empieces en Semana 4).
+   - activity: Despliegue territorial, instalación en la comunidad, pruebas de funcionamiento, campañas de concientización y evaluación de impacto redactada iniciando con verbo operativo claro.
    - uac: Nombre EXACTO de la UAC según la lista autorizada de este bloque.
    - semester: Número entero del semestre que cursa la UAC en este bloque (2, 4 o 6).
-   - progression: Cita destilada (máximo 240 caracteres, SIN volcar "[Contenidos: ...]" crudos) de "Propósito Formativo [N]" (1°-4° fundamental, o 1°-6° en ciclos 2027-2028+), "Progresión [N]" (5°-6° fundamental solo ciclos <2027-2028) o "Actividad Clave [N]" (Formación Laboral).
+   - progression: Cita destilada (máximo 240 caracteres, SIN volcar "[Contenidos: ...]" crudos) usando la etiqueta exacta: "Propósito Formativo [N]" (1°-4° fundamental, o 1°-6° en ciclos 2027-2028+), "Progresión [N]" (5°-6° fundamental solo ciclos <2027-2028) o "Actividad Clave [N]" (Formación Laboral). No escribas "Propósito 0" sin la palabra "Formativo".
    - strategy: Metodología activa empleada (ABP, ApS, STEAM, Design Thinking).
-   - week: Semana de ejecución programada ("Semana 1", "Semana 2", ..., "Semana 16").
+   - week: Semana de ejecución programada dentro del Semestre B ("Semana 1", "Semana 2", ..., "Semana 16"). ${weekWindowHint}
    - responsibles: Estudiantes del semestre y Docente Titular de la UAC.
    - evaluationInstrument: Instrumento técnico formativo obligatorio (Rúbrica analítica, Lista de cotejo, Guía de observación, Portafolio de evidencias, Escala estimativa).
 2. REGLA OBLIGATORIA DE FERIA COMUNITARIA Y CIERRE SOCIAL (SEMANA 16):
@@ -498,7 +511,7 @@ Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estr
     "semester": ${uacBlock[0]?.semester || 2},
     "progression": "${uacBlock[0]?.semester && uacBlock[0]?.semester > 4 ? 'Progresión 2: ...' : 'Propósito Formativo 2: ...'}",
     "strategy": "Aprendizaje Basado en Proyectos (ABP)",
-    "week": "Semana 4",
+    "week": "Semana 1",
     "responsibles": "Estudiantes de ${uacBlock[0]?.semester || 2}.° Semestre y Docente Titular",
     "evaluationInstrument": "Lista de cotejo de montaje e instalación",
     "chainId": "${blockChainId}",
@@ -965,6 +978,14 @@ Datos del Proyecto: ${projectSummary}
 Operación Semestre A: ${planASummary}
 Operación Semestre B: ${planBSummary}
 Implementación: ${implementacionSummary}
+
+REQUISITOS OBLIGATORIOS DE GOBERNANZA ESCOLAR (CRITERIO 21):
+1. "gobernanza.calendario" DEBE incluir OBLIGATORIAMENTE al menos 4 sesiones distintas cubriendo los 4 niveles institucionales del plantel:
+   - Nivel 1 (Directivo y Supervisión): Dirección del plantel / Responsable directivo, Coordinador PAEC y Supervisión Escolar.
+   - Nivel 2 (Colegiado Docente): Consejo Técnico Escolar (CTE) y academias docentes transversales.
+   - Nivel 3 (Aula y Brigadas Estudiantiles): Trabajo en aula y brigadas estudiantiles operativas.
+   - Nivel 4 (Comunidad Territorial): Asamblea Comunitaria con padres de familia, vecinos y aliados locales.
+2. En cada sesión específica: "tipo", "frecuencia", "participantes", "objetivo" y "evidencia" verificable.
 
 Debes responder ÚNICAMENTE con un objeto JSON válido con los siguientes campos:
 {

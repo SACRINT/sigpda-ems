@@ -62,7 +62,11 @@ import {
   partitionBalancedPaecChunks,
   scopeChunkChainsForBlock,
 } from '@/lib/paec/transversality-and-coverage';
-import { sanitizePaecOperationalPlan } from '@/lib/paec/plan-operativo-postprocessor';
+import {
+  distillPaecProgression,
+  sanitizePaecOperationalPlan,
+} from '@/lib/paec/plan-operativo-postprocessor';
+import { prepareAndAuditPaecExport } from '@/lib/paec/export-semantic-gate';
 import {
   calculateGlobalPaecScore,
   evaluateCriterio8,
@@ -1992,5 +1996,99 @@ describe('PAEC P0 + P1: Cobertura Exacta 36 UACs (6 Semestres) y Cadenas Transve
       expect(chainAudit.validChains3PlusCount).toBe(2);
       expect(chainAudit.brokenChainsCount).toBe(0);
     });
+
+    it('prepareAndAuditPaecExport normaliza Propósito 0 -> Propósito Formativo 0, detecta UACs laborales sin component explícito, balancea huecos semanales 1..3 y permite generar DOCX/PDF', async () => {
+      // 1. Verificar normalización directa de "Propósito 0:"
+      expect(
+        distillPaecProgression('Propósito 0: Genera manifestaciones artísticas variadas.', {
+          semester: 2,
+          component: 'fundamental',
+          cicloEscolar: '2026-2027',
+        })
+      ).toMatch(/^Propósito Formativo 0:/);
+
+      // 2. Proyecto completo cuyo Sem B cubre semanas 4..16 (faltan 1, 2, 3), con filas excedentes independientes
+      const baseProject = buildFull36UacProject();
+      const semBRowsShifted: PlanOperativoRow[] = (baseProject.fase3PlanOperativoB || []).map((row) => {
+        const wNum = Number(String(row.week || '').match(/\d+/)?.[0] || 0);
+        // Empujar semanas 1, 2, 3 a Semana 5, 6, 8 manteniendo filas encadenadas intactas en orden >= 4
+        const shiftedW = wNum >= 1 && wNum <= 3 ? (row.chainId ? wNum + 3 : wNum + 4) : wNum;
+        return {
+          ...row,
+          week: `Semana ${shiftedW}`,
+          progression:
+            row.semester && row.semester <= 4
+              ? 'Propósito 0: Analiza el fenómeno comunitario con fundamento.'
+              : row.progression,
+        };
+      });
+
+      const mapeoSinComponent: MapeoRow[] = [
+        ...(baseProject.fase2Mapeo || []).map((m) => ({ ...m, component: undefined })),
+        {
+          semester: 2,
+          uacName: 'Conserva frutas, verduras y legumbres a través de métodos tradicionales',
+          topic: 'Conservación',
+          linking: 'Vínculo laboral',
+        },
+      ];
+      semBRowsShifted.push({
+        phase: 'Fase 5',
+        week: 'Semana 8',
+        uac: 'Conserva frutas, verduras y legumbres a través de métodos tradicionales',
+        semester: 2,
+        activity: 'Prepara conservas artesanales higiénicas con excedentes de huertos comunitarios.',
+        progression: 'Actividad Clave 1: Dispone normas de seguridad e higiene.',
+        strategy: 'ABP',
+        responsibles: 'Docente',
+        evaluationInstrument: 'Lista de cotejo',
+        isolationJustification: 'Módulo laboral autónomo enfocado en manufactura de alimentos.',
+      });
+
+      const projectToExport: PaecProject = {
+        ...baseProject,
+        fase2Mapeo: mapeoSinComponent,
+        fase3PlanOperativoB: semBRowsShifted,
+        fase2PlanOperativo: {
+          semestreA: baseProject.fase3PlanOperativoA || [],
+          semestreB: semBRowsShifted,
+        },
+      };
+
+      const gate = prepareAndAuditPaecExport(projectToExport, '2026-2027');
+      expect(gate.ok).toBe(true);
+      expect(gate.hardFails).toEqual([]);
+      expect(
+        gate.warns.some((w) => w.includes('se esperaba "Propósito Formativo"') && w.includes('[Sem B]'))
+      ).toBe(false);
+
+      // Confirmar que Semana 1..16 quedan 100% cubiertas tras el balanceo y cadenas siguen intactas
+      const exportB = gate.projectForExport.fase3PlanOperativoB || [];
+      const coveredWeeksB = new Set(exportB.map((r) => Number(String(r.week).match(/\d+/)?.[0] || 0)));
+      for (let w = 1; w <= 16; w++) {
+        expect(coveredWeeksB.has(w)).toBe(true);
+      }
+      expect(analyzePaecTransversalChains({ planB: exportB }).brokenChainsCount).toBe(0);
+
+      // Verificar generación real de buffers DOCX y PDF
+      const [docxBuf, pdfBuf] = await Promise.all([
+        generatePaecDocx(gate.projectForExport, 'Docente Prueba'),
+        generatePaecPDF(gate.projectForExport, 'Docente Prueba'),
+      ]);
+      expect(docxBuf.subarray(0, 2).toString('utf8')).toBe('PK');
+      expect(pdfBuf.subarray(0, 4).toString('utf8')).toBe('%PDF');
+
+      // 3. Proyecto genuinamente incompleto (< 12 semanas) DEBE seguir bloqueado
+      const brokenFewWeeks: PaecProject = {
+        ...baseProject,
+        fase3PlanOperativoB: (baseProject.fase3PlanOperativoB || []).map((r, i) => ({
+          ...r,
+          week: `Semana ${(i % 4) + 1}`,
+        })),
+      };
+      const blockedGate = prepareAndAuditPaecExport(brokenFewWeeks, '2026-2027');
+      expect(blockedGate.ok).toBe(false);
+      expect(blockedGate.hardFails.some((f) => f.includes('semanas sin actividad'))).toBe(true);
+    }, 30000);
   });
 });

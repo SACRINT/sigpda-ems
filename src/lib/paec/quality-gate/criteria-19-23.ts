@@ -130,10 +130,10 @@ export function evaluateCriterio21(gobernanza: PaecGobernanza | null | undefined
   const cal = gobernanza?.calendario || [];
   const allText = cal.map(c => `${c.tipo} ${c.participantes} ${c.objetivo}`).join(' ');
 
-  const hasDirectivo = /direct|comit[eé]\s*central|liderazgo/i.test(allText);
-  const hasColegiado = /colegiado|academia|docente/i.test(allText);
-  const hasAula = /aula|estudiante|alumno/i.test(allText);
-  const hasComunidad = /comunidad|padres|aliad|externo/i.test(allText);
+  const hasDirectivo = /direct|comit[eé]\s*central|liderazgo|responsable\s+de\s+plantel|supervisi[oó]n/i.test(allText);
+  const hasColegiado = /colegiado|academia|docente|cte|consejo\s*t[eé]cnico/i.test(allText);
+  const hasAula = /aula|estudiant(?:e|il)|alumno|brigad(?:a|ista)/i.test(allText);
+  const hasComunidad = /comuni(?:dad|tario)|padres|familias|aliad|externo|vecin|autoridad(?:es)?\s*(?:auxiliar|local|municipal)/i.test(allText);
 
   const levelsCount = [hasDirectivo, hasColegiado, hasAula, hasComunidad].filter(Boolean).length;
 

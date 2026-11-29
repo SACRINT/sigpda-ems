@@ -16,6 +16,8 @@ import {
   PaecPaso9Block1Schema,
   PaecPaso9Block2Schema,
 } from '@/lib/ai-schemas';
+import { evaluateCriterio21 } from '@/lib/paec-quality-gate';
+import type { PaecGobernanza } from '@/types/paec';
 import { sleep, type LegacyPlanOperativo, type PaecStepHandlerContext, type PaecStepHandlerResult } from './types';
 
 export async function handlePaecSteps8To9(ctx: PaecStepHandlerContext): Promise<PaecStepHandlerResult> {
@@ -198,19 +200,28 @@ export async function handlePaecSteps8To9(ctx: PaecStepHandlerContext): Promise<
         const planBSummary = JSON.stringify(project.fase3_plan_operativo_b || (project.fase2_plan_operativo as LegacyPlanOperativo | undefined)?.semestreB || []);
         const implSummary = JSON.stringify(project.fase3_implementacion || project.fase2_anexos || {});
 
-        const existingGob = (project.fase4_gobernanza_e_informe as Record<string, unknown> | undefined) || {};
+        const existingLegacyGob = (project.fase4_gobernanza_e_informe as Record<string, unknown> | undefined) || {};
         const accumulatedPaso9: Record<string, unknown> = {
-          ...existingGob,
+          ...(project.fase4_gobernanza ? { gobernanza: project.fase4_gobernanza } : {}),
+          ...(project.fase4_informe_supervision ? { informeSupervision: project.fase4_informe_supervision } : {}),
+          ...existingLegacyGob,
         };
 
         const maxRetries = 2;
 
         // Bloque 1: Gobernanza Colegiada (calendario en 4 niveles y metodología)
-        const gobObj = (accumulatedPaso9.gobernanza as Record<string, unknown> | undefined) || {};
-        const hasBlock1 = Boolean((gobObj.calendario as unknown[])?.length >= 2 && gobObj.metodologiaEvaluacion);
+        const gobObj = (accumulatedPaso9.gobernanza as PaecGobernanza | undefined) || undefined;
+        const c21Existing = evaluateCriterio21(gobObj);
+        const hasBlock1 = Boolean(
+          gobObj &&
+            (gobObj.calendario?.length ?? 0) >= 4 &&
+            c21Existing.score === 4 &&
+            gobObj.metodologiaEvaluacion
+        );
         if (!hasBlock1) {
           const b1Prompt = buildPrompt9Bloque1(projectSummary, planASummary, planBSummary, implSummary);
-          const fullB1Prompt = libraryContext ? `${b1Prompt}\n\n${libraryContext}` : b1Prompt;
+          const baseB1Prompt = libraryContext ? `${b1Prompt}\n\n${libraryContext}` : b1Prompt;
+          let correctiveGobFeedback = '';
           let attempt = 0;
           let delay = 1500;
           let b1Success = false;
@@ -218,10 +229,25 @@ export async function handlePaecSteps8To9(ctx: PaecStepHandlerContext): Promise<
           while (attempt <= maxRetries && !b1Success) {
             try {
               logger.info(`[PAEC-Step9] Generando Bloque 1/2 (Gobernanza Colegiada) - intento ${attempt + 1}/${maxRetries + 1}...`);
+              const fullB1Prompt = correctiveGobFeedback ? `${baseB1Prompt}${correctiveGobFeedback}` : baseB1Prompt;
               const text1 = await generateWithRotation(stepSystemPrompt, fullB1Prompt, teacherId);
               if (!text1) throw new Error('Respuesta vacía del proveedor en Bloque 1');
               const parsed = parseAIResponse(text1, PaecPaso9Block1Schema, { contextName: 'paec_step_9_block_1' });
               if (!parsed.success) throw new Error(`Error de validación en Bloque 1: ${parsed.error}`);
+
+              const parsedGob = (parsed.data as { gobernanza?: PaecGobernanza }).gobernanza;
+              const c21Check = evaluateCriterio21(parsedGob);
+              if ((parsedGob?.calendario?.length ?? 0) < 4 || c21Check.score < 4) {
+                if (attempt < maxRetries) {
+                  correctiveGobFeedback =
+                    `\n\nCORRECCIÓN OBLIGATORIA RESPECTO AL INTENTO ANTERIOR (Criterio 21 = ${c21Check.score}/4):\n` +
+                    `Tu arreglo "gobernanza.calendario" tuvo ${parsedGob?.calendario?.length ?? 0} sesiones (${c21Check.feedback}). ` +
+                    `Debes entregar OBLIGATORIAMENTE al menos 4 sesiones distintas cubriendo los 4 niveles operativos: ` +
+                    `1) Coordinación Directiva / Supervisión, 2) Colegiado Docente (CTE / Academias), ` +
+                    `3) Brigadas Estudiantiles y Trabajo en Aula, y 4) Asamblea / Red Comunitaria con Padres y Aliados.`;
+                  throw new Error(`Gobernanza incompleta (${parsedGob?.calendario?.length ?? 0} sesiones, C21=${c21Check.score}/4)`);
+                }
+              }
 
               Object.assign(accumulatedPaso9, parsed.data);
               b1Success = true;
