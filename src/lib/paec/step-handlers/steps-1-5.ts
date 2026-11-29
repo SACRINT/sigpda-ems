@@ -16,6 +16,14 @@ import { PaecPaso3Schema, PaecPaso5Schema } from '@/lib/ai-schemas';
 import type { MapeoRow, DetalleCurricularRow, UniqueUacItem, SchoolType, GroupTrackConfig, PaecFailedChunkDetail } from '@/types/paec';
 import { consolidarUacsUnicasPlantel } from '@/lib/escuela-grupos';
 import { buildPaecUacCoverageLedger, buildStableUacId, paecUacMatchesStrict } from '@/lib/paec/transversality-and-coverage';
+import { distillPaecProgression, isLikelyLaboralUac } from '@/lib/paec/plan-operativo-postprocessor';
+import { SCHOOL_YEAR } from '@/lib/config';
+import {
+  anchorChunkRowsToItems,
+  dedupeByKey,
+  retryWithBackoff,
+  runSurgicalChunkCoverageRepair,
+} from './chunk-runner';
 import { type PaecStepHandlerContext, type PaecStepHandlerResult } from './types';
 
 export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<PaecStepHandlerResult> {
@@ -126,18 +134,55 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
 
         const uacs = uacsItems.map((u) => ({
           uac_name: u.uacName,
+          uacName: u.uacName,
           semester: u.semester,
+          component: u.component,
         }));
 
-        // Chunking anti-timeout si supera 16 UACs (ej. 27 UACs en escuelas multi-grupo)
+        type Step3ChunkItem = (typeof uacs)[number];
+
+        const enrichMapeoRows = (rows: MapeoRow[], chunkItems: Step3ChunkItem[]): MapeoRow[] =>
+          anchorChunkRowsToItems(rows, chunkItems, {
+            getRowUac: (r) => r.uacName,
+            getRowSemester: (r) => Number(r.semester),
+            applyAnchor: (r, item) => {
+              const catMatch = matchCurricularContent(item.uacName, item.semester, allUacs);
+              const component = resolveAuthoritativeUacComponent(
+                catMatch?.component,
+                item.component || r.component,
+                isLikelyLaboralUac(item.uacName) ? 'competencias_laborales' : 'fundamental'
+              );
+              return {
+                ...r,
+                semester: item.semester,
+                uacName: item.uacName,
+                component,
+                uacId: buildStableUacId(item.semester, item.uacName, component),
+              };
+            },
+          });
+
+        const buildCurricularBlockForMapeo = (items: Step3ChunkItem[]): string => {
+          const matchedCatalog = items.map((u) =>
+            matchCurricularContent(u.uac_name, u.semester, allUacs) || {
+              uac_name: u.uac_name,
+              semester: u.semester,
+              component: u.component || 'fundamental',
+              contenidos_formativos: null,
+            }
+          );
+          return formatCurricularCatalogForPrompt(matchedCatalog);
+        };
+
+        // Chunking anti-timeout si supera 16 UACs (ej. 27-78 UACs en escuelas multi-grupo)
         if (uacs.length > 16) {
           const CHUNK_SIZE = 12;
-          const chunks: { uac_name: string; semester: number }[][] = [];
+          const chunks: Step3ChunkItem[][] = [];
           for (let i = 0; i < uacs.length; i += CHUNK_SIZE) {
             chunks.push(uacs.slice(i, i + CHUNK_SIZE));
           }
 
-          const allMapeoRows: MapeoRow[] = [];
+          let allMapeoRows: MapeoRow[] = [];
           const failedMapeoChunks: PaecFailedChunkDetail[] = [];
           const savedMapeo =
             project.status === 'incomplete' && Array.isArray(project.fase2_mapeo)
@@ -145,12 +190,15 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
               : [];
           for (let i = 0; i < chunks.length; i++) {
             const blockNum = i + 1;
-            const savedChunkRows = savedMapeo.filter((r) =>
-              chunks[i].some((u) => Number(r.semester) === u.semester && paecUacMatchesStrict(r.uacName, u.uac_name))
+            const savedChunkRows = enrichMapeoRows(
+              savedMapeo.filter((r) =>
+                chunks[i]!.some((u) => Number(r.semester) === u.semester && paecUacMatchesStrict(r.uacName, u.uac_name))
+              ),
+              chunks[i]!
             );
             const allInChunkSaved =
               savedChunkRows.length > 0 &&
-              chunks[i].every((u) =>
+              chunks[i]!.every((u) =>
                 savedChunkRows.some((r) => Number(r.semester) === u.semester && paecUacMatchesStrict(r.uacName, u.uac_name))
               );
             if (allInChunkSaved) {
@@ -158,52 +206,58 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
               logger.info(`[PAEC-Step3] Bloque de Mapeo ${blockNum}/${chunks.length} recuperado de checkpoint.`);
               continue;
             }
-            const blockPrompt = buildPrompt3Mapeo(justStr, chunks[i]);
-            const matchedCatalog = chunks[i].map((u) =>
-              matchCurricularContent(u.uac_name, u.semester, allUacs) || {
-                uac_name: u.uac_name,
-                semester: u.semester,
-                component: 'fundamental',
-                contenidos_formativos: null,
-              }
-            );
-            const curricularBlock = formatCurricularCatalogForPrompt(matchedCatalog);
-            let chunkPrompt = `${blockPrompt}\n\n${curricularBlock}`;
-            if (libraryContext) {
-              chunkPrompt = `${chunkPrompt}\n\n${libraryContext}`;
+            if (savedChunkRows.length > 0) {
+              // Preservar filas válidas ya guardadas en checkpoint parcial para que la reparación quirúrgica solo complete las faltantes
+              allMapeoRows.push(...savedChunkRows);
+              logger.info(`[PAEC-Step3] Bloque ${blockNum}/${chunks.length}: conservando ${savedChunkRows.length}/${chunks[i]!.length} UAC(s) del checkpoint parcial.`);
+              continue;
             }
 
+            const blockPrompt = buildPrompt3Mapeo(justStr, chunks[i]!);
+            const curricularBlock = buildCurricularBlockForMapeo(chunks[i]!);
+            const baseChunkPrompt = libraryContext
+              ? `${blockPrompt}\n\n${curricularBlock}\n\n${libraryContext}`
+              : `${blockPrompt}\n\n${curricularBlock}`;
+
             try {
-              logger.info(`[PAEC-Step3] Generando bloque de Mapeo ${blockNum}/${chunks.length} (${chunks[i].length} UACs)...`);
-              const blockText = await generateWithRotation(stepSystemPrompt, chunkPrompt, teacherId);
-              if (!blockText) {
-                throw new Error(`Respuesta vacía del proveedor en bloque de Mapeo ${blockNum}`);
-              }
+              const enrichedChunkRows = await retryWithBackoff(
+                async (attemptIdx, lastErr) => {
+                  logger.info(
+                    `[PAEC-Step3] Generando bloque de Mapeo ${blockNum}/${chunks.length} (${chunks[i]!.length} UACs, intento ${attemptIdx + 1}/3)...`
+                  );
+                  const attemptPrompt = lastErr
+                    ? `${baseChunkPrompt}\n\nCORRECCIÓN DE FORMATO RESPECTO AL INTENTO ANTERIOR: ${lastErr}`
+                    : baseChunkPrompt;
+                  const blockText = await generateWithRotation(stepSystemPrompt, attemptPrompt, teacherId);
+                  if (!blockText) {
+                    throw new Error(`Respuesta vacía del proveedor en bloque de Mapeo ${blockNum}`);
+                  }
+                  const parseResult = parseAIResponse(blockText, PaecPaso3Schema, {
+                    contextName: `paec_step_3_block_${blockNum}`,
+                  });
+                  if (!parseResult.success) {
+                    throw new Error(`Error de formato en bloque de Mapeo ${blockNum}: ${parseResult.error}`);
+                  }
+                  return enrichMapeoRows(parseResult.data as MapeoRow[], chunks[i]!);
+                },
+                {
+                  maxRetries: 2,
+                  onRetry: (attempt, msg) =>
+                    logger.warn(`[PAEC-Step3] Reintento bloque ${blockNum} (${attempt}/3): ${msg}`),
+                }
+              );
 
-              const parseResult = parseAIResponse(blockText, PaecPaso3Schema, {
-                contextName: `paec_step_3_block_${blockNum}`,
-              });
-
-              if (!parseResult.success) {
-                throw new Error(`Error de formato en bloque de Mapeo ${blockNum}: ${parseResult.error}`);
-              }
-
-              const enrichedChunkRows = (parseResult.data as MapeoRow[]).map((row) => {
-                const catMatch = matchCurricularContent(row.uacName, Number(row.semester), allUacs);
-                const component = resolveAuthoritativeUacComponent(catMatch?.component, row.component);
-                return {
-                  ...row,
-                  component,
-                  uacId: buildStableUacId(Number(row.semester), row.uacName, component),
-                };
-              });
               allMapeoRows.push(...enrichedChunkRows);
+              allMapeoRows = dedupeByKey(
+                allMapeoRows,
+                (r) => r.uacId || buildStableUacId(Number(r.semester), r.uacName, r.component)
+              );
               await markPaecProjectIncomplete(id, teacherId, 3, 'fase2_mapeo', allMapeoRows);
             } catch (err: unknown) {
               const errMsg = err instanceof Error ? err.message : String(err);
               failedMapeoChunks.push({
                 block: blockNum,
-                uacs: chunks[i].map((u) => u.uac_name),
+                uacs: chunks[i]!.map((u) => u.uac_name),
                 error: errMsg,
               });
             }
@@ -225,6 +279,40 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
               },
             };
           }
+
+          // Post-pasada quirúrgica no destructiva: si la IA omitió 1..N UACs puntuales, generar solo las faltantes
+          allMapeoRows = await runSurgicalChunkCoverageRepair({
+            chunkItems: uacs,
+            currentRows: allMapeoRows,
+            isItemCovered: (item, rows) =>
+              rows.some(
+                (r) => Number(r.semester) === item.semester && paecUacMatchesStrict(r.uacName, item.uacName)
+              ),
+            buildSurgicalPrompt: (missing) => {
+              const base = buildPrompt3Mapeo(justStr, missing);
+              const cat = buildCurricularBlockForMapeo(missing);
+              const missingList = missing.map((m) => `${m.uacName} (${m.semester}°)`).join(', ');
+              return `${base}\n\n${cat}${libraryContext ? `\n\n${libraryContext}` : ''}\n\nREPARACIÓN PUNTUAL DE COBERTURA: Genera EXCLUSIVAMENTE el arreglo JSON para las ${missing.length} UAC(s) omitida(s): ${missingList}.`;
+            },
+            parseRows: (rawText) => {
+              const parsed = parseAIResponse(rawText, PaecPaso3Schema, {
+                contextName: 'paec_step_3_surgical_repair',
+              });
+              return parsed.success ? (parsed.data as MapeoRow[]) : null;
+            },
+            anchorRows: (rows, missing) => enrichMapeoRows(rows, missing),
+            isRowForItem: (row, item) =>
+              Number(row.semester) === item.semester && paecUacMatchesStrict(row.uacName, item.uacName),
+            stepSystemPrompt,
+            teacherId,
+            logTag: 'PAEC-Step3',
+            blockNum: 0,
+            maxAttempts: 2,
+          });
+          allMapeoRows = dedupeByKey(
+            allMapeoRows,
+            (r) => r.uacId || buildStableUacId(Number(r.semester), r.uacName, r.component)
+          );
 
           const step3Ledger = buildPaecUacCoverageLedger({
             activeUacs: uacsItems,
@@ -250,15 +338,7 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
 
           stepResultData = allMapeoRows;
         } else {
-          const matchedCatalog = uacs.map((u) =>
-            matchCurricularContent(u.uac_name, u.semester, allUacs) || {
-              uac_name: u.uac_name,
-              semester: u.semester,
-              component: 'fundamental',
-              contenidos_formativos: null,
-            }
-          );
-          const curricularBlock = formatCurricularCatalogForPrompt(matchedCatalog);
+          const curricularBlock = buildCurricularBlockForMapeo(uacs);
           userPrompt = `${buildPrompt3Mapeo(justStr, uacs)}\n\n${curricularBlock}`;
         }
         break;
@@ -285,12 +365,57 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
         if (!project.fase2_mapeo || !project.fase2_cronograma) {
           return { fieldName, userPrompt, stepResultData, errorResponse: { error: ({ error: 'Debes completar el Paso 3 (Mapeo) y el Paso 4 (Cronograma) primero' }).error, status: 400 } };
         }
-        const mapeo = project.fase2_mapeo as MapeoRow[];
+        const mapeo = (project.fase2_mapeo as MapeoRow[]).map((m) => ({
+          ...m,
+          semester: Number(m.semester),
+        }));
         const mapeoStr = JSON.stringify(mapeo);
         const cronStr = JSON.stringify(project.fase2_cronograma);
 
         const step5Semesters = project.cycle_type === 'A' ? [1, 3, 5] : project.cycle_type === 'B' ? [2, 4, 6] : [1, 2, 3, 4, 5, 6];
         const allUacsStep5 = await getProgramsCatalogForPaec(step5Semesters);
+
+        const enrichDetalleRows = (
+          rows: DetalleCurricularRow[],
+          chunkItems: MapeoRow[]
+        ): DetalleCurricularRow[] =>
+          anchorChunkRowsToItems(rows, chunkItems, {
+            getRowUac: (r) => r.uacName,
+            getRowSemester: (r) => Number(r.semester),
+            applyAnchor: (r, item) => {
+              const catMatch = matchCurricularContent(item.uacName, Number(item.semester), allUacsStep5);
+              const component = resolveAuthoritativeUacComponent(
+                catMatch?.component,
+                item.component,
+                isLikelyLaboralUac(item.uacName) ? 'competencias_laborales' : 'fundamental'
+              );
+              const stableUacId = buildStableUacId(Number(item.semester), item.uacName, component);
+              return {
+                ...r,
+                semester: Number(item.semester),
+                uacName: item.uacName,
+                uacId: stableUacId,
+                progressionsOrPurposes: distillPaecProgression(r.progressionsOrPurposes, {
+                  semester: Number(item.semester),
+                  component,
+                  cicloEscolar: SCHOOL_YEAR,
+                  maxChars: 340,
+                }),
+              };
+            },
+          });
+
+        const buildCurricularBlockForDetalle = (items: MapeoRow[]): string => {
+          const matchedCatalog = items.map((u) =>
+            matchCurricularContent(u.uacName, Number(u.semester), allUacsStep5) || {
+              uac_name: u.uacName,
+              semester: Number(u.semester),
+              component: u.component || 'fundamental',
+              contenidos_formativos: null,
+            }
+          );
+          return formatCurricularCatalogForPrompt(matchedCatalog);
+        };
 
         // Chunking anti-timeout si el mapeo supera 14 UACs
         if (mapeo.length > 14) {
@@ -300,7 +425,7 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
             chunks.push(mapeo.slice(i, i + CHUNK_SIZE));
           }
 
-          const allDetalleRows: DetalleCurricularRow[] = [];
+          let allDetalleRows: DetalleCurricularRow[] = [];
           const failedDetalleChunks: PaecFailedChunkDetail[] = [];
           const savedDetalle =
             project.status === 'incomplete' && Array.isArray(project.fase2_detalle_curricular)
@@ -308,12 +433,15 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
               : [];
           for (let i = 0; i < chunks.length; i++) {
             const blockNum = i + 1;
-            const savedChunkRows = savedDetalle.filter((r) =>
-              chunks[i].some((u) => Number(r.semester) === Number(u.semester) && paecUacMatchesStrict(r.uacName, u.uacName))
+            const savedChunkRows = enrichDetalleRows(
+              savedDetalle.filter((r) =>
+                chunks[i]!.some((u) => Number(r.semester) === Number(u.semester) && paecUacMatchesStrict(r.uacName, u.uacName))
+              ),
+              chunks[i]!
             );
             const allInChunkSaved =
               savedChunkRows.length > 0 &&
-              chunks[i].every((u) =>
+              chunks[i]!.every((u) =>
                 savedChunkRows.some((r) => Number(r.semester) === Number(u.semester) && paecUacMatchesStrict(r.uacName, u.uacName))
               );
             if (allInChunkSaved) {
@@ -321,47 +449,64 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
               logger.info(`[PAEC-Step5] Bloque de Detalle ${blockNum}/${chunks.length} recuperado de checkpoint.`);
               continue;
             }
+            if (savedChunkRows.length > 0) {
+              // Conservar filas ya generadas en el checkpoint parcial para que la reparación quirúrgica solo complete las faltantes
+              allDetalleRows.push(...savedChunkRows);
+              logger.info(`[PAEC-Step5] Bloque ${blockNum}/${chunks.length}: conservando ${savedChunkRows.length}/${chunks[i]!.length} UAC(s) del checkpoint parcial.`);
+              continue;
+            }
+
             const blockPrompt = buildPrompt5DetalleCurricular(
-              JSON.stringify(chunks[i]),
+              JSON.stringify(chunks[i]!),
               cronStr,
               (project.cycle_type || project.cycleType)
             );
-            const matchedCatalog = chunks[i].map((u) =>
-              matchCurricularContent(u.uacName, Number(u.semester), allUacsStep5) || {
-                uac_name: u.uacName,
-                semester: Number(u.semester),
-                component: 'fundamental',
-                contenidos_formativos: null,
-              }
-            );
-            const curricularBlock = formatCurricularCatalogForPrompt(matchedCatalog);
-            let chunkPrompt = `${blockPrompt}\n\n${curricularBlock}`;
-            if (libraryContext) {
-              chunkPrompt = `${chunkPrompt}\n\n${libraryContext}`;
-            }
+            const curricularBlock = buildCurricularBlockForDetalle(chunks[i]!);
+            const baseChunkPrompt = libraryContext
+              ? `${blockPrompt}\n\n${curricularBlock}\n\n${libraryContext}`
+              : `${blockPrompt}\n\n${curricularBlock}`;
 
             try {
-              logger.info(`[PAEC-Step5] Generando bloque de Detalle Curricular ${blockNum}/${chunks.length} (${chunks[i].length} UACs)...`);
-              const blockText = await generateWithRotation(stepSystemPrompt, chunkPrompt, teacherId);
-              if (!blockText) {
-                throw new Error(`Respuesta vacía del proveedor en bloque de Detalle ${blockNum}`);
-              }
+              const enrichedChunkRows = await retryWithBackoff(
+                async (attemptIdx, lastErr) => {
+                  logger.info(
+                    `[PAEC-Step5] Generando bloque de Detalle Curricular ${blockNum}/${chunks.length} (${chunks[i]!.length} UACs, intento ${attemptIdx + 1}/3)...`
+                  );
+                  const attemptPrompt = lastErr
+                    ? `${baseChunkPrompt}\n\nCORRECCIÓN DE FORMATO RESPECTO AL INTENTO ANTERIOR: ${lastErr}`
+                    : baseChunkPrompt;
+                  const blockText = await generateWithRotation(stepSystemPrompt, attemptPrompt, teacherId);
+                  if (!blockText) {
+                    throw new Error(`Respuesta vacía del proveedor en bloque de Detalle ${blockNum}`);
+                  }
+                  const parseResult = parseAIResponse(blockText, PaecPaso5Schema, {
+                    contextName: `paec_step_5_block_${blockNum}`,
+                  });
+                  if (!parseResult.success) {
+                    throw new Error(`Error de formato en bloque de Detalle ${blockNum}: ${parseResult.error}`);
+                  }
+                  return enrichDetalleRows(parseResult.data as DetalleCurricularRow[], chunks[i]!);
+                },
+                {
+                  maxRetries: 2,
+                  onRetry: (attempt, msg) =>
+                    logger.warn(`[PAEC-Step5] Reintento bloque ${blockNum} (${attempt}/3): ${msg}`),
+                }
+              );
 
-              const parseResult = parseAIResponse(blockText, PaecPaso5Schema, {
-                contextName: `paec_step_5_block_${blockNum}`,
-              });
-
-              if (!parseResult.success) {
-                throw new Error(`Error de formato en bloque de Detalle ${blockNum}: ${parseResult.error}`);
-              }
-
-              allDetalleRows.push(...(parseResult.data as DetalleCurricularRow[]));
+              allDetalleRows.push(...enrichedChunkRows);
+              allDetalleRows = dedupeByKey(
+                allDetalleRows,
+                (r) =>
+                  (r as DetalleCurricularRow & { uacId?: string }).uacId ||
+                  buildStableUacId(Number(r.semester), r.uacName)
+              );
               await markPaecProjectIncomplete(id, teacherId, 5, 'fase2_detalle_curricular', allDetalleRows);
             } catch (err: unknown) {
               const errMsg = err instanceof Error ? err.message : String(err);
               failedDetalleChunks.push({
                 block: blockNum,
-                uacs: chunks[i].map((u) => u.uacName),
+                uacs: chunks[i]!.map((u) => u.uacName),
                 error: errMsg,
               });
             }
@@ -383,6 +528,46 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
               },
             };
           }
+
+          // Post-pasada quirúrgica no destructiva: recupera únicamente las UACs omitidas sin perder bloques sanos
+          allDetalleRows = await runSurgicalChunkCoverageRepair({
+            chunkItems: mapeo,
+            currentRows: allDetalleRows,
+            isItemCovered: (item, rows) =>
+              rows.some(
+                (r) => Number(r.semester) === Number(item.semester) && paecUacMatchesStrict(r.uacName, item.uacName)
+              ),
+            buildSurgicalPrompt: (missing) => {
+              const base = buildPrompt5DetalleCurricular(
+                JSON.stringify(missing),
+                cronStr,
+                (project.cycle_type || project.cycleType)
+              );
+              const cat = buildCurricularBlockForDetalle(missing);
+              const missingList = missing.map((m) => `${m.uacName} (${m.semester}°)`).join(', ');
+              return `${base}\n\n${cat}${libraryContext ? `\n\n${libraryContext}` : ''}\n\nREPARACIÓN PUNTUAL DE COBERTURA: Genera EXCLUSIVAMENTE el arreglo JSON para las ${missing.length} UAC(s) omitida(s): ${missingList}.`;
+            },
+            parseRows: (rawText) => {
+              const parsed = parseAIResponse(rawText, PaecPaso5Schema, {
+                contextName: 'paec_step_5_surgical_repair',
+              });
+              return parsed.success ? (parsed.data as DetalleCurricularRow[]) : null;
+            },
+            anchorRows: (rows, missing) => enrichDetalleRows(rows, missing),
+            isRowForItem: (row, item) =>
+              Number(row.semester) === Number(item.semester) && paecUacMatchesStrict(row.uacName, item.uacName),
+            stepSystemPrompt,
+            teacherId,
+            logTag: 'PAEC-Step5',
+            blockNum: 0,
+            maxAttempts: 2,
+          });
+          allDetalleRows = dedupeByKey(
+            allDetalleRows,
+            (r) =>
+              (r as DetalleCurricularRow & { uacId?: string }).uacId ||
+              buildStableUacId(Number(r.semester), r.uacName)
+          );
 
           // P0.4: Verificar cobertura exacta del 100% de UACs mapeadas en Detalle Curricular (Paso 5)
           const cycleTypeStep5 = (project.cycle_type || project.cycleType || 'annual') as 'A' | 'B' | 'annual';
@@ -411,15 +596,7 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
 
           stepResultData = allDetalleRows;
         } else {
-          const matchedCatalog = mapeo.map((u) =>
-            matchCurricularContent(u.uacName, Number(u.semester), allUacsStep5) || {
-              uac_name: u.uacName,
-              semester: Number(u.semester),
-              component: 'fundamental',
-              contenidos_formativos: null,
-            }
-          );
-          const curricularBlock = formatCurricularCatalogForPrompt(matchedCatalog);
+          const curricularBlock = buildCurricularBlockForDetalle(mapeo);
           userPrompt = `${buildPrompt5DetalleCurricular(mapeoStr, cronStr, (project.cycle_type || project.cycleType))}\n\n${curricularBlock}`;
         }
         break;

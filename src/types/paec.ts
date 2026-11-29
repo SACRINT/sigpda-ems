@@ -116,6 +116,8 @@ export interface DetalleCurricularRow {
   progressionsOrPurposes: string;
   projectPhases: string;
   curricularJustification: string;
+  /** Identificador estable de UAC en el ledger de cobertura (PAEC P0). */
+  uacId?: string;
 }
 
 export interface PlanOperativoRow {

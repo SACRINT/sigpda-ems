@@ -157,14 +157,42 @@ export const PaecPaso2Schema = z.object({
   }),
 });
 
+function parsePaecSemesterNumber(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const n = Math.trunc(raw);
+    return n >= 1 && n <= 6 ? n : undefined;
+  }
+  const s = String(raw ?? '').trim();
+  if (!s) return undefined;
+  const m = s.match(/[1-6]/);
+  if (!m) return undefined;
+  const n = Number(m[0]);
+  return n >= 1 && n <= 6 ? n : undefined;
+}
+
 // PASO 3: Mapeo Curricular de UACs
-const MapeoRowSchema = z.object({
+const MapeoRowSchema = z.preprocess((val: unknown) => {
+  if (val && typeof val === 'object') {
+    const v = val as Record<string, unknown>;
+    const parsedSem = parsePaecSemesterNumber(v.semester ?? v.semestre);
+    return {
+      semester: parsedSem ?? v.semester ?? v.semestre,
+      uacName: String(v.uacName || v.uac || v.asignatura || '').trim(),
+      topic: String(v.topic || v.tema || 'Contenido formativo').trim() || 'Contenido formativo',
+      linking: String(v.linking || v.vinculacion || v.vinculación || '').trim(),
+      ...(typeof v.component === 'string' && v.component.trim() ? { component: v.component.trim() } : {}),
+      ...(typeof v.uacId === 'string' && v.uacId.trim() ? { uacId: v.uacId.trim() } : {}),
+    };
+  }
+  return val;
+}, z.object({
   semester: z.coerce.number().min(1).max(6),
   uacName: z.string().min(1, 'Nombre de la UAC requerido'),
   topic: z.string().default('Contenido formativo'),
   linking: z.string().min(5, 'La vinculación comunitaria de la UAC es requerida'),
   component: z.string().optional(),
-});
+  uacId: z.string().optional(),
+}));
 
 export const PaecPaso3Schema = z.preprocess((input: unknown) => {
   if (Array.isArray(input)) return input;
@@ -229,12 +257,14 @@ export const PaecPaso4Schema = z.preprocess((input: unknown) => {
 const DetalleCurricularRowSchema = z.preprocess((val: unknown) => {
   if (val && typeof val === 'object') {
     const v = val as Record<string, unknown>;
+    const parsedSem = parsePaecSemesterNumber(v.semester ?? v.semestre);
     return {
-      semester: Number(v.semester || 1),
-      uacName: String(v.uacName || v.uac || ''),
+      semester: parsedSem ?? 1,
+      uacName: String(v.uacName || v.uac || v.asignatura || '').trim(),
       progressionsOrPurposes: String(v.progressionsOrPurposes || v.progressions || v.proposito || v.progresion || ''),
       projectPhases: String(v.projectPhases || v.projectPhase || v.fases || ''),
       curricularJustification: String(v.curricularJustification || v.justification || v.justificacion || ''),
+      ...(typeof v.uacId === 'string' && v.uacId.trim() ? { uacId: v.uacId.trim() } : {}),
     };
   }
   return val;
@@ -244,6 +274,7 @@ const DetalleCurricularRowSchema = z.preprocess((val: unknown) => {
   progressionsOrPurposes: z.string().min(5, 'Progresión o propósito formativo requerido'),
   projectPhases: z.string().min(1, 'Fases del proyecto requeridas'),
   curricularJustification: z.string().min(5, 'Justificación curricular requerida'),
+  uacId: z.string().optional(),
 }));
 
 export const PaecPaso5Schema = z.preprocess((input: unknown) => {
@@ -269,13 +300,7 @@ export const PlanOperativoRowSchema = z.preprocess((val: unknown) => {
       }
       return undefined;
     };
-    const rawSem = v.semester ?? v.semestre;
-    const parsedSem =
-      typeof rawSem === 'number' && Number.isFinite(rawSem)
-        ? rawSem
-        : typeof rawSem === 'string' && /^\d+$/.test(rawSem.trim())
-          ? Number(rawSem.trim())
-          : undefined;
+    const parsedSem = parsePaecSemesterNumber(v.semester ?? v.semestre);
     const normalizedChainId = normalizeChainIdToken(optStr('chainId', 'cadenaId', 'idCadena'));
     return {
       phase: String(v.phase || v.fase || ''),

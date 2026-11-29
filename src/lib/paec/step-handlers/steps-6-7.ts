@@ -29,6 +29,10 @@ import {
 import { evaluateCriterio24Transversality } from '@/lib/paec-quality-gate';
 import { SCHOOL_YEAR } from '@/lib/config';
 import {
+  anchorChunkRowsToItems,
+  runSurgicalChunkCoverageRepair,
+} from './chunk-runner';
+import {
   sleep,
   type LegacyPlanOperativo,
   type PaecStepHandlerContext,
@@ -40,29 +44,19 @@ function anchorRowsToChunk(
   chunkUacs: Array<{ uacName: string; semester: number; component?: string }>,
   parity: 1 | 0
 ): PlanOperativoRow[] {
-  return rows.map((row) => {
-    const rawUac = String(row.uac || '').trim();
-    if (!rawUac) return row;
-    const candidates = chunkUacs.filter((u) => paecUacMatchesStrict(rawUac, u.uacName));
-    if (candidates.length === 0) return row;
-
-    const explicitSem =
-      typeof row.semester === 'number' && row.semester >= 1 && row.semester <= 6 ? row.semester : null;
-    if (explicitSem !== null && explicitSem % 2 !== parity) {
-      return row;
-    }
-
-    const exactSameSem = explicitSem !== null ? candidates.find((c) => c.semester === explicitSem) : undefined;
-    const target =
-      exactSameSem ||
-      candidates.find((c) => c.uacName.toLowerCase() === rawUac.toLowerCase()) ||
-      candidates[0]!;
-    const component = target.component || (isLikelyLaboralUac(target.uacName) ? 'competencias_laborales' : 'fundamental');
-    return {
-      ...row,
-      semester: target.semester,
-      uacId: buildStableUacId(target.semester, target.uacName, component),
-    };
+  return anchorChunkRowsToItems(rows, chunkUacs, {
+    getRowUac: (r) => String(r.uac || ''),
+    getRowSemester: (r) => (typeof r.semester === 'number' ? r.semester : undefined),
+    respectExplicitOppositeParity: parity,
+    applyAnchor: (r, target) => {
+      const component =
+        target.component || (isLikelyLaboralUac(target.uacName) ? 'competencias_laborales' : 'fundamental');
+      return {
+        ...r,
+        semester: target.semester,
+        uacId: buildStableUacId(target.semester, target.uacName, component),
+      };
+    },
   });
 }
 
@@ -368,22 +362,103 @@ async function executeOperationalPlanStep(
       component: resolveCatalogComponent(m.uacName, sem, m.component),
     };
   });
-  const sanitized = sanitizePaecOperationalPlan(allRows, catalogMeta, {
+  let sanitized = sanitizePaecOperationalPlan(allRows, catalogMeta, {
     parity,
     cicloEscolar: SCHOOL_YEAR,
   });
   logger.info(
-    `[${logTag}] Post-procesado ${semLabel}: ${sanitized.rows.length} filas (paridad descartada=${sanitized.droppedParityCount}, dedupe=${sanitized.droppedDuplicateCount}, progression destiladas=${sanitized.distilledProgressionCount}).`
+    `[${logTag}] Post-procesado ${semLabel}: ${sanitized.rows.length} filas (paridad descartada=${sanitized.droppedParityCount}, dedupe=${sanitized.droppedDuplicateCount}, progression destiladas=${sanitized.distilledProgressionCount}, semanas balanceadas=${sanitized.rebalancedWeeksCount}).`
   );
 
-  // P0.1: Verificar cobertura exacta 100% de las UACs del semestre
-  const ledger = buildPaecUacCoverageLedger({
+  // P0.1 + Reparación quirúrgica no destructiva si faltó alguna UAC puntual tras completar bloques
+  let ledger = buildPaecUacCoverageLedger({
     activeUacs: uacList,
     mapeo,
     ...(parity === 1 ? { planA: sanitized.rows } : { planB: sanitized.rows }),
     cycleType: parity === 1 ? 'A' : 'B',
   });
-  const missingEntries = parity === 1 ? ledger.missingFromPlanA : ledger.missingFromPlanB;
+  let missingEntries = parity === 1 ? ledger.missingFromPlanA : ledger.missingFromPlanB;
+
+  if (missingEntries.length > 0) {
+    const missingTargets = uacList.filter((u) =>
+      missingEntries.some((m) => m.semester === u.semester && paecUacMatchesStrict(m.uacName, u.uacName))
+    );
+    const hasExistingValidChain =
+      analyzePaecTransversalChains(parity === 1 ? { planA: sanitized.rows } : { planB: sanitized.rows })
+        .validChains3PlusCount >= 1;
+
+    const repairedRows = await runSurgicalChunkCoverageRepair({
+      chunkItems: missingTargets,
+      currentRows: sanitized.rows,
+      isItemCovered: (item, rows) =>
+        rows.some(
+          (r) =>
+            (typeof r.semester !== 'number' || r.semester === item.semester) &&
+            paecUacMatchesStrict(String(r.uac || ''), item.uacName)
+        ),
+      buildSurgicalPrompt: (missing) => {
+        const base =
+          parity === 1
+            ? buildPrompt6PlanOperativoSemestreA(cronStr, detStr, missing, chunks.length, chunks.length)
+            : buildPrompt7PlanOperativoSemestreB(cronStr, detStr, missing, chunks.length, chunks.length);
+        const cat = formatCurricularCatalogForPrompt(
+          missing.map((u) =>
+            matchCurricularContent(u.uacName, u.semester, catalogPrograms) || {
+              uac_name: u.uacName,
+              semester: u.semester,
+              component: u.component || 'fundamental',
+              contenidos_formativos: null,
+            }
+          )
+        );
+        const missingList = missing.map((m) => `${m.uacName} (${m.semester}°)`).join(', ');
+        const chainHint = hasExistingValidChain
+          ? `Las cadenas transversales principales ya están consolidadas; genera estas ${missing.length} UAC(s) como actividades independientes válidas (OMITE chainId, fromUac, input, deliverable, toUac e incluye isolationJustification >= 15 caracteres), o en Semana 16 si corresponde.`
+          : '';
+        return `${base}\n\n${cat}${libraryContext ? `\n\n${libraryContext}` : ''}\n\nREPARACIÓN PUNTUAL DE COBERTURA: Genera EXCLUSIVAMENTE el arreglo JSON para las ${missing.length} UAC(s) faltante(s): ${missingList}. ${chainHint}`;
+      },
+      parseRows: (rawText) => {
+        const parsed = parseAIResponse(rawText, PaecPaso6BlockSchema, {
+          contextName: `paec_step_${step}_surgical_repair`,
+        });
+        return parsed.success ? (parsed.data as PlanOperativoRow[]) : null;
+      },
+      anchorRows: (rows, missing) =>
+        anchorRowsToChunk(
+          scopeChunkChainsForBlock(
+            rows,
+            missing.map((m) => m.uacName),
+            usedChainIds,
+            chainPrefix,
+            chunks.length + 1
+          ),
+          missing,
+          parity
+        ),
+      isRowForItem: (row, item) =>
+        (typeof row.semester !== 'number' || row.semester === item.semester) &&
+        paecUacMatchesStrict(String(row.uac || ''), item.uacName),
+      stepSystemPrompt,
+      teacherId,
+      logTag,
+      blockNum: 0,
+      maxAttempts: 2,
+    });
+
+    if (repairedRows.length > sanitized.rows.length) {
+      sanitized = sanitizePaecOperationalPlan(repairedRows, catalogMeta, {
+        parity,
+        cicloEscolar: SCHOOL_YEAR,
+      });
+      ledger = buildPaecUacCoverageLedger({
+        activeUacs: uacList,
+        mapeo,
+        ...(parity === 1 ? { planA: sanitized.rows } : { planB: sanitized.rows }),
+        cycleType: parity === 1 ? 'A' : 'B',
+      });
+      missingEntries = parity === 1 ? ledger.missingFromPlanA : ledger.missingFromPlanB;
+    }
+  }
   if (missingEntries.length > 0) {
     await markPaecProjectIncomplete(id, teacherId, step, fieldName, sanitized.rows);
     const missingNames = missingEntries.map((m) => `${m.uacName} (${m.semester}°)`);
