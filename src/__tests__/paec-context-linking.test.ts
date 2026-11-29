@@ -43,10 +43,22 @@ describe('H-322 — uacMatches', () => {
     expect(uacMatches('⟦T08·R01·C01⟧ Dibujo Técnico I', 'Dibujo Técnico I')).toBe(true);
     expect(uacMatches('Química II', 'Quimica 2')).toBe(true);
   });
-  it('nunca empareja niveles romanos distintos (ej. II vs I)', () => {
+  it('nunca empareja niveles romanos distintos (ej. II vs I) ni sufijos II..VI contra nombre base sin numeral', () => {
     expect(uacMatches('Conciencia Histórica II', 'Conciencia Histórica I')).toBe(false);
     expect(uacMatches('Ciencias Sociales II', 'Ciencias Sociales I')).toBe(false);
     expect(uacMatches('Pensamiento Matemático III', 'Pensamiento Matemático II')).toBe(false);
+    expect(
+      uacMatches(
+        'La Energía en los Procesos de la Vida Diaria',
+        'La Energía en los Procesos de la Vida Diaria II'
+      )
+    ).toBe(false);
+    expect(
+      uacMatches(
+        'Taller de Habilidades del Pensamiento II',
+        'Taller de Habilidades del Pensamiento'
+      )
+    ).toBe(false);
   });
 });
 

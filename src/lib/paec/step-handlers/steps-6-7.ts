@@ -20,6 +20,7 @@ import {
 import {
   analyzePaecTransversalChains,
   buildPaecUacCoverageLedger,
+  buildStableUacId,
   findIntraBlockChainDefects,
   paecUacMatchesStrict,
   partitionBalancedPaecChunks,
@@ -34,6 +35,37 @@ import {
   type PaecStepHandlerResult,
 } from './types';
 
+function anchorRowsToChunk(
+  rows: PlanOperativoRow[],
+  chunkUacs: Array<{ uacName: string; semester: number; component?: string }>,
+  parity: 1 | 0
+): PlanOperativoRow[] {
+  return rows.map((row) => {
+    const rawUac = String(row.uac || '').trim();
+    if (!rawUac) return row;
+    const candidates = chunkUacs.filter((u) => paecUacMatchesStrict(rawUac, u.uacName));
+    if (candidates.length === 0) return row;
+
+    const explicitSem =
+      typeof row.semester === 'number' && row.semester >= 1 && row.semester <= 6 ? row.semester : null;
+    if (explicitSem !== null && explicitSem % 2 !== parity) {
+      return row;
+    }
+
+    const exactSameSem = explicitSem !== null ? candidates.find((c) => c.semester === explicitSem) : undefined;
+    const target =
+      exactSameSem ||
+      candidates.find((c) => c.uacName.toLowerCase() === rawUac.toLowerCase()) ||
+      candidates[0]!;
+    const component = target.component || (isLikelyLaboralUac(target.uacName) ? 'competencias_laborales' : 'fundamental');
+    return {
+      ...row,
+      semester: target.semester,
+      uacId: buildStableUacId(target.semester, target.uacName, component),
+    };
+  });
+}
+
 function pickReusableChunkCheckpointRows(
   existingRows: PlanOperativoRow[],
   chunkUacs: { uacName: string; semester: number }[],
@@ -43,11 +75,16 @@ function pickReusableChunkCheckpointRows(
 ): PlanOperativoRow[] | null {
   if (existingRows.length === 0 || chunkUacs.length === 0) return null;
   const matchedRows = existingRows.filter((r) =>
-    chunkUacs.some(
-      (u) =>
+    chunkUacs.some((u) => {
+      if (r.uacId) {
+        const idSemMatch = String(r.uacId).match(/^s(\d+):/i);
+        if (idSemMatch && Number(idSemMatch[1]) !== u.semester) return false;
+      }
+      return (
         (typeof r.semester !== 'number' || r.semester === u.semester) &&
         paecUacMatchesStrict(String(r.uac || ''), u.uacName)
-    )
+      );
+    })
   );
   const allCovered = chunkUacs.every((u) =>
     matchedRows.some((r) => paecUacMatchesStrict(String(r.uac || ''), u.uacName))
@@ -108,18 +145,41 @@ async function executeOperationalPlanStep(
     };
   }
 
+  const catalogSemesters = parity === 1 ? [1, 3, 5] : [2, 4, 6];
+  const catalogPrograms = await getProgramsCatalogForPaec(catalogSemesters);
+
+  const resolveCatalogComponent = (
+    uacName: string,
+    semester: number,
+    fallbackComponent?: string
+  ): string => {
+    const catMatch =
+      semester % 2 === parity ? matchCurricularContent(uacName, semester, catalogPrograms) : undefined;
+    return (
+      catMatch?.component ||
+      fallbackComponent ||
+      (isLikelyLaboralUac(uacName) ? 'competencias_laborales' : 'fundamental')
+    );
+  };
+
   let uacList = mapeo
     .filter((m) => Number(m.semester) % 2 === parity)
-    .map((m) => ({ uacName: m.uacName, semester: Number(m.semester) }));
+    .map((m) => ({
+      uacName: m.uacName,
+      semester: Number(m.semester),
+      component: resolveCatalogComponent(m.uacName, Number(m.semester), m.component),
+    }));
 
   if (uacList.length === 0) {
-    uacList = mapeo.map((m) => ({ uacName: m.uacName, semester: Number(m.semester) }));
+    uacList = mapeo.map((m) => ({
+      uacName: m.uacName,
+      semester: Number(m.semester),
+      component: resolveCatalogComponent(m.uacName, Number(m.semester), m.component),
+    }));
   }
 
   const cronStr = JSON.stringify(project.fase2_cronograma);
   const detStr = JSON.stringify(project.fase2_detalle_curricular);
-  const catalogSemesters = parity === 1 ? [1, 3, 5] : [2, 4, 6];
-  const catalogPrograms = await getProgramsCatalogForPaec(catalogSemesters);
 
   // Bloques balanceados (evita colas de 1-2 UACs que impidan formar cadena transversal >= 3)
   const chunks = partitionBalancedPaecChunks(uacList, 8, 6);
@@ -208,12 +268,16 @@ async function executeOperationalPlanStep(
         }
 
         const parsedRows = parseResult.data as PlanOperativoRow[];
-        const scopedRows = scopeChunkChainsForBlock(
-          parsedRows,
-          chunkUacNames,
-          new Set(usedChainIds),
-          chainPrefix,
-          blockNum
+        const scopedRows = anchorRowsToChunk(
+          scopeChunkChainsForBlock(
+            parsedRows,
+            chunkUacNames,
+            new Set(usedChainIds),
+            chainPrefix,
+            blockNum
+          ),
+          chunks[i]!,
+          parity
         );
 
         // Validar integridad local del grafo en este bloque antes de aceptarlo (sin bloquear enlaces deliberados cross-chunk);
@@ -235,13 +299,17 @@ async function executeOperationalPlanStep(
           throw new Error(`Cadena rota detectada en bloque ${blockNum}: ${reasonSummary}`);
         }
 
-        // Registrar chainIds válidos ya consumidos por bloques confirmados
-        const committedRows = scopeChunkChainsForBlock(
-          parsedRows,
-          chunkUacNames,
-          usedChainIds,
-          chainPrefix,
-          blockNum
+        // Registrar chainIds válidos ya consumidos por bloques confirmados y anclar semestre/uacId exactos del chunk
+        const committedRows = anchorRowsToChunk(
+          scopeChunkChainsForBlock(
+            parsedRows,
+            chunkUacNames,
+            usedChainIds,
+            chainPrefix,
+            blockNum
+          ),
+          chunks[i]!,
+          parity
         );
         allRows.push(...committedRows);
         chunkSuccess = true;
@@ -293,14 +361,11 @@ async function executeOperationalPlanStep(
 
   // Post-procesado determinista (paridad, dedupe por UAC/semana, destilación progression y MCCEMS)
   const catalogMeta = mapeo.map((m) => {
-    const catMatch = matchCurricularContent(m.uacName, Number(m.semester), catalogPrograms);
+    const sem = Number(m.semester);
     return {
       uacName: m.uacName,
-      semester: Number(m.semester),
-      component:
-        catMatch?.component ||
-        m.component ||
-        (isLikelyLaboralUac(m.uacName) ? 'competencias_laborales' : 'fundamental'),
+      semester: sem,
+      component: resolveCatalogComponent(m.uacName, sem, m.component),
     };
   });
   const sanitized = sanitizePaecOperationalPlan(allRows, catalogMeta, {

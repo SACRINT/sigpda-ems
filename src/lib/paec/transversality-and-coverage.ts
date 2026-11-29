@@ -21,7 +21,7 @@ import type {
   SchoolContext,
   UniqueUacItem,
 } from '@/types/paec';
-import { uacMatches } from '@/lib/paec-context';
+import { uacLevelsConflict, uacMatches } from '@/lib/paec-context';
 
 function normalizeUacText(s = ''): string {
   return String(s ?? '')
@@ -130,16 +130,9 @@ export function normalizeChainIdToken(raw: unknown): string | undefined {
   return s;
 }
 
-function extractRomanToken(name: string): string | null {
-  const m = String(name || '').match(/\b(VI|IV|V|III|II|I)\b(?:\s*[:.\-–].*)?$/i);
-  return m ? m[1].toUpperCase() : null;
-}
-
-/** Coincidencia segura de UAC respetando numerales romanos (impide que I empate con II o III). */
+/** Coincidencia segura de UAC respetando numerales romanos/ordinales (incluye II..VI vs nombre base sin numeral). */
 export function paecUacMatchesStrict(a: string, b: string): boolean {
-  const rA = extractRomanToken(a);
-  const rB = extractRomanToken(b);
-  if (rA && rB && rA !== rB) return false;
+  if (uacLevelsConflict(a, b)) return false;
   return uacMatches(a, b);
 }
 
@@ -235,8 +228,13 @@ export function buildPaecUacCoverageLedger(params: {
       (d) => Number(d.semester) === u.semester && paecUacMatchesStrict(d.uacName, u.uacName)
     );
     const targetPlan = expectedParity === 'A' ? planA : planB;
+    const expectedUacId = buildStableUacId(u.semester, u.uacName, u.component);
     const matchingRows = targetPlan.filter((r) => {
-      if (r.uacId && r.uacId === buildStableUacId(u.semester, u.uacName, u.component)) return true;
+      if (r.uacId) {
+        if (r.uacId === expectedUacId) return true;
+        const idSemMatch = String(r.uacId).match(/^s(\d+):/i);
+        if (idSemMatch && Number(idSemMatch[1]) !== u.semester) return false;
+      }
       if (typeof r.semester === 'number' && r.semester !== u.semester) return false;
       return paecUacMatchesStrict(String(r.uac || ''), u.uacName);
     });

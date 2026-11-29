@@ -13,10 +13,10 @@ import type { PlanOperativoRow } from '@/types/paec';
 import {
   buildStableUacId,
   normalizeChainIdToken,
-  paecUacMatchesStrict,
   parsePaecWeekNumber,
 } from '@/lib/paec/transversality-and-coverage';
 import {
+  findPaecUacCatalogMeta,
   normalizeQaText,
   resolveExpectedMccemsLabel,
   sixGramOverlap,
@@ -165,9 +165,12 @@ export function sanitizePaecOperationalPlan(
 
   for (const row of rows) {
     const uacName = String(row.uac ?? '').trim();
-    const meta = uacCatalog.find((u) => paecUacMatchesStrict(u.uacName, uacName));
     const explicitSem =
       typeof row.semester === 'number' && row.semester >= 1 && row.semester <= 6 ? row.semester : null;
+    const meta = findPaecUacCatalogMeta(uacCatalog, uacName, {
+      expectedParity: parity,
+      explicitSemester: explicitSem,
+    });
     const resolvedSem =
       explicitSem ?? (meta?.semester && meta.semester >= 1 && meta.semester <= 6 ? meta.semester : null);
 

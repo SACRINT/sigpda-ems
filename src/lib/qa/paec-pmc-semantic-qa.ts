@@ -13,7 +13,6 @@
  */
 
 import { PMC_NOMBRES_CATEGORIAS, normalizePmcCategoria } from '@/lib/constants/pmc-categorias';
-import { uacMatches } from '@/lib/paec-context';
 import {
   analyzePaecTransversalChains,
   paecUacMatchesStrict,
@@ -198,42 +197,45 @@ export function computeRecommendedReprobacionMeta(params: {
   return Math.max(0, Math.round(candidate * 10) / 10);
 }
 
-function extractRomanNumeralToken(name: string): string | null {
-  const m = String(name || '').match(/\b(VI|IV|V|III|II|I)\b(?:\s*[:.\-–].*)?$/i);
-  return m ? m[1].toUpperCase() : null;
-}
-
-function uacMatchesRespectingRoman(a: string, b: string): boolean {
-  const rA = extractRomanNumeralToken(a);
-  const rB = extractRomanNumeralToken(b);
-  if (rA && rB && rA !== rB) return false;
-  return uacMatches(a, b);
-}
-
-function findUacMeta(
+/**
+ * Resuelve los metadatos de una UAC dentro del catálogo/mapeo priorizando:
+ *  1) Coincidencia exacta o estricta en el `explicitSemester` cuando se conoce;
+ *  2) Coincidencia exacta o estricta dentro de la `expectedParity` (A impar / B par);
+ *  3) Respaldo global para detectar fugas de paridad contraria cuando no hay semestre explícito.
+ */
+export function findPaecUacCatalogMeta(
   uacList: PaecUacCatalogMeta[],
   name: string,
-  expectedParity?: 1 | 0
+  options?: { expectedParity?: 1 | 0; explicitSemester?: number | null }
 ): PaecUacCatalogMeta | undefined {
   const n = normalizeQaText(name);
   if (!n) return undefined;
-  // 1. Coincidencia exacta priorizando paridad esperada
-  const exactMatches = uacList.filter((u) => normalizeQaText(u.uacName) === n);
-  if (exactMatches.length === 1) return exactMatches[0];
-  if (exactMatches.length > 1 && expectedParity !== undefined) {
-    const parityMatch = exactMatches.find((u) => u.semester % 2 === expectedParity);
-    if (parityMatch) return parityMatch;
-  }
-  if (exactMatches.length > 0) return exactMatches[0];
+  const expectedParity = options?.expectedParity;
+  const explicitSem =
+    typeof options?.explicitSemester === 'number' &&
+    options.explicitSemester >= 1 &&
+    options.explicitSemester <= 6
+      ? options.explicitSemester
+      : null;
 
-  // 2. Coincidencia con uacMatches respetando numeral romano (evita que II matchee con I)
-  const fuzzy = uacList.filter((u) => uacMatchesRespectingRoman(u.uacName, name));
-  if (fuzzy.length === 1) return fuzzy[0];
-  if (fuzzy.length > 1 && expectedParity !== undefined) {
-    const parityMatch = fuzzy.find((u) => u.semester % 2 === expectedParity);
-    if (parityMatch) return parityMatch;
+  const exactMatches = uacList.filter((u) => normalizeQaText(u.uacName) === n);
+  const fuzzyMatches = uacList.filter((u) => paecUacMatchesStrict(u.uacName, name));
+
+  if (explicitSem !== null) {
+    const exactSem = exactMatches.find((u) => u.semester === explicitSem);
+    if (exactSem) return exactSem;
+    const fuzzySem = fuzzyMatches.find((u) => u.semester === explicitSem);
+    if (fuzzySem) return fuzzySem;
   }
-  return fuzzy[0];
+
+  if (expectedParity !== undefined) {
+    const exactParity = exactMatches.find((u) => u.semester % 2 === expectedParity);
+    if (exactParity) return exactParity;
+    const fuzzyParity = fuzzyMatches.find((u) => u.semester % 2 === expectedParity);
+    if (fuzzyParity) return fuzzyParity;
+  }
+
+  return exactMatches[0] ?? fuzzyMatches[0];
 }
 
 function isWeek16(week: unknown): boolean {
@@ -347,8 +349,11 @@ export function auditPaecPlan(
 
     // Paridad de semestre y nomenclatura MCCEMS (estrictamente data-driven desde mapeo/catálogo o semestre explícito;
     // nunca adivinar semestre desde el numeral romano porque p.ej. Conciencia Histórica II es 5.º semestre)
-    const meta = findUacMeta(uacCatalog, uac, parity);
     const explicitSem = Number(r.semester);
+    const meta = findPaecUacCatalogMeta(uacCatalog, uac, {
+      expectedParity: parity,
+      explicitSemester: Number.isFinite(explicitSem) ? explicitSem : null,
+    });
     const resolvedSem =
       Number.isFinite(explicitSem) && explicitSem >= 1 && explicitSem <= 6
         ? explicitSem

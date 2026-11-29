@@ -375,6 +375,7 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
    - phase: Fase 1, Fase 2 o Fase 3.
    - activity: Actividad práctica, situada y formativa con metodologías activas (ABP, ApS, STEAM, Design Thinking).
    - uac: Nombre EXACTO de la UAC según la lista autorizada de este bloque.
+   - semester: Número entero del semestre que cursa la UAC en este bloque (1, 3 o 5).
    - progression: Cita destilada (máximo 240 caracteres, SIN volcar "[Contenidos: ...]" crudos) de "Propósito Formativo [N]" (1°-4° fundamental, o 1°-6° en ciclos 2027-2028+), "Progresión [N]" (5°-6° fundamental solo ciclos <2027-2028) o "Actividad Clave [N]" (Formación Laboral).
    - strategy: Metodología activa empleada (ej. Aprendizaje Basado en Proyectos, Aprendizaje-Servicio, Estudio de Caso).
    - week: Semana de ejecución programada ("Semana 1", "Semana 2", ..., "Semana 16").
@@ -402,6 +403,7 @@ Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estr
     "phase": "Fase 1",
     "activity": "Aplicación de encuestas de diagnóstico de campo en hogares seleccionados",
     "uac": "${chainHintUac1}",
+    "semester": ${uacBlock[0]?.semester || 1},
     "progression": "${uacBlock[0]?.semester && uacBlock[0]?.semester > 4 ? 'Progresión 1: ...' : 'Propósito Formativo 1: ...'}",
     "strategy": "Aprendizaje-Servicio (ApS)",
     "week": "Semana 2",
@@ -465,6 +467,7 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
    - phase: Fase 4, Fase 5 o Fase 6.
    - activity: Despliegue territorial, instalación en la comunidad, pruebas de funcionamiento, campañas de concientización y evaluación de impacto.
    - uac: Nombre EXACTO de la UAC según la lista autorizada de este bloque.
+   - semester: Número entero del semestre que cursa la UAC en este bloque (2, 4 o 6).
    - progression: Cita destilada (máximo 240 caracteres, SIN volcar "[Contenidos: ...]" crudos) de "Propósito Formativo [N]" (1°-4° fundamental, o 1°-6° en ciclos 2027-2028+), "Progresión [N]" (5°-6° fundamental solo ciclos <2027-2028) o "Actividad Clave [N]" (Formación Laboral).
    - strategy: Metodología activa empleada (ABP, ApS, STEAM, Design Thinking).
    - week: Semana de ejecución programada ("Semana 1", "Semana 2", ..., "Semana 16").
@@ -492,6 +495,7 @@ Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estr
     "phase": "Fase 4",
     "activity": "Instalación de estaciones piloto en el polígono comunitario en colaboración con vecinos",
     "uac": "${chainHintUac1}",
+    "semester": ${uacBlock[0]?.semester || 2},
     "progression": "${uacBlock[0]?.semester && uacBlock[0]?.semester > 4 ? 'Progresión 2: ...' : 'Propósito Formativo 2: ...'}",
     "strategy": "Aprendizaje Basado en Proyectos (ABP)",
     "week": "Semana 4",

@@ -84,7 +84,11 @@ function cleanUacToken(s: string): string {
     .trim();
 }
 
-function extractNormalizedLevelNumber(s: string): string | null {
+/**
+ * Extrae el nivel ordinal normalizado (`'1'..'6'`) desde numerales romanos o arábigos al cierre
+ * del nombre (o antes de un subtítulo `[:.\-–]`). Devuelve `null` si no existe numeral explícito.
+ */
+export function extractNormalizedUacLevel(s: string): string | null {
   const clean = normalizeUnicode(s).toLowerCase().replace(/⟦[^⟧]*⟧/g, '');
   const m = clean.match(/\b(vi|iv|v|iii|ii|i|[1-6])\b(?:\s*[:.\-–].*)?$/i);
   if (!m) return null;
@@ -93,11 +97,27 @@ function extractNormalizedLevelNumber(s: string): string | null {
 }
 
 /**
+ * Detecta conflicto ordinal entre dos UACs:
+ * - Si ambas declaran nivel, deben coincidir (`II` !== `I`).
+ * - Si una declara nivel >= 2 (`II..VI`) y la otra carece de numeral (p. ej.
+ *   `"Taller de Habilidades del Pensamiento"` vs `"Taller de Habilidades del Pensamiento II"`),
+ *   son asignaturas/semestres distintos y nunca deben empatar por subcadena.
+ */
+export function uacLevelsConflict(a: string, b: string): boolean {
+  const lvlA = extractNormalizedUacLevel(a);
+  const lvlB = extractNormalizedUacLevel(b);
+  if (lvlA && lvlB) return lvlA !== lvlB;
+  if (lvlA && !lvlB && lvlA !== '1') return true;
+  if (lvlB && !lvlA && lvlB !== '1') return true;
+  return false;
+}
+
+/**
  * Coincidencia robusta de UAC: ambos lados no vacíos.
  * Tolera diferencias en stopwords ("de", "del"), acentos, mayúsculas,
  * puntuación y numerales romanos vs arábigos (ej: "Taller Pensamiento Variacional I" vs
  * "Taller de Pensamiento Variacional I"), pero impide colisiones entre niveles distintos
- * (ej. "Conciencia Histórica II" NUNCA coincide con "Conciencia Histórica I").
+ * (ej. "Conciencia Histórica II" NUNCA coincide con "Conciencia Histórica I" ni `"X II"` con `"X"`).
  * Nunca coincide con vacío.
  */
 export function uacMatches(a: string, b: string): boolean {
@@ -105,10 +125,8 @@ export function uacMatches(a: string, b: string): boolean {
   const y = normalizeUnicode(b).toLowerCase().replace(/\s+/g, ' ').trim();
   if (!x || !y) return false;
 
-  // Guard de nivel romano/arábigo: si ambos especifican nivel, deben coincidir exactamente
-  const lvlA = extractNormalizedLevelNumber(a);
-  const lvlB = extractNormalizedLevelNumber(b);
-  if (lvlA && lvlB && lvlA !== lvlB) return false;
+  // Guard de nivel romano/arábigo: niveles distintos o sufijos II..VI vs base sin numeral nunca coinciden
+  if (uacLevelsConflict(a, b)) return false;
 
   if (x === y || x.includes(y) || y.includes(x)) return true;
 

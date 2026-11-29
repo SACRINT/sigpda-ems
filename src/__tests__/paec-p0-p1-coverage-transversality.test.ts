@@ -1738,5 +1738,259 @@ describe('PAEC P0 + P1: Cobertura Exacta 36 UACs (6 Semestres) y Cadenas Transve
       const secondPrompt = aiMocks.generateWithRotation.mock.calls[1]?.[1] as string;
       expect(secondPrompt).toContain('CORRECCIÓN OBLIGATORIA RESPECTO A TU INTENTO ANTERIOR');
     });
+
+    it('preserva UACs II de Semestre B frente a homónimas sin numeral de Semestre 5 y separa UAC repetida en 4° y 6° al anclar chunks en Paso 7', async () => {
+      // Caso real d4e09578:
+      // 1) "La Energía en los Procesos de la Vida Diaria" (5°) vs "La Energía en los Procesos de la Vida Diaria II" (6°)
+      // 2) "Taller de Habilidades del Pensamiento" (5°) vs "Taller de Habilidades del Pensamiento II" (6°)
+      // 3) "Educación Integral en Sexualidad y Género" presente tanto en 4° (Chunk 1) como en 6° (Chunk 2)
+      const fullMapeo: Array<MapeoRow & { component: UniqueUacItem['component'] }> = [
+        { semester: 5, uacName: 'La Energía en los Procesos de la Vida Diaria', component: 'fundamental', topic: 'Energía 5', linking: 'L5A' },
+        { semester: 5, uacName: 'Taller de Habilidades del Pensamiento', component: 'fundamental', topic: 'Pensamiento 5', linking: 'L5B' },
+        // 10 UACs pares -> partitionBalancedPaecChunks(10, 8, 6) genera 2 bloques exactos de 5 y 5 UACs
+        { semester: 2, uacName: 'Lenguaje y Comunicación II', component: 'fundamental', topic: 'LC2', linking: 'LLC2' },
+        { semester: 2, uacName: 'Pensamiento Matemático II', component: 'fundamental', topic: 'PM2', linking: 'LPM2' },
+        { semester: 4, uacName: 'Educación Integral en Sexualidad y Género', component: 'socioemocional', topic: 'EISG 4', linking: 'LEISG4' },
+        { semester: 4, uacName: 'Humanidades IV', component: 'fundamental', topic: 'H4', linking: 'LH4' },
+        { semester: 4, uacName: 'Inglés IV', component: 'fundamental', topic: 'I4', linking: 'LI4' },
+        // Bloque 2 (6°) incluye las 3 UACs afectadas cuando el LLM omite `semester`
+        { semester: 6, uacName: 'Educación Integral en Sexualidad y Género', component: 'socioemocional', topic: 'EISG 6', linking: 'LEISG6' },
+        { semester: 6, uacName: 'La Energía en los Procesos de la Vida Diaria II', component: 'fundamental', topic: 'Energía 6', linking: 'LEVD2' },
+        { semester: 6, uacName: 'Taller de Habilidades del Pensamiento II', component: 'fundamental', topic: 'Pensamiento 6', linking: 'LTHP2' },
+        { semester: 6, uacName: 'Pensamiento Filosófico II', component: 'ffe', topic: 'PF2', linking: 'LPF2' },
+        { semester: 6, uacName: 'Temas Selectos de Biología', component: 'ffe', topic: 'TSB6', linking: 'LTSB6' },
+      ];
+      const evenUacs: UniqueUacItem[] = fullMapeo
+        .filter((m) => m.semester % 2 === 0)
+        .map((m) => ({ uacName: m.uacName, semester: m.semester, component: m.component }));
+      const detalle = fullMapeo.map((m) => ({
+        semester: m.semester,
+        uacName: m.uacName,
+        progressionsOrPurposes: m.semester >= 5 ? 'Progresión 1: Analiza.' : 'Propósito Formativo 1: Identifica.',
+        projectPhases: 'Fase 4 a Fase 6',
+        curricularJustification: 'Vinculación curricular.',
+      }));
+
+      // Verifica postprocesador directo sin `row.semester` en UACs II (NO debe descartarlas por paridad 5)
+      const directSanitized = sanitizePaecOperationalPlan(
+        [
+          {
+            phase: 'Fase 5',
+            week: 'Semana 7',
+            uac: 'La Energía en los Procesos de la Vida Diaria II',
+            activity: 'Mide eficiencia térmica solar en prototipo comunitario.',
+            progression: 'Progresión 2: Calcula balance energético.',
+            strategy: 'STEAM',
+            responsibles: 'Estudiantes 6°',
+            evaluationInstrument: 'Rúbrica técnica',
+          },
+          {
+            phase: 'Fase 5',
+            week: 'Semana 9',
+            uac: 'Taller de Habilidades del Pensamiento II',
+            activity: 'Evalúa premisas lógicas de las propuestas comunitarias.',
+            progression: 'Progresión 1: Argumenta racionalmente.',
+            strategy: 'ABP',
+            responsibles: 'Estudiantes 6°',
+            evaluationInstrument: 'Lista de cotejo',
+          },
+        ],
+        fullMapeo.map((m) => ({ uacName: m.uacName, semester: m.semester, component: m.component })),
+        { parity: 0, cicloEscolar: '2026-2027' }
+      );
+      expect(directSanitized.droppedParityCount).toBe(0);
+      expect(directSanitized.rows.map((r) => r.semester)).toEqual([6, 6]);
+
+      // Simula ambos bloques de Paso 7 devolviendo filas SIN `semester` explícito
+      const block1Rows: PlanOperativoRow[] = [
+        {
+          phase: 'Fase 4',
+          week: 'Semana 2',
+          uac: 'Lenguaje y Comunicación II',
+          activity: 'Redacta cuestionario diagnóstico comunitario de seguimiento en Fase 4.',
+          progression: 'Propósito Formativo 2: Estructura textos.',
+          strategy: 'ApS',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-B1',
+          fromUac: 'Inicio de cadena',
+          input: 'Manual técnico de transferencia',
+          deliverable: 'Cuestionario comunitario validado',
+          toUac: 'Pensamiento Matemático II',
+        },
+        {
+          phase: 'Fase 4',
+          week: 'Semana 4',
+          uac: 'Pensamiento Matemático II',
+          activity: 'Modela frecuencias con el cuestionario comunitario validado en clase.',
+          progression: 'Propósito Formativo 2: Analiza proporciones.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-B1',
+          fromUac: 'Lenguaje y Comunicación II',
+          input: 'Cuestionario comunitario validado',
+          deliverable: 'Tablero estadístico territorial',
+          toUac: 'Humanidades IV',
+        },
+        {
+          phase: 'Fase 5',
+          week: 'Semana 6',
+          uac: 'Humanidades IV',
+          activity: 'Elabora manifiesto ético usando el tablero estadístico territorial.',
+          progression: 'Propósito Formativo 3: Reflexiona éticamente.',
+          strategy: 'Estudio de Caso',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Escala estimativa',
+          chainId: 'CAD-B1',
+          fromUac: 'Pensamiento Matemático II',
+          input: 'Tablero estadístico territorial',
+          deliverable: 'Manifiesto comunitario ético',
+          toUac: 'Feria Comunitaria',
+        },
+        {
+          phase: 'Fase 5',
+          week: 'Semana 8',
+          uac: 'Educación Integral en Sexualidad y Género',
+          activity: 'Facilita círculo formativo de autocuidado y respeto en 4° semestre.',
+          progression: 'Propósito Formativo 2: Construye vínculos sanos.',
+          strategy: 'ApS',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Guía de observación',
+          isolationJustification: 'Taller autónomo de formación socioemocional para grupo de 4° semestre.',
+        },
+        {
+          phase: 'Fase 6',
+          week: 'Semana 16',
+          uac: 'Inglés IV',
+          activity: 'Presenta carteles bilingües de cierre en la Feria Comunitaria escolar.',
+          progression: 'Propósito Formativo 4: Comunica resultados.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Portafolio',
+        },
+      ];
+
+      const block2Rows: PlanOperativoRow[] = [
+        {
+          phase: 'Fase 4',
+          week: 'Semana 3',
+          uac: 'La Energía en los Procesos de la Vida Diaria II',
+          activity: 'Audita sistemas solares comunitarios y mide eficiencia térmica real.',
+          progression: 'Progresión 2: Evalúa eficiencia energética.',
+          strategy: 'STEAM',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-B2',
+          fromUac: 'Inicio de cadena',
+          input: 'Registros técnicos base',
+          deliverable: 'Diagnóstico energético de prototipos',
+          toUac: 'Taller de Habilidades del Pensamiento II',
+        },
+        {
+          phase: 'Fase 5',
+          week: 'Semana 7',
+          uac: 'Taller de Habilidades del Pensamiento II',
+          activity: 'Evalúa viabilidad lógica del diagnóstico energético de prototipos.',
+          progression: 'Progresión 1: Fundamenta decisiones.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Lista de cotejo',
+          chainId: 'CAD-B2',
+          fromUac: 'La Energía en los Procesos de la Vida Diaria II',
+          input: 'Diagnóstico energético de prototipos',
+          deliverable: 'Dictamen lógico de viabilidad',
+          toUac: 'Educación Integral en Sexualidad y Género',
+        },
+        {
+          phase: 'Fase 6',
+          week: 'Semana 11',
+          uac: 'Educación Integral en Sexualidad y Género',
+          activity: 'Integra el dictamen lógico de viabilidad en mesas juveniles de 6° semestre.',
+          progression: 'Progresión 1: Ejerce ciudadanía responsable.',
+          strategy: 'ApS',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-B2',
+          fromUac: 'Taller de Habilidades del Pensamiento II',
+          input: 'Dictamen lógico de viabilidad',
+          deliverable: 'Acuerdos juveniles de convivencia',
+          toUac: 'Feria Comunitaria',
+        },
+        {
+          phase: 'Fase 5',
+          week: 'Semana 13',
+          uac: 'Pensamiento Filosófico II',
+          activity: 'Sistematiza ensayo reflexivo sobre bienestar colectivo con estudiantes.',
+          progression: 'Progresión 2: Analiza saberes comunitarios.',
+          strategy: 'Estudio de Caso',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+          isolationJustification: 'Secuencia filosófica independiente centrada en argumentación reflexiva.',
+        },
+        {
+          phase: 'Fase 6',
+          week: 'Semana 16',
+          uac: 'Temas Selectos de Biología',
+          activity: 'Expone hallazgos ambientales finales en la Feria Escolar Comunitaria.',
+          progression: 'Progresión 3: Divulga conclusiones.',
+          strategy: 'ABP',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Lista de cotejo',
+        },
+      ];
+
+      dbMocks.getProgramsCatalogForPaec.mockResolvedValue([]);
+      dbMocks.markPaecProjectIncomplete.mockResolvedValue({});
+      dbMocks.updatePaecProjectStep.mockResolvedValue({});
+      aiMocks.generateWithRotation
+        .mockResolvedValueOnce(JSON.stringify(block1Rows))
+        .mockResolvedValueOnce(JSON.stringify(block2Rows));
+
+      const res = await handlePaecSteps6To7({
+        id: 'paec-step7-suffix-and-repeat-uac-test',
+        step: 7,
+        teacherId: 'teacher-39',
+        stepSystemPrompt: 'SYS',
+        libraryContext: null,
+        project: {
+          status: 'draft',
+          fase2_mapeo: fullMapeo,
+          fase2_cronograma: SAMPLE_CRONOGRAMA,
+          fase2_detalle_curricular: detalle,
+          school_context: { uniqueUacsList: evenUacs },
+          cycle_type: 'annual',
+          ciclo_escolar: '2026-2027',
+        } as unknown as Parameters<typeof handlePaecSteps6To7>[0]['project'],
+      });
+
+      expect(res.errorResponse).toBeUndefined();
+      const savedRows = res.stepResultData as PlanOperativoRow[];
+      expect(savedRows).toHaveLength(10);
+
+      // Ambas instancias de Educación Integral deben conservar sus respectivos semestres (4° y 6°)
+      const eisgRows = savedRows.filter((r) => r.uac === 'Educación Integral en Sexualidad y Género');
+      expect(eisgRows.map((r) => r.semester).sort((a, b) => Number(a) - Number(b))).toEqual([4, 6]);
+      expect(eisgRows.map((r) => r.uacId)).toEqual(
+        expect.arrayContaining([
+          buildStableUacId(4, 'Educación Integral en Sexualidad y Género', 'socioemocional'),
+          buildStableUacId(6, 'Educación Integral en Sexualidad y Género', 'socioemocional'),
+        ])
+      );
+
+      // Cobertura 10/10 en Semestre B y 2 cadenas válidas >= 3 UACs
+      const ledger = buildPaecUacCoverageLedger({
+        activeUacs: evenUacs,
+        mapeo: fullMapeo,
+        planB: savedRows,
+        cycleType: 'B',
+      });
+      expect(ledger.missingFromPlanB).toHaveLength(0);
+      expect(ledger.coveredInPlanB).toBe(10);
+
+      const chainAudit = analyzePaecTransversalChains({ planB: savedRows });
+      expect(chainAudit.validChains3PlusCount).toBe(2);
+      expect(chainAudit.brokenChainsCount).toBe(0);
+    });
   });
 });
