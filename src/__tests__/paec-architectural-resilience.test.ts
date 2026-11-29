@@ -72,6 +72,8 @@ vi.mock('@/lib/paec/step-handlers/types', async (importOriginal) => {
   };
 });
 
+import React from 'react';
+import { renderToString } from 'react-dom/server';
 import { auth } from '@/lib/auth';
 import {
   PaecPaso3Schema,
@@ -81,7 +83,23 @@ import {
 import { POST } from '@/app/api/paec/[id]/generate-step/route';
 import { handlePaecSteps1To5 } from '@/lib/paec/step-handlers/steps-1-5';
 import { handlePaecSteps6To7 } from '@/lib/paec/step-handlers/steps-6-7';
-import { buildStableUacId } from '@/lib/paec/transversality-and-coverage';
+import { handlePaecSteps8To9 } from '@/lib/paec/step-handlers/steps-8-9';
+import {
+  buildStableUacId,
+  deliverableMatchesInput,
+} from '@/lib/paec/transversality-and-coverage';
+import { formatUacCurricularContent } from '@/lib/paec-curricular-helper';
+import {
+  distillPaecProgression,
+  normalizePaecStrategyLabel,
+  rebalanceOperationalPlanWeeks,
+  sanitizePaecMccemsText,
+} from '@/lib/paec/plan-operativo-postprocessor';
+import { prepareAndAuditPaecExport } from '@/lib/paec/export-semantic-gate';
+import { auditPaecPlan } from '@/lib/qa/paec-pmc-semantic-qa';
+import PaecStep8Implementacion from '@/app/[locale]/paec/nuevo/steps/PaecStep8Implementacion';
+import PaecStep9GobernanzaSupervision from '@/app/[locale]/paec/nuevo/steps/PaecStep9GobernanzaSupervision';
+import { PaecTransversalChainsPanel } from '@/components/paec/PaecTransversalChainsPanel';
 import type {
   CronogramaRow,
   DetalleCurricularRow,
@@ -712,5 +730,370 @@ describe('PAEC Architectural Resilience (Pasos 1–7 & Schemas)', () => {
     expect(
       planB.some((r) => r.uac === 'Taller de Habilidades del Pensamiento II' && Number(r.semester) === 6)
     ).toBe(true);
+  });
+
+  // ── 6. HALLAZGOS PROCESO_HP / NEON: ORDER=1, TEMAS, PROPÓSITO 0, [1], STCAM, MUESTRARIO ──
+  it('6. Elimina Propósito/Progresión 0 desde catálogo Neon (order/temas) y en destilado + exportación', () => {
+    const formattedOrder = formatUacCurricularContent({
+      uac_name: 'Educación Integral en Sexualidad y Género',
+      semester: 4,
+      component: 'ampliado',
+      model_type: 'propositos_contenidos',
+      contenidos_formativos: [
+        { order: 1, temas: ['Autoconocimiento'], saberes: { saber: 'Ejerce una ciudadanía sexual crítica.' } },
+      ],
+    });
+    expect(formattedOrder).not.toContain('Propósito 0:');
+    expect(formattedOrder).toContain('* Propósito 1: Ejerce una ciudadanía sexual crítica.');
+    expect(formattedOrder).toContain('[Contenidos: Autoconocimiento]');
+
+    expect(
+      sanitizePaecMccemsText('Propósito Formativo 0: Analiza dilemas éticos.', {
+        semester: 4,
+        component: 'fundamental',
+      })
+    ).toBe('Propósito Formativo: Analiza dilemas éticos.');
+
+    expect(
+      sanitizePaecMccemsText('Vinculación curricular situada: Cita el Propósito Formativo [1] de salud.', {
+        semester: 3,
+        component: 'fundamental',
+        ensurePrefix: false,
+      })
+    ).toBe('Vinculación curricular situada: Cita el Propósito Formativo 1 de salud.');
+
+    expect(
+      distillPaecProgression('Progresiórc / Progresiórc: Examina las transformaciones de la energía.', {
+        semester: 5,
+        component: 'fundamental',
+        cicloEscolar: '2026-2027',
+      })
+    ).toBe('Progresión: Examina las transformaciones de la energía.');
+
+    expect(
+      distillPaecProgression('Examina las transformaciones de la energía mecánica en el arroyo.', {
+        semester: 5,
+        component: 'fundamental',
+        cicloEscolar: '2026-2027',
+      })
+    ).toBe('Progresión: Examina las transformaciones de la energía mecánica en el arroyo.');
+
+    expect(normalizePaecStrategyLabel('STCAM')).toBe('STEAM');
+
+    // Plurales español en artefactos de cadena + nominalización "Muestrario" / "Reflexión" / "Problematización"
+    expect(deliverableMatchesInput('Tabulados y gráficas de encuestas vecinales', 'Gráfica de encuesta vecinal procesada')).toBe(true);
+    const qa = auditPaecPlan(
+      [
+        {
+          phase: 'Fase 3',
+          week: 'Semana 16',
+          semester: 3,
+          uac: 'Elabora bocetos gráficos',
+          progression: 'Actividad Clave 2: Elabora bocetos para identidad del proyecto comunitario.',
+          activity: 'Muestrario final de bocetos gráficos y manual de identidad preventiva.',
+          strategy: 'STEAM',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+        },
+      ],
+      [{ uacName: 'Elabora bocetos gráficos', semester: 3, component: 'laboral' }],
+      { parity: 1, strict: false }
+    );
+    expect(qa.warns.some((w) => w.includes('sin verbo o nominalización'))).toBe(false);
+  });
+
+  // ── 7. REBALANCEO SEGURO DE SEMANAS VACÍAS Y LIMPIEZA EN EXPORTACIÓN ──────
+  it('7. Export gate limpia Propósito 0/Contenido formativo/STCAM y rebalancea semanas vacías preservando cronología de cadena', () => {
+    const planWithGap = Array.from({ length: 16 }, (_, idx) => {
+      const i = idx + 1;
+      const inChain = i <= 3;
+      const week = inChain ? (i === 1 ? 'Semana 5' : i === 2 ? 'Semana 5' : 'Semana 7') : i === 16 ? 'Semana 16' : `Semana ${Math.max(4, Math.min(15, i))}`;
+      return {
+        phase: 'Fase 4',
+        week,
+        semester: 4,
+        uac: `UAC ${i}`,
+        progression: i === 4 ? 'Propósito Formativo 0: Ejerce ciudadanía responsable comunitaria.' : 'Propósito Formativo 1: Aplica análisis situado comunitario.',
+        activity: `Diseña propuesta operativa ${i} para bienestar del entorno comunitario y escolar.`,
+        strategy: i === 2 ? 'STCAM' : 'ABPC',
+        responsibles: 'Docente titular',
+        evaluationInstrument: 'Rúbrica analítica',
+        ...(inChain
+          ? {
+              chainId: 'C1',
+              fromUac: i === 1 ? 'Inicio' : `UAC ${i - 1}`,
+              input: i === 1 ? 'Diagnóstico previo' : `Informe técnico UAC ${i - 1}`,
+              deliverable: `Informe técnico UAC ${i}`,
+              toUac: i === 3 ? 'Cierre' : `UAC ${i + 1}`,
+            }
+          : { isolationJustification: 'Actividad disciplinaria autónoma' }),
+      };
+    });
+
+    const reb = rebalanceOperationalPlanWeeks(planWithGap, 0);
+    const weeksCovered = new Set(reb.rows.map((r) => r.week));
+    expect(weeksCovered.has('Semana 1')).toBe(true);
+    expect(weeksCovered.has('Semana 2')).toBe(true);
+    expect(weeksCovered.has('Semana 3')).toBe(true);
+
+    const dirtyProject = createProjectShell({
+      fase2Mapeo: [
+        {
+          semester: 3,
+          uacName: 'Elabora bocetos',
+          topic: 'Contenido formativo',
+          linking: 'Vinculación situada: Cita la Actividad Clave [1] con retículas.',
+          component: 'laboral',
+        },
+      ],
+      fase2DetalleCurricular: [
+        {
+          semester: 4,
+          uacName: 'Humanidades IV',
+          progressionsOrPurposes: 'Propósito Formativo 0: Analiza dilemas éticos comunitarios.',
+          projectPhases: 'Fase 1',
+          curricularJustification: 'Marco ético del proyecto.',
+        },
+      ],
+      fase3PlanOperativoB: planWithGap,
+    });
+
+    const exported = prepareAndAuditPaecExport(dirtyProject, '2026-2027');
+    expect(exported.projectForExport.fase2Mapeo?.[0].topic).not.toBe('Contenido formativo');
+    expect(exported.projectForExport.fase2Mapeo?.[0].linking).toContain('Actividad Clave 1');
+    expect(exported.projectForExport.fase2DetalleCurricular?.[0].progressionsOrPurposes).toBe(
+      'Propósito Formativo: Analiza dilemas éticos comunitarios.'
+    );
+    expect(exported.projectForExport.fase3PlanOperativoB?.[1].strategy).toBe('STEAM');
+    expect(exported.projectForExport.fase3PlanOperativoB?.[3].progression).not.toContain('Propósito Formativo 0:');
+  });
+
+  // ── 8. PASO 9: REPARACIÓN QUIRÚRGICA C21 A 4/4 + INYECCIÓN MÉTRICAS REALES ─
+  it('8. Paso 9 repara quirúrgicamente calendario de 3 a 4 niveles (C21=4/4) e inyecta conteo exacto de UACs al Informe', async () => {
+    const projectStep9 = createProjectShell({
+      currentStep: 9,
+      current_step: 9,
+      fase3Implementacion: {
+        cartaInvitacion: {
+          asunto: 'Convocatoria',
+          fecha: '2026-09-01',
+          destinatarios: 'Comunidad',
+          cuerpo: 'Asamblea de inicio',
+          fechaReunion: '2026-09-05',
+          hora: '10:00',
+          lugar: 'Auditorio',
+          objetivos: ['Presentar PEC'],
+          firmante: 'Dirección',
+          cargo: 'Director',
+        },
+        minutaArranque: { cct: '21EBH9999X', fecha: '2026-09-05', tipoReunion: 'Instalación', acuerdos: [], firmas: [] },
+        oficiosAliados: [],
+      },
+      fase3_implementacion: {
+        cartaInvitacion: {
+          asunto: 'Convocatoria',
+          fecha: '2026-09-01',
+          destinatarios: 'Comunidad',
+          cuerpo: 'Asamblea de inicio',
+          fechaReunion: '2026-09-05',
+          hora: '10:00',
+          lugar: 'Auditorio',
+          objetivos: ['Presentar PEC'],
+          firmante: 'Dirección',
+          cargo: 'Director',
+        },
+        minutaArranque: { cct: '21EBH9999X', fecha: '2026-09-05', tipoReunion: 'Instalación', acuerdos: [], firmas: [] },
+        oficiosAliados: [],
+      },
+    });
+
+    const partialGob3 = {
+      gobernanza: {
+        calendario: [
+          { tipo: 'Directivo', frecuencia: 'Mensual', participantes: 'Director y Supervisión', objetivo: 'Seguimiento', evidencia: 'Minuta' },
+          { tipo: 'Colegiado', frecuencia: 'Mensual', participantes: 'Docentes CTE', objetivo: 'Articulación', evidencia: 'Acta' },
+          { tipo: 'Comunidad', frecuencia: 'Bimestral', participantes: 'Padres de familia', objetivo: 'Contraloría', evidencia: 'Acta' },
+        ],
+        metodologiaEvaluacion: {
+          ambitos: ['Formativo', 'Comunitario'],
+          preguntasGuiaNem: {
+            dondeEstamos: 'Diagnóstico base sólido sobre el arroyo El Tecomate.',
+            haciaDondeVamos: 'Consolidación sostenible de la microcuenca comunitaria.',
+            comoSuperamos: 'Trabajo colegiado interdisciplinar en las 6 fases del PEC.',
+          },
+        },
+      },
+    };
+    const repairedGob4 = {
+      gobernanza: {
+        calendario: [
+          ...partialGob3.gobernanza.calendario,
+          { tipo: 'Brigadas de Aula', frecuencia: 'Semanal', participantes: 'Estudiantes en aula', objetivo: 'Bitácoras', evidencia: 'Lista' },
+        ],
+        metodologiaEvaluacion: partialGob3.gobernanza.metodologiaEvaluacion,
+      },
+    };
+    const validInf = {
+      informeSupervision: {
+        resumenEjecutivo: 'Se articularon 54 UACs del plantel con 0 rupturas.',
+        metasVsLogros: [
+          { meta: 'M1', indicador: 'I1', programado: '100%', alcanzado: '100%', porcentaje: 100, estatus: 'Cumplido' },
+          { meta: 'M2', indicador: 'I2', programado: '100%', alcanzado: '100%', porcentaje: 100, estatus: 'Cumplido' },
+          { meta: 'M3', indicador: 'I3', programado: '100%', alcanzado: '100%', porcentaje: 100, estatus: 'Cumplido' },
+        ],
+        analisisPrePost: {
+          participacionTotal: '180 alumnos',
+          alcanceComunitario: '300 familias',
+          cambioConocimientos: '45%',
+          desarrolloCompetencias: 'Logro óptimo',
+        },
+        evidencias: ['Actas'],
+        obstaculos: [{ dificultad: 'Lluvia', solucion: 'Reprogramación' }],
+        sostenibilidad: [
+          'Continuidad permanente en el Programa de Mejora Continua del plantel.',
+          'Custodia del arroyo por comités de padres y brigadas estudiantiles.',
+          'Transferencia anual del manual técnico al nuevo ciclo escolar.',
+        ],
+      },
+    };
+
+    // Bloque 1 devuelve 3 sesiones en 3 intentos (1 inicial + 2 retries), luego reparación quirúrgica devuelve 4/4, luego Bloque 2
+    aiMocks.generateWithRotation
+      .mockResolvedValueOnce(JSON.stringify(partialGob3))
+      .mockResolvedValueOnce(JSON.stringify(partialGob3))
+      .mockResolvedValueOnce(JSON.stringify(partialGob3))
+      .mockResolvedValueOnce(JSON.stringify(repairedGob4))
+      .mockResolvedValueOnce(JSON.stringify(validInf));
+
+    const res9 = await handlePaecSteps8To9({
+      id: projectStep9.id,
+      step: 9,
+      project: projectStep9,
+      teacherId: MOCK_TEACHER.id,
+      stepSystemPrompt: 'SYS',
+      libraryContext: null,
+    });
+
+    expect(res9.errorResponse).toBeUndefined();
+    const out = res9.stepResultData as { gobernanza?: { calendario?: unknown[] } };
+    expect(out.gobernanza?.calendario).toHaveLength(4);
+    const b2PromptCall = aiMocks.generateWithRotation.mock.calls[4]?.[1] as string;
+    expect(b2PromptCall).toContain('"totalUacsActivas":54');
+  });
+
+  // ── 9. UI: ANEXO 1 Y 3 SIN JSON CRUDO, CADENAS EN PASO 6 Y 24 CRITERIOS/96 PTS ─
+  it('9. UI renderiza Anexo 1 y Anexo 3 en tablas/tarjetas sin JSON crudo, cadenas en Paso 6 y 96 pts en Paso 9', () => {
+    const uiProject = createProjectShell({
+      fase2Anexos: {
+        anexo1Minuta: {
+          cct: '21EBH0200X',
+          fecha: '2026-09-02',
+          tipoReunion: 'Instalación Comité PAEC',
+          acuerdos: [{ no: 1, acuerdo: 'Validar línea base', responsable: 'Comité', fechaLimite: '2026-10-15', estatus: 'En proceso' }],
+          firmas: [{ cargo: 'Directivo', nombre: 'Mtro. Roberto Méndez' }],
+        },
+        anexo3ReporteMensual: {
+          periodo: 'Octubre 2026',
+          resumenEjecutivo: 'Avance sólido en jornadas comunitarias.',
+          logros: ['Comité instalado'],
+          dificultades: ['Lluvias'],
+          accionesAjuste: ['Reagendar campo'],
+        },
+      },
+    });
+
+    const htmlAnexo1 = renderToString(
+      React.createElement(PaecStep8Implementacion, {
+        project: uiProject,
+        collapsedCarta: false,
+        setCollapsedCarta: () => {},
+        collapsedMinuta: false,
+        setCollapsedMinuta: () => {},
+        collapsedOficios: false,
+        setCollapsedOficios: () => {},
+        activeAnexoTab: 1,
+        setActiveAnexoTab: () => {},
+      })
+    );
+    expect(htmlAnexo1).toContain('Validar línea base');
+    expect(htmlAnexo1).not.toContain('&quot;cct&quot;:');
+    expect(htmlAnexo1).not.toContain('"acuerdos": [');
+
+    const htmlAnexo3 = renderToString(
+      React.createElement(PaecStep8Implementacion, {
+        project: uiProject,
+        collapsedCarta: true,
+        setCollapsedCarta: () => {},
+        collapsedMinuta: true,
+        setCollapsedMinuta: () => {},
+        collapsedOficios: true,
+        setCollapsedOficios: () => {},
+        activeAnexoTab: 3,
+        setActiveAnexoTab: () => {},
+      })
+    );
+    expect(htmlAnexo3).toContain('Octubre 2026');
+    expect(htmlAnexo3).toContain('Comité instalado');
+    expect(htmlAnexo3).not.toContain('"resumenEjecutivo"');
+
+    const htmlChains = renderToString(
+      React.createElement(PaecTransversalChainsPanel, {
+        scope: 'A',
+        rows: [
+          {
+            phase: 'Fase 1', week: 'Semana 1', uac: 'Lengua I', activity: 'Aplicar encuesta comunitaria en el arroyo', progression: 'Propósito 1', strategy: 'ABPC', responsibles: 'Docente', evaluationInstrument: 'Rúbrica',
+            chainId: 'C1', fromUac: 'Diagnóstico', input: 'Contexto', deliverable: 'Encuesta tabulada', toUac: 'Matemáticas I',
+          },
+          {
+            phase: 'Fase 1', week: 'Semana 2', uac: 'Matemáticas I', activity: 'Tabular y graficar resultados vecinales', progression: 'Propósito 2', strategy: 'ABPC', responsibles: 'Docente', evaluationInstrument: 'Rúbrica',
+            chainId: 'C1', fromUac: 'Lengua I', input: 'Encuesta tabulada', deliverable: 'Gráfica estadística', toUac: 'Cultura Digital I',
+          },
+          {
+            phase: 'Fase 2', week: 'Semana 3', uac: 'Cultura Digital I', activity: 'Publicar mapa georreferenciado del arroyo', progression: 'Propósito 3', strategy: 'ABPC', responsibles: 'Docente', evaluationInstrument: 'Rúbrica',
+            chainId: 'C1', fromUac: 'Matemáticas I', input: 'Gráfica estadística', deliverable: 'Mapa web comunitario', toUac: 'Cierre',
+          },
+        ],
+      })
+    );
+    expect(htmlChains).toContain('Cadenas de Valor Transversal');
+    expect(htmlChains).toContain('C1');
+
+    const criteria24 = Array.from({ length: 24 }, (_, idx) => ({
+      id: idx + 1,
+      name: `C${idx + 1}`,
+      dimension: 'Dim',
+      expectedLevel: 'Excelente (4)',
+      score: 4,
+      status: 'pass' as const,
+      feedback: 'OK',
+      evidenceFound: 'OK',
+    }));
+    const htmlStep9 = renderToString(
+      React.createElement(PaecStep9GobernanzaSupervision, {
+        project: uiProject,
+        projectId: uiProject.id,
+        collapsedGobernanza: true,
+        setCollapsedGobernanza: () => {},
+        collapsedInforme: true,
+        setCollapsedInforme: () => {},
+        auditResult: {
+          totalScore: 94,
+          percentage: 98,
+          status: 'aprobado_excelente',
+          criteria: criteria24,
+          summary: { passedCount: 24, warningCount: 0, failedCount: 0 },
+        },
+        loadingAudit: false,
+        auditError: null,
+        fetchAudit: () => {},
+        auditFilter: 'all',
+        setAuditFilter: () => {},
+        showAuditDetails: false,
+        setShowAuditDetails: () => {},
+      })
+    );
+    const cleanHtmlStep9 = htmlStep9.replace(/<!--\s*-->/g, '');
+    expect(cleanHtmlStep9).toContain('24 Criterios MCCEMS/NEM');
+    expect(cleanHtmlStep9).toContain('(94 / 96 pts)');
   });
 });

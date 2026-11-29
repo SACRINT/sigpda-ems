@@ -62,9 +62,12 @@ export interface PaecCatalogItem {
   contenidos_formativos?: Array<{
     numero?: number;
     orden?: number;
+    order?: number;
     proposito?: string | null;
     progresion?: string | null;
+    contenidoFormativo?: string | null;
     contenidos?: string[];
+    temas?: string[];
     actividad?: string;
     saberes?: string[] | { saber?: string; saberHacer?: string; saberSer?: string };
   }> | null;

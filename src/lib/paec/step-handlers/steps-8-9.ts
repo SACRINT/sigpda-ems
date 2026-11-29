@@ -16,8 +16,16 @@ import {
   PaecPaso9Block1Schema,
   PaecPaso9Block2Schema,
 } from '@/lib/ai-schemas';
-import { evaluateCriterio21 } from '@/lib/paec-quality-gate';
-import type { PaecGobernanza } from '@/types/paec';
+import {
+  evaluateCriterio21,
+  evaluateCriterio22,
+  evaluateCriterio23,
+} from '@/lib/paec-quality-gate';
+import {
+  analyzePaecTransversalChains,
+  extractActiveUacsFromSchoolContext,
+} from '@/lib/paec/transversality-and-coverage';
+import type { CycleType, PaecGobernanza, PaecInformeSupervision } from '@/types/paec';
 import { sleep, type LegacyPlanOperativo, type PaecStepHandlerContext, type PaecStepHandlerResult } from './types';
 
 export async function handlePaecSteps8To9(ctx: PaecStepHandlerContext): Promise<PaecStepHandlerResult> {
@@ -189,15 +197,34 @@ export async function handlePaecSteps8To9(ctx: PaecStepHandlerContext): Promise<
           return { fieldName, userPrompt, stepResultData, errorResponse: { error: ({ error: 'Debes completar el Paso 8 (Implementación y Anexos) primero' }).error, status: 400 } };
         }
 
+        const planAArray = project.fase3_plan_operativo_a || (project.fase2_plan_operativo as LegacyPlanOperativo | undefined)?.semestreA || [];
+        const planBArray = project.fase3_plan_operativo_b || (project.fase2_plan_operativo as LegacyPlanOperativo | undefined)?.semestreB || [];
+        const activeUacsStep9 = extractActiveUacsFromSchoolContext(
+          project.school_context,
+          (project.cycle_type || 'annual') as CycleType
+        );
+        const totalActiveUacsCount = activeUacsStep9.length || project.fase2_mapeo?.length || 0;
+        const chainsSummaryStep9 = analyzePaecTransversalChains({
+          planA: planAArray,
+          planB: planBArray,
+        });
+
         const projectSummary = JSON.stringify({
           projectName: project.project_name,
           problemStatement: project.problem_statement,
           cycleType: project.cycle_type,
+          metricasVerificadasPlantel: {
+            totalUacsActivas: totalActiveUacsCount,
+            actividadesSemestreA: planAArray.length,
+            actividadesSemestreB: planBArray.length,
+            cadenasTransversalesValidas3Plus: chainsSummaryStep9.validChains3PlusCount,
+            porcentajeActividadesEncadenadas: chainsSummaryStep9.chainedActivitiesPct,
+          },
           cronograma: project.fase2_cronograma,
           justificacion: project.fase2_justificacion,
         });
-        const planASummary = JSON.stringify(project.fase3_plan_operativo_a || (project.fase2_plan_operativo as LegacyPlanOperativo | undefined)?.semestreA || []);
-        const planBSummary = JSON.stringify(project.fase3_plan_operativo_b || (project.fase2_plan_operativo as LegacyPlanOperativo | undefined)?.semestreB || []);
+        const planASummary = JSON.stringify(planAArray);
+        const planBSummary = JSON.stringify(planBArray);
         const implSummary = JSON.stringify(project.fase3_implementacion || project.fase2_anexos || {});
 
         const existingLegacyGob = (project.fase4_gobernanza_e_informe as Record<string, unknown> | undefined) || {};
@@ -247,12 +274,55 @@ export async function handlePaecSteps8To9(ctx: PaecStepHandlerContext): Promise<
                     `3) Brigadas Estudiantiles y Trabajo en Aula, y 4) Asamblea / Red Comunitaria con Padres y Aliados.`;
                   throw new Error(`Gobernanza incompleta (${parsedGob?.calendario?.length ?? 0} sesiones, C21=${c21Check.score}/4)`);
                 }
+
+                // Reparación quirúrgica si agotó reintentos y sigue faltando algún nivel operativo en el calendario
+                const existingCal = parsedGob?.calendario || [];
+                const calText = existingCal.map((c) => `${c.tipo} ${c.participantes} ${c.objetivo}`).join(' ');
+                const missingLevels: string[] = [];
+                if (!/direct|comit[eé]\s*central|liderazgo|responsable\s+de\s+plantel|supervisi[oó]n/i.test(calText)) {
+                  missingLevels.push('Nivel 1: Coordinación Directiva y Supervisión Escolar');
+                }
+                if (!/colegiado|academia|docente|cte|consejo\s*t[eé]cnico/i.test(calText)) {
+                  missingLevels.push('Nivel 2: Colegiado Docente / CTE y Academias');
+                }
+                if (!/aula|estudiant(?:e|il)|alumno|brigad(?:a|ista)/i.test(calText)) {
+                  missingLevels.push('Nivel 3: Aula y Brigadas Estudiantiles');
+                }
+                if (!/comuni(?:dad|tario)|padres|familias|aliad|externo|vecin|autoridad(?:es)?\s*(?:auxiliar|local|municipal)/i.test(calText)) {
+                  missingLevels.push('Nivel 4: Asamblea Comunitaria con Padres de Familia y Aliados');
+                }
+                if (missingLevels.length > 0 || existingCal.length < 4) {
+                  try {
+                    const repairGobPrompt =
+                      `${baseB1Prompt}\n\nREPARACIÓN QUIRÚRGICA DE CALENDARIO DE GOBERNANZA:\n` +
+                      `El calendario actual tiene ${existingCal.length} sesiones (${existingCal.map((c) => c.tipo).join(', ')}).\n` +
+                      `Faltan sesiones explícitas para alcanzar 4/4 en Criterio 21 (${missingLevels.join('; ') || 'completar a mínimo 4 sesiones distintas'}).\n` +
+                      `Devuelve el objeto JSON completo de gobernanza conservando las sesiones válidas e incorporando las sesiones faltantes de los 4 niveles institucionales.`;
+                    const repairedText = await generateWithRotation(stepSystemPrompt, repairGobPrompt, teacherId);
+                    if (repairedText) {
+                      const repairedParsed = parseAIResponse(repairedText, PaecPaso9Block1Schema, { contextName: 'paec_step_9_block_1_repair' });
+                      if (repairedParsed.success) {
+                        const repairedGob = (repairedParsed.data as { gobernanza?: PaecGobernanza }).gobernanza;
+                        if (evaluateCriterio21(repairedGob).score >= c21Check.score) {
+                          Object.assign(accumulatedPaso9, repairedParsed.data);
+                          b1Success = true;
+                          await updatePaecProjectStep(id, teacherId, 9, 'fase4_gobernanza_e_informe', accumulatedPaso9);
+                          logger.info('[PAEC-Step9] Checkpoint Bloque 1/2 reparado quirúrgicamente (4 niveles).');
+                        }
+                      }
+                    }
+                  } catch {
+                    // Si falla la reparación adicional, se persiste el resultado base sin bloquear el flujo
+                  }
+                }
               }
 
-              Object.assign(accumulatedPaso9, parsed.data);
-              b1Success = true;
-              await updatePaecProjectStep(id, teacherId, 9, 'fase4_gobernanza_e_informe', accumulatedPaso9);
-              logger.info('[PAEC-Step9] Checkpoint Bloque 1/2 guardado exitosamente.');
+              if (!b1Success) {
+                Object.assign(accumulatedPaso9, parsed.data);
+                b1Success = true;
+                await updatePaecProjectStep(id, teacherId, 9, 'fase4_gobernanza_e_informe', accumulatedPaso9);
+                logger.info('[PAEC-Step9] Checkpoint Bloque 1/2 guardado exitosamente.');
+              }
             } catch (err: unknown) {
               attempt++;
               const msg = err instanceof Error ? err.message : String(err);
@@ -281,13 +351,26 @@ export async function handlePaecSteps8To9(ctx: PaecStepHandlerContext): Promise<
           let delay = 1500;
           let b2Success = false;
 
+          let correctiveInfFeedback = '';
           while (attempt <= maxRetries && !b2Success) {
             try {
               logger.info(`[PAEC-Step9] Generando Bloque 2/2 (Informe de Supervisión) - intento ${attempt + 1}/${maxRetries + 1}...`);
-              const text2 = await generateWithRotation(stepSystemPrompt, fullB2Prompt, teacherId);
+              const attemptB2Prompt = correctiveInfFeedback ? `${fullB2Prompt}${correctiveInfFeedback}` : fullB2Prompt;
+              const text2 = await generateWithRotation(stepSystemPrompt, attemptB2Prompt, teacherId);
               if (!text2) throw new Error('Respuesta vacía del proveedor en Bloque 2');
               const parsed = parseAIResponse(text2, PaecPaso9Block2Schema, { contextName: 'paec_step_9_block_2' });
               if (!parsed.success) throw new Error(`Error de validación en Bloque 2: ${parsed.error}`);
+
+              const infData = (parsed.data as { informeSupervision?: PaecInformeSupervision }).informeSupervision;
+              const c22Check = evaluateCriterio22(infData);
+              const c23Check = evaluateCriterio23(infData);
+              if ((c22Check.score < 4 || c23Check.score < 4) && attempt < maxRetries) {
+                correctiveInfFeedback =
+                  `\n\nCORRECCIÓN OBLIGATORIA RESPECTO AL INTENTO ANTERIOR:\n` +
+                  `- Criterio 22 (${c22Check.score}/4): ${c22Check.feedback} Asegura mínimo 3 metas cuantitativas con indicador y los 4 campos de analisisPrePost.\n` +
+                  `- Criterio 23 (${c23Check.score}/4): ${c23Check.feedback} Asegura mínimo 3 estrategias sustantivas de sostenibilidad (>= 30 caracteres cada una).`;
+                throw new Error(`Informe incompleto (C22=${c22Check.score}/4, C23=${c23Check.score}/4)`);
+              }
 
               Object.assign(accumulatedPaso9, parsed.data);
               b2Success = true;

@@ -1,6 +1,10 @@
 'use client';
 
 import type { PaecProject, PlanOperativoRow } from '@/types/paec';
+import {
+  PaecTransversalChainsMetrics,
+  PaecTransversalChainsPanel,
+} from '@/components/paec/PaecTransversalChainsPanel';
 
 interface Props {
   project: PaecProject;
@@ -32,15 +36,18 @@ export default function PaecStep7PlanOpB({
             Continuidad operativa mediante el Modelo de Relevos Curriculares hasta la entrega de la solución comunitaria.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <span className="badge" style={{ backgroundColor: 'rgba(168,85,247,0.2)', color: '#c084fc', border: '1px solid rgba(168,85,247,0.3)', padding: '4px 10px', fontSize: '12px' }}>
             ⚡ 16 Semanas × 8 Columnas
           </span>
           <span className="badge" style={{ backgroundColor: 'rgba(16,185,129,0.2)', color: '#34d399', border: '1px solid rgba(16,185,129,0.3)', padding: '4px 10px', fontSize: '12px' }}>
             {semBData.length} Actividades
           </span>
+          <PaecTransversalChainsMetrics rows={semBData} scope="B" />
         </div>
       </div>
+
+      <PaecTransversalChainsPanel rows={semBData} scope="B" />
 
       {/* Banner Semana 16 */}
       <div style={{ padding: '12px 16px', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.35)', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '10px' }}>

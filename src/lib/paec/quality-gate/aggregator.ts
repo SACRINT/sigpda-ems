@@ -305,6 +305,7 @@ export function validatePaecStepResult(
 
   return {
     score,
+    globalScore: score,
     criterios,
     estatus,
     criteria: criterios,
@@ -465,6 +466,7 @@ export function calculateGlobalPaecScore(
 
   return {
     score,
+    globalScore: score,
     criterios,
     estatus,
     criteria: criterios,

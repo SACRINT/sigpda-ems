@@ -272,7 +272,9 @@ function inspectPlanOperativoSemestre(
 
   for (const r of rows) {
     if (r.week) {
-      weeks.add(r.week.trim());
+      const m = String(r.week).match(/\d+/);
+      const wNum = m ? Number(m[0]) : 0;
+      weeks.add(wNum >= 1 && wNum <= 16 ? String(wNum) : r.week.trim());
     }
     if (
       !r.phase ||

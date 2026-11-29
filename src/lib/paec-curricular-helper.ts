@@ -50,38 +50,93 @@ export function formatUacCurricularContent(uac: PaecCatalogItem): string {
 
   const lines: string[] = [];
 
+  const resolveOrderNum = (item: Record<string, unknown>, idx: number): number => {
+    const rawNum = item.numero ?? item.orden ?? item.order;
+    const parsed = typeof rawNum === 'number' ? rawNum : Number(rawNum);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : idx + 1;
+  };
+
   if (isLaboral) {
     lines.push(`- ${uac.uac_name} (Semestre ${uac.semester}, Formación Laboral — Actividades Clave):`);
-    for (const item of cf) {
-      const act = item.actividad || item.proposito || item.progresion || 'Actividad no especificada';
+    cf.forEach((rawItem, idx) => {
+      const item = rawItem as Record<string, unknown>;
+      const act = String(
+        item.actividad || item.proposito || item.progresion || item.contenidoFormativo || 'Actividad no especificada'
+      );
       const rawSaberes = item.saberes;
       const saberesList = Array.isArray(rawSaberes)
         ? rawSaberes
         : rawSaberes && typeof rawSaberes === 'object'
-          ? [rawSaberes.saber, rawSaberes.saberHacer, rawSaberes.saberSer].filter(
-              (value): value is string => typeof value === 'string' && value.trim().length > 0
-            )
+          ? [
+              (rawSaberes as Record<string, unknown>).saber,
+              (rawSaberes as Record<string, unknown>).saberHacer,
+              (rawSaberes as Record<string, unknown>).saberSer,
+            ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
           : [];
-      const saberes = saberesList.length > 0 ? ` (Saberes: ${saberesList.join('; ')})` : '';
-      lines.push(`  * Actividad Clave ${item.numero ?? item.orden ?? 0}: ${act}${saberes}`);
-    }
+      const fallbackTemas = saberesList.length === 0 ? normalizeContenidos(item.temas ?? item.contenidos) : [];
+      const combinedSaberes = saberesList.length > 0 ? saberesList : fallbackTemas;
+      const saberes = combinedSaberes.length > 0 ? ` (Saberes: ${combinedSaberes.join('; ')})` : '';
+      lines.push(`  * Actividad Clave ${resolveOrderNum(item, idx)}: ${act}${saberes}`);
+    });
   } else if (isProgresiones) {
     lines.push(`- ${uac.uac_name} (Semestre ${uac.semester}, Progresiones de Aprendizaje):`);
-    for (const item of cf) {
-      const prog = item.progresion || item.proposito || 'Progresión no especificada';
-      lines.push(`  * Progresión ${item.numero ?? item.orden ?? 0}: ${prog}`);
-    }
+    cf.forEach((rawItem, idx) => {
+      const item = rawItem as Record<string, unknown>;
+      const saberFallback =
+        item.saberes && typeof item.saberes === 'object'
+          ? String((item.saberes as Record<string, unknown>).saber ?? '')
+          : '';
+      const prog = String(
+        item.progresion || item.proposito || item.contenidoFormativo || item.actividad || saberFallback || 'Progresión no especificada'
+      );
+      lines.push(`  * Progresión ${resolveOrderNum(item, idx)}: ${prog}`);
+    });
   } else {
     lines.push(`- ${uac.uac_name} (Semestre ${uac.semester}, Propósitos Formativos):`);
-    for (const item of cf) {
-      const prop = item.proposito || item.progresion || 'Propósito no especificado';
-      const contList = normalizeContenidos(item.contenidos);
+    cf.forEach((rawItem, idx) => {
+      const item = rawItem as Record<string, unknown>;
+      const saberFallback =
+        item.saberes && typeof item.saberes === 'object'
+          ? String((item.saberes as Record<string, unknown>).saber ?? '')
+          : '';
+      const prop = String(
+        item.proposito || item.progresion || item.contenidoFormativo || item.actividad || saberFallback || 'Propósito no especificado'
+      );
+      const contSource = Array.isArray(item.contenidos) && item.contenidos.length > 0 ? item.contenidos : item.temas;
+      const contList = normalizeContenidos(contSource);
       const cont = contList.length > 0 ? ` [Contenidos: ${contList.join(', ')}]` : '';
-      lines.push(`  * Propósito ${item.numero ?? item.orden ?? 0}: ${prop}${cont}`);
-    }
+      lines.push(`  * Propósito ${resolveOrderNum(item, idx)}: ${prop}${cont}`);
+    });
   }
 
   return lines.join('\n');
+}
+
+/**
+ * Extrae un tema/contenido concreto desde el catálogo oficial de la UAC cuando el LLM
+ * devuelve vacío o el placeholder genérico "Contenido formativo".
+ */
+export function extractCleanTopicFromCatalog(
+  catalogItem: PaecCatalogItem | undefined,
+  uacName: string
+): string {
+  const cf = catalogItem?.contenidos_formativos;
+  if (Array.isArray(cf) && cf.length > 0) {
+    const first = cf[0] as Record<string, unknown>;
+    const rawSaberes = first?.saberes;
+    if (Array.isArray(rawSaberes) && rawSaberes.length > 0) {
+      return rawSaberes.slice(0, 3).map(String).join(', ');
+    }
+    const temas = normalizeContenidos(
+      Array.isArray(first?.temas) && first.temas.length > 0 ? first.temas : first?.contenidos
+    );
+    if (temas.length > 0) {
+      return temas.slice(0, 3).join(', ');
+    }
+    const act = String(first?.actividad || first?.proposito || first?.progresion || '').trim();
+    if (act.length > 5) return act.slice(0, 140);
+  }
+  return `Saberes contextualizados de ${uacName}`;
 }
 
 /**

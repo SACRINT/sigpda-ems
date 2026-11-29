@@ -1997,15 +1997,15 @@ describe('PAEC P0 + P1: Cobertura Exacta 36 UACs (6 Semestres) y Cadenas Transve
       expect(chainAudit.brokenChainsCount).toBe(0);
     });
 
-    it('prepareAndAuditPaecExport normaliza Propósito 0 -> Propósito Formativo 0, detecta UACs laborales sin component explícito, balancea huecos semanales 1..3 y permite generar DOCX/PDF', async () => {
-      // 1. Verificar normalización directa de "Propósito 0:"
+    it('prepareAndAuditPaecExport limpia Propósito 0 -> Propósito Formativo:, detecta UACs laborales sin component explícito, balancea huecos semanales 1..3 y permite generar DOCX/PDF', async () => {
+      // 1. Verificar normalización directa y supresión de índice nulo "0"
       expect(
         distillPaecProgression('Propósito 0: Genera manifestaciones artísticas variadas.', {
           semester: 2,
           component: 'fundamental',
           cicloEscolar: '2026-2027',
         })
-      ).toMatch(/^Propósito Formativo 0:/);
+      ).toMatch(/^Propósito Formativo: Genera manifestaciones/);
 
       // 2. Proyecto completo cuyo Sem B cubre semanas 4..16 (faltan 1, 2, 3), con filas excedentes independientes
       const baseProject = buildFull36UacProject();

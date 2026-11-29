@@ -1014,6 +1014,12 @@ Operación Semestre A: ${planASummary}
 Operación Semestre B: ${planBSummary}
 Implementación: ${implementacionSummary}
 
+REQUISITOS OBLIGATORIOS DE PRECISIÓN Y CALIDAD (CRITERIOS 22 Y 23):
+1. En "resumenEjecutivo", utiliza EXACTAMENTE las cifras de "metricasVerificadasPlantel" (totalUacsActivas, actividadesSemestreA/B y cadenasTransversalesValidas3Plus). Prohibido inventar otro número distinto de UACs.
+2. En "metasVsLogros", incluye mínimo 3 metas cuantificables con indicador verificable y porcentajes reales.
+3. En "analisisPrePost", completa los 4 ejes obligatorios (participacionTotal, alcanceComunitario, cambioConocimientos, desarrolloCompetencias).
+4. En "sostenibilidad", formula al menos 3 compromisos concretos de continuidad institucional (>= 35 caracteres cada uno).
+
 Debes responder ÚNICAMENTE con un objeto JSON válido con los siguientes campos:
 {
   "informeSupervision": {

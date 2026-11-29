@@ -10,16 +10,26 @@
 import { SCHOOL_YEAR } from '@/lib/config';
 import {
   distillPaecProgression,
+  normalizePaecStrategyLabel,
   rebalanceOperationalPlanWeeks,
+  sanitizePaecMccemsText,
 } from '@/lib/paec/plan-operativo-postprocessor';
-import { parsePaecWeekNumber } from '@/lib/paec/transversality-and-coverage';
+import {
+  paecUacMatchesStrict,
+  parsePaecWeekNumber,
+} from '@/lib/paec/transversality-and-coverage';
 import {
   auditPaecPlan,
   findPaecUacCatalogMeta,
   isLaboralComponent,
   type PaecUacCatalogMeta,
 } from '@/lib/qa/paec-pmc-semantic-qa';
-import type { PaecProject, PlanOperativoRow } from '@/types/paec';
+import type {
+  DetalleCurricularRow,
+  MapeoRow,
+  PaecProject,
+  PlanOperativoRow,
+} from '@/types/paec';
 
 export interface PaecExportGateResult {
   ok: boolean;
@@ -37,8 +47,11 @@ function normalizeRowsForExport(
   if (rows.length === 0) return rows;
 
   const distilled = rows.map((row) => {
+    const cleanedStrategy = normalizePaecStrategyLabel(row.strategy);
     const rawProg = String(row.progression ?? '');
-    if (!rawProg) return row;
+    if (!rawProg) {
+      return cleanedStrategy !== row.strategy ? { ...row, strategy: cleanedStrategy } : row;
+    }
 
     const explicitSem =
       typeof row.semester === 'number' && row.semester >= 1 && row.semester <= 6 ? row.semester : null;
@@ -48,7 +61,9 @@ function normalizeRowsForExport(
     });
     const resolvedSem =
       explicitSem ?? (meta?.semester && meta.semester >= 1 && meta.semester <= 6 ? meta.semester : null);
-    if (resolvedSem === null) return row;
+    if (resolvedSem === null) {
+      return cleanedStrategy !== row.strategy ? { ...row, strategy: cleanedStrategy } : row;
+    }
 
     const component = meta?.component ?? (isLaboralComponent('', String(row.uac ?? '')) ? 'competencias_laborales' : '');
     const normalizedProg = distillPaecProgression(rawProg, {
@@ -56,9 +71,14 @@ function normalizeRowsForExport(
       component,
       cicloEscolar,
     });
-    return normalizedProg && normalizedProg !== rawProg
-      ? { ...row, progression: normalizedProg }
-      : row;
+    const progChanged = normalizedProg && normalizedProg !== rawProg;
+    const stratChanged = cleanedStrategy && cleanedStrategy !== row.strategy;
+    if (!progChanged && !stratChanged) return row;
+    return {
+      ...row,
+      ...(progChanged ? { progression: normalizedProg } : {}),
+      ...(stratChanged ? { strategy: cleanedStrategy } : {}),
+    };
   });
 
   if (distilled.length < 16) return distilled;
@@ -83,12 +103,64 @@ export function prepareAndAuditPaecExport(
   project: PaecProject,
   cicloEscolar = SCHOOL_YEAR
 ): PaecExportGateResult {
+  const uniqueUacs = project.schoolContext?.uniqueUacsList ?? [];
+  const resolveComponentForRow = (uacName: string, semester: number, existingComponent?: string): string => {
+    if (existingComponent && existingComponent.trim()) return existingComponent.trim();
+    const ctxMatch = uniqueUacs.find(
+      (u) => Number(u.semester) === semester && paecUacMatchesStrict(u.uacName, uacName)
+    );
+    if (ctxMatch?.component) return ctxMatch.component;
+    return isLaboralComponent('', uacName) ? 'competencias_laborales' : 'fundamental';
+  };
+
   const mapeoCatalog: PaecUacCatalogMeta[] = (project.fase2Mapeo ?? []).map((m) => ({
     uacName: m.uacName,
     semester: Number(m.semester),
-    component:
-      m.component || (isLaboralComponent('', m.uacName) ? 'competencias_laborales' : 'fundamental'),
+    component: resolveComponentForRow(m.uacName, Number(m.semester), m.component),
   }));
+
+  const normalizedMapeo: MapeoRow[] | null = project.fase2Mapeo
+    ? project.fase2Mapeo.map((m) => {
+        const sem = Number(m.semester);
+        const component = resolveComponentForRow(m.uacName, sem, m.component);
+        const cleanedLinking = sanitizePaecMccemsText(m.linking, {
+          semester: sem,
+          component,
+          cicloEscolar,
+          ensurePrefix: false,
+        });
+        const cleanTopic =
+          m.topic && m.topic.trim().toLowerCase() !== 'contenido formativo'
+            ? m.topic
+            : `Saberes contextualizados de ${m.uacName}`;
+        return {
+          ...m,
+          component,
+          topic: cleanTopic,
+          linking: cleanedLinking || m.linking,
+        };
+      })
+    : project.fase2Mapeo;
+
+  const normalizedDetalle: DetalleCurricularRow[] | null = project.fase2DetalleCurricular
+    ? project.fase2DetalleCurricular.map((d) => {
+        const sem = Number(d.semester);
+        const mapped = mapeoCatalog.find(
+          (m) => m.semester === sem && paecUacMatchesStrict(m.uacName, d.uacName)
+        );
+        const component = resolveComponentForRow(d.uacName, sem, mapped?.component);
+        const cleanedProg = distillPaecProgression(d.progressionsOrPurposes, {
+          semester: sem,
+          component,
+          cicloEscolar,
+          maxChars: 340,
+        });
+        return {
+          ...d,
+          progressionsOrPurposes: cleanedProg || d.progressionsOrPurposes,
+        };
+      })
+    : project.fase2DetalleCurricular;
 
   const rawRowsA = project.fase3PlanOperativoA ?? project.fase2PlanOperativo?.semestreA ?? [];
   const rawRowsB = project.fase3PlanOperativoB ?? project.fase2PlanOperativo?.semestreB ?? [];
@@ -112,6 +184,8 @@ export function prepareAndAuditPaecExport(
 
   const projectForExport: PaecProject = {
     ...project,
+    ...(normalizedMapeo ? { fase2Mapeo: normalizedMapeo } : {}),
+    ...(normalizedDetalle ? { fase2DetalleCurricular: normalizedDetalle } : {}),
     ...(project.fase3PlanOperativoA ? { fase3PlanOperativoA: rowsA } : {}),
     ...(project.fase3PlanOperativoB ? { fase3PlanOperativoB: rowsB } : {}),
     ...(project.fase2PlanOperativo

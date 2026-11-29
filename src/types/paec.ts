@@ -323,6 +323,7 @@ export interface PaecInformeSupervision {
 
 export interface PaecQualityAudit {
   score: number; // 0 a 100
+  globalScore?: number;
   criterios: PaecAuditCriterion[];
   estatus: 'aprobado_excelente' | 'aprobado' | 'requiere_ajustes';
   criteria?: PaecAuditCriterion[];

@@ -13,6 +13,7 @@ import type { PlanOperativoRow } from '@/types/paec';
 import {
   buildStableUacId,
   normalizeChainIdToken,
+  paecUacMatchesStrict,
   parsePaecWeekNumber,
 } from '@/lib/paec/transversality-and-coverage';
 import {
@@ -42,9 +43,98 @@ export function isLikelyLaboralUac(uacName: string, component = ''): boolean {
 }
 
 /**
+ * Normaliza etiquetas de estrategias didácticas activas para corregir erratas comunes del LLM.
+ */
+export function normalizePaecStrategyLabel(raw: string | null | undefined): string {
+  const clean = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return clean;
+  return clean
+    .replace(/\bSTCAM\b/gi, 'STEAM')
+    .replace(/\bABCP\b/gi, 'ABPC');
+}
+
+export interface SanitizeMccemsTextOptions {
+  semester?: number | null;
+  component?: string;
+  cicloEscolar?: string;
+  ensurePrefix?: boolean;
+}
+
+/**
+ * Normaliza referencias curriculares MCCEMS:
+ *  - Corrige erratas como "Progresiórc" y prefijos duplicados ("Progresión / Progresión:").
+ *  - Elimina corchetes de plantilla ("[1]", "[2]") manteniendo la numeración real.
+ *  - Suprime índices nulos "0" ("Propósito Formativo 0:" -> "Propósito Formativo:").
+ *  - Alinea el prefijo normativo según semestre/componente y ciclo escolar.
+ */
+export function sanitizePaecMccemsText(
+  raw: string | null | undefined,
+  options: SanitizeMccemsTextOptions = {}
+): string {
+  let text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+
+  // 1. Corregir erratas comunes y eliminar corchetes de plantilla [N]
+  text = text
+    .replace(/\bProgresi[oó][rc]c?\b/gi, 'Progresión')
+    .replace(/((?:Prop[oó]sito\s+Formativo|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave))(?:\s*\/\s*\1)+\s*(:?)/gi, '$1$2')
+    .replace(
+      /\b(Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave)\s*\[(\d+)\]/gi,
+      '$1 $2'
+    )
+    .replace(/\[(\d+)\]/g, '$1');
+
+  // 2. Eliminar índice nulo "0" tras Propósito / Progresión / Actividad Clave
+  text = text
+    .replace(/\b(Prop[oó]sito(?:\s+Formativo)?)\s+0\b\s*(:?)/gi, '$1$2')
+    .replace(/\b(Progresi[oó]n(?:\s+de\s+Aprendizaje)?)\s+0\b\s*(:?)/gi, '$1$2')
+    .replace(/\b(Actividad\s+Clave)\s+0\b\s*(:?)/gi, '$1$2');
+
+  // 3. Alinear nomenclatura MCCEMS data-driven cuando conocemos el semestre
+  if (typeof options.semester === 'number' && options.semester >= 1 && options.semester <= 6) {
+    const expected = resolveExpectedMccemsLabel(
+      options.semester,
+      options.component ?? '',
+      options.cicloEscolar ?? '2026-2027'
+    );
+    if (expected === 'Propósito Formativo') {
+      text = text.replace(
+        /^(?:Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?|Prop[oó]sito(?:s)?(?:\s+Formativo|\s+de\s+Aprendizaje)?)\s*(\d+)?\s*[:.\-–]?\s*/i,
+        (_, num) => (num && Number(num) > 0 ? `Propósito Formativo ${num}: ` : 'Propósito Formativo: ')
+      );
+      text = text.replace(/\bProgresiones?\s+de\s+Aprendizaje\b/gi, 'Propósitos Formativos');
+      text = text.replace(/\bProgresi[oó]n\s+([1-9]\d*)\b/gi, 'Propósito Formativo $1');
+      if (options.ensurePrefix && !/^Prop[oó]sito\s+Formativo\b/i.test(text)) {
+        text = `Propósito Formativo: ${text}`;
+      }
+    } else if (expected === 'Progresión') {
+      text = text.replace(
+        /^(?:Prop[oó]sito(?:s)?\s+Formativo(?:s)?|Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?)\s*(\d+)?\s*[:.\-–]?\s*/i,
+        (_, num) => (num && Number(num) > 0 ? `Progresión ${num}: ` : 'Progresión: ')
+      );
+      text = text.replace(/\bProp[oó]sitos\s+Formativos\b/gi, 'Progresiones de Aprendizaje');
+      text = text.replace(/\bProp[oó]sito\s+Formativo\s+([1-9]\d*)\b/gi, 'Progresión $1');
+      if (options.ensurePrefix && !/^Progresi[oó]n\b/i.test(text)) {
+        text = `Progresión: ${text}`;
+      }
+    } else if (expected === 'Actividad Clave') {
+      text = text.replace(
+        /^(?:Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave)\s*(\d+)?\s*[:.\-–]?\s*/i,
+        (_, num) => (num && Number(num) > 0 ? `Actividad Clave ${num}: ` : 'Actividad Clave: ')
+      );
+      if (options.ensurePrefix && !/(?:^Actividad\s+Clave\b|\bSaberes?\b)/i.test(text)) {
+        text = `Actividad Clave: ${text}`;
+      }
+    }
+  }
+
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
  * Destila el campo `progression` para el Plan Operativo y Detalle Curricular:
  *  - Elimina volcados crudos `[Contenidos: ...]`
- *  - Alinea la etiqueta inicial según MCCEMS (ciclo + semestre + componente)
+ *  - Saneamiento de `[N]`, índices `0`, erratas y alineación MCCEMS (ciclo + semestre + componente)
  *  - Compacta limpiamente a <= maxChars (default 280) sin truncar palabras ni dejar conectores colgados.
  */
 export function distillPaecProgression(
@@ -64,35 +154,13 @@ export function distillPaecProgression(
     if (text && !/[.!?]$/.test(text)) text += '.';
   }
 
-  // 2. Alinear nomenclatura MCCEMS data-driven cuando conocemos el semestre
-  if (typeof options.semester === 'number' && options.semester >= 1 && options.semester <= 6) {
-    const expected = resolveExpectedMccemsLabel(
-      options.semester,
-      options.component ?? '',
-      options.cicloEscolar ?? '2026-2027'
-    );
-    if (expected === 'Propósito Formativo') {
-      text = text.replace(
-        /^(?:Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?|Prop[oó]sito(?:s)?(?:\s+de\s+Aprendizaje)?(?!\s+Formativo))\s*(\d+)?\s*[:.\-–]?\s*/i,
-        (_, num) => (num ? `Propósito Formativo ${num}: ` : 'Propósito Formativo: ')
-      );
-      // Limpiar menciones residuales internas de "Progresión" en fundamental 1-4 / 2027+
-      text = text.replace(/\bProgresiones?\s+de\s+Aprendizaje\b/gi, 'Propósitos Formativos');
-      text = text.replace(/\bProgresi[oó]n\s+(\d+)\b/gi, 'Propósito Formativo $1');
-    } else if (expected === 'Progresión') {
-      text = text.replace(
-        /^Prop[oó]sito(?:s)?\s+Formativo(?:s)?\s*(\d+)?\s*[:.\-–]?\s*/i,
-        (_, num) => (num ? `Progresión ${num}: ` : 'Progresión: ')
-      );
-      text = text.replace(/\bProp[oó]sitos\s+Formativos\b/gi, 'Progresiones de Aprendizaje');
-      text = text.replace(/\bProp[oó]sito\s+Formativo\s+(\d+)\b/gi, 'Progresión $1');
-    } else if (expected === 'Actividad Clave') {
-      text = text.replace(
-        /^(?:Prop[oó]sito\s+Formativo|Progresi[oó]n(?:\s+de\s+Aprendizaje)?)\s*(\d+)?\s*[:.\-–]?\s*/i,
-        (_, num) => (num ? `Actividad Clave ${num}: ` : 'Actividad Clave: ')
-      );
-    }
-  }
+  // 2. Sanear y alinear nomenclatura MCCEMS data-driven
+  text = sanitizePaecMccemsText(text, {
+    semester: options.semester,
+    component: options.component,
+    cicloEscolar: options.cicloEscolar,
+    ensurePrefix: true,
+  });
 
   // 3. Compactar a <= maxChars respetando límites de oración o palabra limpia
   if (text.length <= maxChars) return text;
@@ -189,7 +257,46 @@ export function rebalanceOperationalPlanWeeks(
       }
     }
 
-    if (bestIdx === -1) break;
+    if (bestIdx === -1) {
+      // Respaldo seguro: mover eslabón de semana sobrecargada solo si preserva estrictamente [predWeek, succWeek] en su cadena
+      for (let idx = 0; idx < result.length; idx++) {
+        const candidate = result[idx]!;
+        const cid = normalizeChainIdToken(candidate.chainId);
+        if (!cid || isWeek16(candidate.week)) continue;
+        const curWeek = parsePaecWeekNumber(candidate.week);
+        if (curWeek < 1 || curWeek > 15) continue;
+        const crowd = weekCounts.get(curWeek) ?? 0;
+        if (crowd < 2) continue;
+
+        let minBound = 1;
+        let maxBound = 15;
+        for (let j = 0; j < result.length; j++) {
+          if (j === idx) continue;
+          const other = result[j]!;
+          if (normalizeChainIdToken(other.chainId) !== cid) continue;
+          const otherW = parsePaecWeekNumber(other.week);
+          if (otherW < 1 || otherW > 16) continue;
+          const isPred =
+            (candidate.fromUac && paecUacMatchesStrict(other.uac, candidate.fromUac)) ||
+            (other.toUac && paecUacMatchesStrict(candidate.uac, other.toUac));
+          const isSucc =
+            (candidate.toUac && paecUacMatchesStrict(other.uac, candidate.toUac)) ||
+            (other.fromUac && paecUacMatchesStrict(candidate.uac, other.fromUac));
+          if (isPred) minBound = Math.max(minBound, otherW);
+          if (isSucc) maxBound = Math.min(maxBound, Math.min(15, otherW));
+        }
+        if (targetWeek < minBound || targetWeek > maxBound) continue;
+
+        const dist = Math.abs(curWeek - targetWeek);
+        if (crowd > bestCrowd || (crowd === bestCrowd && dist < bestDist)) {
+          bestIdx = idx;
+          bestCrowd = crowd;
+          bestDist = dist;
+        }
+      }
+    }
+
+    if (bestIdx === -1) continue;
     const chosen = result[bestIdx]!;
     const prevWeek = parsePaecWeekNumber(chosen.week);
     weekCounts.set(prevWeek, (weekCounts.get(prevWeek) ?? 1) - 1);
@@ -331,10 +438,12 @@ export function sanitizePaecOperationalPlan(
     if (distilled !== rawProg) distilledProgressionCount++;
 
     const validChainId = normalizeChainIdToken(row.chainId);
+    const cleanedStrategy = normalizePaecStrategyLabel(row.strategy);
     const cleanedRow: PlanOperativoRow = {
       ...row,
       ...(resolvedSem !== null && !row.semester ? { semester: resolvedSem } : {}),
       ...(resolvedSem !== null && !row.uacId ? { uacId: uacKey } : {}),
+      ...(cleanedStrategy ? { strategy: cleanedStrategy } : {}),
       progression: distilled || rawProg,
     };
     if (!validChainId && 'chainId' in cleanedRow) {

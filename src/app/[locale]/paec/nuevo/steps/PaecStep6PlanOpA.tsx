@@ -1,6 +1,10 @@
 'use client';
 
 import type { PaecProject, PlanOperativoRow } from '@/types/paec';
+import {
+  PaecTransversalChainsMetrics,
+  PaecTransversalChainsPanel,
+} from '@/components/paec/PaecTransversalChainsPanel';
 
 interface Props {
   project: PaecProject;
@@ -32,15 +36,18 @@ export default function PaecStep6PlanOpA({
             Desglose operativo semanal estructurado en 3 bloques de ejecución conforme al estándar normativo MCCEMS.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <span className="badge" style={{ backgroundColor: 'rgba(59,130,246,0.2)', color: '#60a5fa', border: '1px solid rgba(59,130,246,0.3)', padding: '4px 10px', fontSize: '12px' }}>
             ⚡ 16 Semanas × 8 Columnas
           </span>
           <span className="badge" style={{ backgroundColor: 'rgba(16,185,129,0.2)', color: '#34d399', border: '1px solid rgba(16,185,129,0.3)', padding: '4px 10px', fontSize: '12px' }}>
             {semAData.length} Actividades
           </span>
+          <PaecTransversalChainsMetrics rows={semAData} scope="A" />
         </div>
       </div>
+
+      <PaecTransversalChainsPanel rows={semAData} scope="A" />
 
       {semAData.length === 0 ? (
         <div style={{ padding: '30px', textAlign: 'center', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', color: 'var(--c-text-muted)' }}>

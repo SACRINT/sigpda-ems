@@ -8,7 +8,12 @@ import {
   type PaecAcademicBaseline,
 } from '@/lib/prompts/paec-prompts';
 import { getZoneContextForSchool } from '@/lib/zone-sync-service';
-import { formatCurricularCatalogForPrompt, matchCurricularContent, resolveAuthoritativeUacComponent } from '@/lib/paec-curricular-helper';
+import {
+  extractCleanTopicFromCatalog,
+  formatCurricularCatalogForPrompt,
+  matchCurricularContent,
+  resolveAuthoritativeUacComponent,
+} from '@/lib/paec-curricular-helper';
 import { generateWithRotation } from '@/lib/ai-provider';
 import { logger } from '@/lib/logger';
 import { parseAIResponse } from '@/lib/ai-response-parser';
@@ -16,7 +21,11 @@ import { PaecPaso3Schema, PaecPaso5Schema } from '@/lib/ai-schemas';
 import type { MapeoRow, DetalleCurricularRow, UniqueUacItem, SchoolType, GroupTrackConfig, PaecFailedChunkDetail } from '@/types/paec';
 import { consolidarUacsUnicasPlantel } from '@/lib/escuela-grupos';
 import { buildPaecUacCoverageLedger, buildStableUacId, paecUacMatchesStrict } from '@/lib/paec/transversality-and-coverage';
-import { distillPaecProgression, isLikelyLaboralUac } from '@/lib/paec/plan-operativo-postprocessor';
+import {
+  distillPaecProgression,
+  isLikelyLaboralUac,
+  sanitizePaecMccemsText,
+} from '@/lib/paec/plan-operativo-postprocessor';
 import { SCHOOL_YEAR } from '@/lib/config';
 import {
   anchorChunkRowsToItems,
@@ -152,10 +161,22 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
                 item.component || r.component,
                 isLikelyLaboralUac(item.uacName) ? 'competencias_laborales' : 'fundamental'
               );
+              const cleanTopic =
+                r.topic && r.topic.trim() && r.topic.trim().toLowerCase() !== 'contenido formativo'
+                  ? r.topic.trim()
+                  : extractCleanTopicFromCatalog(catMatch, item.uacName);
+              const cleanLinking = sanitizePaecMccemsText(r.linking, {
+                semester: item.semester,
+                component,
+                cicloEscolar: SCHOOL_YEAR,
+                ensurePrefix: false,
+              });
               return {
                 ...r,
                 semester: item.semester,
                 uacName: item.uacName,
+                topic: cleanTopic,
+                linking: cleanLinking || r.linking,
                 component,
                 uacId: buildStableUacId(item.semester, item.uacName, component),
               };

@@ -202,7 +202,7 @@ export function PaecStepQualityAuditBadge({
                   cursor: 'pointer',
                 }}
               >
-                {`🌐 Global 23 Criterios (${globalScore} pts)`}
+                {`🌐 Global ${globalCriteriaList.length >= 24 ? 24 : 23} Criterios (${globalScore} pts)`}
               </button>
             </div>
           )}
@@ -376,7 +376,7 @@ export function PaecStepQualityAuditBadge({
               >
                 <div>
                   <span style={{ fontSize: '13px', fontWeight: 700, color: '#f0f4ff' }}>
-                    Matriz Oficial de Calidad PAEC-PEC (23 Criterios NEM/MCCEMS)
+                    {`Matriz Oficial de Calidad PAEC-PEC (${globalCriteriaList.length >= 24 ? 24 : 23} Criterios NEM/MCCEMS)`}
                   </span>
                   <p style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.5)', margin: '2px 0 0 0' }}>
                     Evaluación integral de coherencia comunitaria, curricular y territorial

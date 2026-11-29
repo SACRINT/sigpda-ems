@@ -268,7 +268,7 @@ export default function PaecStep9GobernanzaSupervision({
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '22px' }}>📋</span>
               <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#f0f4ff', margin: 0 }}>
-                Auditoría de Calidad Técnica PAEC (23 Criterios MCCEMS/NEM)
+                Auditoría de Calidad Técnica PAEC ({((auditResult?.criteria || auditResult?.criterios || []).length) || 24} Criterios MCCEMS/NEM)
               </h3>
             </div>
             <p style={{ color: 'rgba(240,244,255,0.65)', fontSize: '13px', margin: '4px 0 0' }}>
@@ -308,7 +308,7 @@ export default function PaecStep9GobernanzaSupervision({
         {loadingAudit && !auditResult && (
           <div style={{ textAlign: 'center', padding: '32px', color: 'rgba(240,244,255,0.7)' }}>
             <span className="spinner" style={{ display: 'inline-block', width: '28px', height: '28px', border: '3px solid rgba(99,102,241,0.2)', borderTopColor: '#818cf8', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }} />
-            <p style={{ marginTop: '12px', fontSize: '14px' }}>Ejecutando evaluación de los 23 criterios MCCEMS/NEM...</p>
+            <p style={{ marginTop: '12px', fontSize: '14px' }}>Ejecutando evaluación de los 24 criterios MCCEMS/NEM...</p>
           </div>
         )}
 
@@ -347,12 +347,13 @@ export default function PaecStep9GobernanzaSupervision({
             : 'Requiere Ajustes';
 
           const criteriaList: PaecAuditCriterion[] = rawAudit.criteria || rawAudit.criterios || [];
+          const maxTotalScore = criteriaList.length > 0 ? criteriaList.length * 4 : 96;
           const summary = rawAudit.summary || {
             passedCount: criteriaList.filter((c: PaecAuditCriterion) => c.status === 'pass').length,
             warningCount: criteriaList.filter((c: PaecAuditCriterion) => c.status === 'warning').length,
             failedCount: criteriaList.filter((c: PaecAuditCriterion) => c.status === 'fail').length,
           };
-          const totalScore = rawAudit.totalScore ?? Math.round((scorePct / 100) * 92);
+          const totalScore = rawAudit.totalScore ?? Math.round((scorePct / 100) * maxTotalScore);
 
           const criteriaToRender: PaecAuditCriterion[] = auditFilter === 'deficient'
             ? criteriaList.filter((c: PaecAuditCriterion) => c.status === 'fail' || c.status === 'warning')
@@ -427,7 +428,7 @@ export default function PaecStep9GobernanzaSupervision({
                         {scorePct}%
                       </span>
                       <span style={{ fontSize: '14px', color: 'rgba(240,244,255,0.6)', fontWeight: 500 }}>
-                        ({totalScore} / 92 pts)
+                        ({totalScore} / {maxTotalScore} pts)
                       </span>
                     </div>
                     <div style={{ marginTop: '6px' }}>

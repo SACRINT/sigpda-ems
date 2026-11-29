@@ -9,6 +9,7 @@ import {
   updatePaecQualityAudit,
 } from '@/lib/db';
 import {
+  extractCleanTopicFromCatalog,
   formatCurricularCatalogForPrompt,
   matchCurricularContent,
   resolveAuthoritativeUacComponent,
@@ -44,6 +45,7 @@ import { extractIdempotencyKey, checkIdempotencyKey, createIdempotencyKey } from
 import {
   distillPaecProgression,
   isLikelyLaboralUac,
+  sanitizePaecMccemsText,
 } from '@/lib/paec/plan-operativo-postprocessor';
 import {
   buildPaecUacCoverageLedger,
@@ -274,8 +276,20 @@ export async function POST(
           );
           const catMatch = matchCurricularContent(row.uacName, Number(row.semester), allUacsStep3);
           const component = resolveAuthoritativeUacComponent(catMatch?.component, row.component, activeMatch?.component);
+          const cleanTopic =
+            row.topic && row.topic.trim() && row.topic.trim().toLowerCase() !== 'contenido formativo'
+              ? row.topic.trim()
+              : extractCleanTopicFromCatalog(catMatch, row.uacName);
+          const cleanLinking = sanitizePaecMccemsText(row.linking, {
+            semester: Number(row.semester),
+            component,
+            cicloEscolar: SCHOOL_YEAR,
+            ensurePrefix: false,
+          });
           return {
             ...row,
+            topic: cleanTopic,
+            linking: cleanLinking || row.linking,
             component,
             uacId: row.uacId || buildStableUacId(Number(row.semester), row.uacName, component),
           };

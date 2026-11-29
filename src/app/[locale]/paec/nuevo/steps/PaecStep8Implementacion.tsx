@@ -267,10 +267,61 @@ export default function PaecStep8Implementacion({
           {/* Tab 1 */}
           {activeAnexoTab === 1 && (
             <div>
-              <h5 style={{ fontSize: '14px', color: '#93c5fd', marginBottom: '8px' }}>Anexo 1: Minuta de Instalación del Comité PAEC</h5>
-              <pre style={{ fontSize: '12px', whiteSpace: 'pre-wrap', fontFamily: 'monospace', margin: 0, padding: '12px', background: 'rgba(0,0,0,0.3)', borderRadius: '6px' }}>
-                {anexos?.anexo1Minuta ? JSON.stringify(anexos.anexo1Minuta, null, 2) : (anexos?.anexo1 || 'Sin datos generados aún')}
-              </pre>
+              <h5 style={{ fontSize: '14px', color: '#93c5fd', marginBottom: '10px' }}>Anexo 1: Minuta de Instalación del Comité PAEC</h5>
+              {anexos?.anexo1Minuta ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '12.5px', color: '#f0f4ff' }}>
+                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', padding: '10px 14px', background: 'rgba(0,0,0,0.25)', borderRadius: '6px' }}>
+                    {anexos.anexo1Minuta.cct && <span><strong>CCT:</strong> {anexos.anexo1Minuta.cct}</span>}
+                    {anexos.anexo1Minuta.fecha && <span><strong>Fecha:</strong> {anexos.anexo1Minuta.fecha}</span>}
+                    {anexos.anexo1Minuta.tipoReunion && <span><strong>Reunión:</strong> {anexos.anexo1Minuta.tipoReunion}</span>}
+                  </div>
+                  {Array.isArray(anexos.anexo1Minuta.acuerdos) && anexos.anexo1Minuta.acuerdos.length > 0 && (
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                        <thead>
+                          <tr style={{ background: 'var(--c-navy)', color: '#fff' }}>
+                            <th style={{ padding: '6px 8px', textAlign: 'center', width: '6%' }}>No.</th>
+                            <th style={{ padding: '6px 8px', textAlign: 'left', width: '44%' }}>Acuerdo</th>
+                            <th style={{ padding: '6px 8px', textAlign: 'left', width: '24%' }}>Responsable</th>
+                            <th style={{ padding: '6px 8px', textAlign: 'center', width: '14%' }}>Fecha Límite</th>
+                            <th style={{ padding: '6px 8px', textAlign: 'center', width: '12%' }}>Estatus</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {anexos.anexo1Minuta.acuerdos.map((ac, ai) => (
+                            <tr key={ai} style={{ borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                              <td style={{ padding: '6px 8px', textAlign: 'center' }}>{ac.no}</td>
+                              <td style={{ padding: '6px 8px' }}>{ac.acuerdo}</td>
+                              <td style={{ padding: '6px 8px', color: '#93c5fd' }}>{ac.responsable}</td>
+                              <td style={{ padding: '6px 8px', textAlign: 'center' }}>{ac.fechaLimite}</td>
+                              <td style={{ padding: '6px 8px', textAlign: 'center' }}>
+                                <span style={{ fontSize: '11px', padding: '2px 8px', borderRadius: '10px', background: 'rgba(16,185,129,0.2)', color: '#6ee7b7' }}>
+                                  {ac.estatus || 'Vigente'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {Array.isArray(anexos.anexo1Minuta.firmas) && anexos.anexo1Minuta.firmas.length > 0 && (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px' }}>
+                      {anexos.anexo1Minuta.firmas.map((f, fi) => (
+                        <div key={fi} style={{ padding: '10px', background: 'rgba(0,0,0,0.25)', borderRadius: '6px', textAlign: 'center' }}>
+                          <div style={{ borderBottom: '1px solid rgba(255,255,255,0.28)', paddingBottom: '14px', marginBottom: '6px' }} />
+                          <div style={{ fontWeight: 600 }}>{f.nombre}</div>
+                          <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.6)' }}>{f.cargo}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <pre style={{ fontSize: '12px', whiteSpace: 'pre-wrap', fontFamily: 'monospace', margin: 0, padding: '12px', background: 'rgba(0,0,0,0.3)', borderRadius: '6px' }}>
+                  {anexos?.anexo1 || 'Sin datos generados aún'}
+                </pre>
+              )}
             </div>
           )}
 
@@ -326,10 +377,44 @@ export default function PaecStep8Implementacion({
           {/* Tab 3 */}
           {activeAnexoTab === 3 && (
             <div>
-              <h5 style={{ fontSize: '14px', color: '#93c5fd', marginBottom: '8px' }}>Anexo 3: Reporte Mensual de Avances</h5>
-              <pre style={{ fontSize: '12px', whiteSpace: 'pre-wrap', fontFamily: 'monospace', margin: 0, padding: '12px', background: 'rgba(0,0,0,0.3)', borderRadius: '6px' }}>
-                {anexos?.anexo3ReporteMensual ? JSON.stringify(anexos.anexo3ReporteMensual, null, 2) : (anexos?.anexo3 || 'Sin datos generados aún')}
-              </pre>
+              <h5 style={{ fontSize: '14px', color: '#93c5fd', marginBottom: '10px' }}>Anexo 3: Reporte Mensual de Avances</h5>
+              {anexos?.anexo3ReporteMensual ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '12.5px', color: '#f0f4ff' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <span style={{ padding: '4px 10px', borderRadius: '12px', background: 'rgba(59,130,246,0.2)', color: '#93c5fd', fontWeight: 700, fontSize: '11.5px' }}>
+                      Periodo: {anexos.anexo3ReporteMensual.periodo}
+                    </span>
+                  </div>
+                  <div style={{ padding: '12px', background: 'rgba(0,0,0,0.25)', borderRadius: '6px', borderLeft: '3px solid #3b82f6', lineHeight: 1.5 }}>
+                    <strong style={{ color: '#93c5fd' }}>Resumen Ejecutivo:</strong>
+                    <p style={{ margin: '4px 0 0' }}>{anexos.anexo3ReporteMensual.resumenEjecutivo}</p>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                    <div style={{ padding: '12px', background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.25)', borderRadius: '6px' }}>
+                      <strong style={{ color: '#6ee7b7' }}>Logros del Periodo</strong>
+                      <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                        {(anexos.anexo3ReporteMensual.logros || []).map((item, li) => <li key={li}>{item}</li>)}
+                      </ul>
+                    </div>
+                    <div style={{ padding: '12px', background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)', borderRadius: '6px' }}>
+                      <strong style={{ color: '#fde68a' }}>Dificultades Detectadas</strong>
+                      <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                        {(anexos.anexo3ReporteMensual.dificultades || []).map((item, di) => <li key={di}>{item}</li>)}
+                      </ul>
+                    </div>
+                    <div style={{ padding: '12px', background: 'rgba(59,130,246,0.08)', border: '1px solid rgba(59,130,246,0.25)', borderRadius: '6px' }}>
+                      <strong style={{ color: '#93c5fd' }}>Acciones de Ajuste</strong>
+                      <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                        {(anexos.anexo3ReporteMensual.accionesAjuste || []).map((item, ai) => <li key={ai}>{item}</li>)}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <pre style={{ fontSize: '12px', whiteSpace: 'pre-wrap', fontFamily: 'monospace', margin: 0, padding: '12px', background: 'rgba(0,0,0,0.3)', borderRadius: '6px' }}>
+                  {anexos?.anexo3 || 'Sin datos generados aún'}
+                </pre>
+              )}
             </div>
           )}
 

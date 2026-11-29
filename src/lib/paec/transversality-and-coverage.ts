@@ -330,7 +330,12 @@ function extractArtifactTokens(text: string): Set<string> {
   const norm = normalizeUacText(text);
   const tokens = norm
     .split(' ')
-    .filter((t) => t.length >= 3 && !ARTIFACT_STOPWORDS.has(t));
+    .filter((t) => t.length >= 3 && !ARTIFACT_STOPWORDS.has(t))
+    .map((t) => {
+      if (t.length >= 6 && t.endsWith('es') && !/(?:ses|is)$/i.test(t)) return t.slice(0, -2);
+      if (t.length >= 5 && t.endsWith('s') && !/(?:sis|tis|us)$/i.test(t)) return t.slice(0, -1);
+      return t;
+    });
   return new Set(tokens);
 }
 
