@@ -1,5 +1,56 @@
-import type { PaecProject } from '@/types/paec';
+import type { PaecProject, PaecStatus } from '@/types/paec';
 import { sql } from './client';
+
+export const PAEC_PROJECT_STATUSES: readonly PaecStatus[] = [
+  'draft',
+  'in_progress',
+  'incomplete',
+  'completed',
+];
+
+let statusConstraintEnsurePromise: Promise<void> | null = null;
+
+function isStatusCheckConstraintError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return msg.includes('paec_projects_status_check');
+}
+
+/**
+ * Sincroniza idempotente e intra-proceso el CHECK constraint `paec_projects_status_check`
+ * para garantizar que la BD soporte `'draft' | 'in_progress' | 'incomplete' | 'completed'`
+ * aun en entornos donde no se haya ejecutado el script de migración manualmente.
+ */
+export async function ensurePaecStatusConstraint(force = false): Promise<void> {
+  if (!force && statusConstraintEnsurePromise) {
+    return statusConstraintEnsurePromise;
+  }
+  const task = (async () => {
+    const existing = await sql()`
+      SELECT pg_get_constraintdef(c.oid) AS def
+      FROM pg_constraint c
+      JOIN pg_class t ON c.conrelid = t.oid
+      WHERE t.relname = 'paec_projects'
+        AND c.conname = 'paec_projects_status_check'
+      LIMIT 1
+    `;
+    const def = String(existing?.[0]?.def ?? '');
+    if (def.includes('incomplete') && def.includes('in_progress')) {
+      return;
+    }
+    await sql()`ALTER TABLE paec_projects DROP CONSTRAINT IF EXISTS paec_projects_status_check`;
+    await sql()`
+      ALTER TABLE paec_projects
+      ADD CONSTRAINT paec_projects_status_check
+      CHECK (status IN ('draft', 'in_progress', 'incomplete', 'completed'))
+    `;
+  })();
+
+  statusConstraintEnsurePromise = task.catch((err) => {
+    statusConstraintEnsurePromise = null;
+    throw err;
+  });
+  return statusConstraintEnsurePromise;
+}
 
 // ─── PAEC Projects queries ──────────────────────────────────────────────────
 
@@ -221,19 +272,33 @@ export async function markPaecProjectIncomplete(
   const hasPayload = partialData !== undefined && partialData !== null && ALLOWED_PAEC_FIELDS.has(targetField);
   const dataStr = hasPayload ? JSON.stringify(partialData) : null;
 
-  const rows = await sql()`
-    UPDATE paec_projects
-    SET
-      fase2_mapeo = CASE WHEN ${hasPayload} AND ${targetField} = 'fase2_mapeo' THEN ${dataStr}::jsonb ELSE fase2_mapeo END,
-      fase2_detalle_curricular = CASE WHEN ${hasPayload} AND ${targetField} = 'fase2_detalle_curricular' THEN ${dataStr}::jsonb ELSE fase2_detalle_curricular END,
-      fase3_plan_operativo_a = CASE WHEN ${hasPayload} AND ${targetField} = 'fase3_plan_operativo_a' THEN ${dataStr}::jsonb ELSE fase3_plan_operativo_a END,
-      fase3_plan_operativo_b = CASE WHEN ${hasPayload} AND ${targetField} = 'fase3_plan_operativo_b' THEN ${dataStr}::jsonb ELSE fase3_plan_operativo_b END,
-      status = 'incomplete',
-      updated_at = NOW()
-    WHERE id = ${id}::uuid AND teacher_id = ${teacherId}::uuid
-    RETURNING *
-  `;
-  return rows[0] ? mapRawPaecProject(rows[0]) : null;
+  await ensurePaecStatusConstraint();
+
+  const runUpdate = async () =>
+    sql()`
+      UPDATE paec_projects
+      SET
+        fase2_mapeo = CASE WHEN ${hasPayload} AND ${targetField} = 'fase2_mapeo' THEN ${dataStr}::jsonb ELSE fase2_mapeo END,
+        fase2_detalle_curricular = CASE WHEN ${hasPayload} AND ${targetField} = 'fase2_detalle_curricular' THEN ${dataStr}::jsonb ELSE fase2_detalle_curricular END,
+        fase3_plan_operativo_a = CASE WHEN ${hasPayload} AND ${targetField} = 'fase3_plan_operativo_a' THEN ${dataStr}::jsonb ELSE fase3_plan_operativo_a END,
+        fase3_plan_operativo_b = CASE WHEN ${hasPayload} AND ${targetField} = 'fase3_plan_operativo_b' THEN ${dataStr}::jsonb ELSE fase3_plan_operativo_b END,
+        status = 'incomplete',
+        updated_at = NOW()
+      WHERE id = ${id}::uuid AND teacher_id = ${teacherId}::uuid
+      RETURNING *
+    `;
+
+  try {
+    const rows = await runUpdate();
+    return rows[0] ? mapRawPaecProject(rows[0]) : null;
+  } catch (err) {
+    if (isStatusCheckConstraintError(err)) {
+      await ensurePaecStatusConstraint(true);
+      const rows = await runUpdate();
+      return rows[0] ? mapRawPaecProject(rows[0]) : null;
+    }
+    throw err;
+  }
 }
 
 export async function updatePaecQualityAudit(

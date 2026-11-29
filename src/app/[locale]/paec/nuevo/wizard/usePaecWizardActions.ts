@@ -438,9 +438,15 @@ export function usePaecWizardActions(state: PaecWizardState) {
         const status = res.status;
         let errMsg = data.error || `Error del servidor HTTP ${status}`;
         if (status === 504 || status === 408) {
-          errMsg = 'Timeout de red: El servidor tardó más de 120s en procesar la fase.';
+          errMsg = 'Timeout de red: El servidor tardó más de lo esperado en procesar la fase.';
         } else if (status === 429) {
           errMsg = 'Límite de API alcanzado: Demasiadas solicitudes simultáneas a la IA.';
+        }
+        if (Array.isArray(data.missingUacs) && data.missingUacs.length > 0 && !errMsg.includes(String(data.missingUacs[0]))) {
+          errMsg = `${errMsg} (UACs faltantes: ${data.missingUacs.slice(0, 5).join(', ')}${data.missingUacs.length > 5 ? '…' : ''})`;
+        }
+        if (data.incomplete) {
+          setProject((prev) => (prev ? { ...prev, status: 'incomplete' } : prev));
         }
         throw new Error(errMsg);
       }

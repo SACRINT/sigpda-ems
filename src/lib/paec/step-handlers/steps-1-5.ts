@@ -15,7 +15,7 @@ import { parseAIResponse } from '@/lib/ai-response-parser';
 import { PaecPaso3Schema, PaecPaso5Schema } from '@/lib/ai-schemas';
 import type { MapeoRow, DetalleCurricularRow, UniqueUacItem, SchoolType, GroupTrackConfig, PaecFailedChunkDetail } from '@/types/paec';
 import { consolidarUacsUnicasPlantel } from '@/lib/escuela-grupos';
-import { buildPaecUacCoverageLedger, buildStableUacId } from '@/lib/paec/transversality-and-coverage';
+import { buildPaecUacCoverageLedger, buildStableUacId, paecUacMatchesStrict } from '@/lib/paec/transversality-and-coverage';
 import { type PaecStepHandlerContext, type PaecStepHandlerResult } from './types';
 
 export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<PaecStepHandlerResult> {
@@ -139,8 +139,25 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
 
           const allMapeoRows: MapeoRow[] = [];
           const failedMapeoChunks: PaecFailedChunkDetail[] = [];
+          const savedMapeo =
+            project.status === 'incomplete' && Array.isArray(project.fase2_mapeo)
+              ? (project.fase2_mapeo as MapeoRow[])
+              : [];
           for (let i = 0; i < chunks.length; i++) {
             const blockNum = i + 1;
+            const savedChunkRows = savedMapeo.filter((r) =>
+              chunks[i].some((u) => Number(r.semester) === u.semester && paecUacMatchesStrict(r.uacName, u.uac_name))
+            );
+            const allInChunkSaved =
+              savedChunkRows.length > 0 &&
+              chunks[i].every((u) =>
+                savedChunkRows.some((r) => Number(r.semester) === u.semester && paecUacMatchesStrict(r.uacName, u.uac_name))
+              );
+            if (allInChunkSaved) {
+              allMapeoRows.push(...savedChunkRows);
+              logger.info(`[PAEC-Step3] Bloque de Mapeo ${blockNum}/${chunks.length} recuperado de checkpoint.`);
+              continue;
+            }
             const blockPrompt = buildPrompt3Mapeo(justStr, chunks[i]);
             const matchedCatalog = chunks[i].map((u) =>
               matchCurricularContent(u.uac_name, u.semester, allUacs) || {
@@ -181,6 +198,7 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
                 };
               });
               allMapeoRows.push(...enrichedChunkRows);
+              await markPaecProjectIncomplete(id, teacherId, 3, 'fase2_mapeo', allMapeoRows);
             } catch (err: unknown) {
               const errMsg = err instanceof Error ? err.message : String(err);
               failedMapeoChunks.push({
@@ -284,8 +302,25 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
 
           const allDetalleRows: DetalleCurricularRow[] = [];
           const failedDetalleChunks: PaecFailedChunkDetail[] = [];
+          const savedDetalle =
+            project.status === 'incomplete' && Array.isArray(project.fase2_detalle_curricular)
+              ? (project.fase2_detalle_curricular as DetalleCurricularRow[])
+              : [];
           for (let i = 0; i < chunks.length; i++) {
             const blockNum = i + 1;
+            const savedChunkRows = savedDetalle.filter((r) =>
+              chunks[i].some((u) => Number(r.semester) === Number(u.semester) && paecUacMatchesStrict(r.uacName, u.uacName))
+            );
+            const allInChunkSaved =
+              savedChunkRows.length > 0 &&
+              chunks[i].every((u) =>
+                savedChunkRows.some((r) => Number(r.semester) === Number(u.semester) && paecUacMatchesStrict(r.uacName, u.uacName))
+              );
+            if (allInChunkSaved) {
+              allDetalleRows.push(...savedChunkRows);
+              logger.info(`[PAEC-Step5] Bloque de Detalle ${blockNum}/${chunks.length} recuperado de checkpoint.`);
+              continue;
+            }
             const blockPrompt = buildPrompt5DetalleCurricular(
               JSON.stringify(chunks[i]),
               cronStr,
@@ -321,6 +356,7 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
               }
 
               allDetalleRows.push(...(parseResult.data as DetalleCurricularRow[]));
+              await markPaecProjectIncomplete(id, teacherId, 5, 'fase2_detalle_curricular', allDetalleRows);
             } catch (err: unknown) {
               const errMsg = err instanceof Error ? err.message : String(err);
               failedDetalleChunks.push({

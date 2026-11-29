@@ -102,10 +102,14 @@ export default async function PaecDashboardPage({
                     {CYCLE_LABELS[p.cycle_type as string] || p.cycle_type as string}
                   </span>
                   <span className={`badge ${p.status === 'completed' ? 'badge-generated' : 'badge-draft'}`} style={{
-                    backgroundColor: p.status === 'completed' ? '#28a745' : '#ffc107',
-                    color: p.status === 'completed' ? '#fff' : '#212529'
+                    backgroundColor: p.status === 'completed' ? '#28a745' : p.status === 'incomplete' ? '#e11d48' : '#ffc107',
+                    color: p.status === 'completed' || p.status === 'incomplete' ? '#fff' : '#212529'
                   }}>
-                    {p.status === 'completed' ? 'Completado' : getStepDisplay(p.current_step as number, p.cycle_type as string)}
+                    {p.status === 'completed'
+                      ? 'Completado'
+                      : p.status === 'incomplete'
+                        ? `Incompleto · ${getStepDisplay(p.current_step as number, p.cycle_type as string)}`
+                        : getStepDisplay(p.current_step as number, p.cycle_type as string)}
                   </span>
                 </div>
               </div>
@@ -117,7 +121,7 @@ export default async function PaecDashboardPage({
                 </p>
                 <div className="planning-card-actions" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                   <Link href={`/${locale}/paec/nuevo?id=${p.id as string}`} className="btn btn-secondary btn-sm">
-                    {p.status === 'completed' ? 'Ver' : 'Continuar'}
+                    {p.status === 'completed' ? 'Ver' : p.status === 'incomplete' ? 'Reanudar' : 'Continuar'}
                   </Link>
                   {p.status === 'completed' && (
                     <>

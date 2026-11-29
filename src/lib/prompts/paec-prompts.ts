@@ -354,6 +354,11 @@ export function buildPrompt6PlanOperativoSemestreA(
     .map((u) => `- ${u.uacName} (${u.semester}.° Semestre)`)
     .join('\n');
 
+  const blockChainId = `CAD-A${blockIndex}`;
+  const chainHintUac1 = uacBlock[0]?.uacName || 'Asignatura 1';
+  const chainHintUac2 = uacBlock[1]?.uacName || chainHintUac1;
+  const chainHintUac3 = uacBlock[2]?.uacName || chainHintUac2;
+
   return `Diseña la programación operativa de 16 SEMANAS para el SEMESTRE A (Fases 1, 2 y 3: Septiembre a Enero) del PEC (Ciclo Escolar ${SCHOOL_YEAR}) para el siguiente bloque de asignaturas (Bloque ${blockIndex} de ${totalBlocks}).
 
 Asignaturas a Programar en este Bloque (Semestres Impares: 1.°, 3.°, 5.°):
@@ -369,7 +374,7 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
 1. ESTRUCTURA OFICIAL DE 8 COLUMNAS:
    - phase: Fase 1, Fase 2 o Fase 3.
    - activity: Actividad práctica, situada y formativa con metodologías activas (ABP, ApS, STEAM, Design Thinking).
-   - uac: Nombre EXACTO de la UAC según la lista autorizada.
+   - uac: Nombre EXACTO de la UAC según la lista autorizada de este bloque.
    - progression: Cita destilada (máximo 240 caracteres, SIN volcar "[Contenidos: ...]" crudos) de "Propósito Formativo [N]" (1°-4° fundamental, o 1°-6° en ciclos 2027-2028+), "Progresión [N]" (5°-6° fundamental solo ciclos <2027-2028) o "Actividad Clave [N]" (Formación Laboral).
    - strategy: Metodología activa empleada (ej. Aprendizaje Basado en Proyectos, Aprendizaje-Servicio, Estudio de Caso).
    - week: Semana de ejecución programada ("Semana 1", "Semana 2", ..., "Semana 16").
@@ -377,33 +382,34 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
    - evaluationInstrument: Instrumento técnico formativo obligatorio (Rúbrica analítica, Lista de cotejo, Guía de observación, Portafolio de evidencias, Escala estimativa).
 2. REGLA OBLIGATORIA DE CIERRE Y TRANSFERENCIA TÉCNICA (SEMANA 16):
    Las actividades de la Semana 16 del Semestre A deben concentrarse en la evaluación sumativa de fase, rendición preliminar de cuentas y la entrega del "Manual Técnico de Transferencia" para el relevo operativo con el Semestre B.
-3. COBERTURA TOTAL: Cada UAC del bloque debe tener al menos una actividad real y verificable en su semana correspondiente (0 omisiones).
-4. TRANSVERSALIDAD OPERATIVA REAL (CADENAS DE VALOR DE >= 3 UACs — PAEC P1):
-   - Diseña cadenas transversales reales donde el entregable de una asignatura sea el INSUMO concreto de otra (al menos 3 UACs distintas encadenadas en orden cronológico, ej. Lengua y Comunicación I [encuestas aplicadas] -> Pensamiento Matemático I [tablas y gráficas estadísticas] -> Ciencias Naturales I [diagnóstico técnico o prototipo]).
-   - Incluye en CADA objeto de actividad estos campos estructurados:
-     - "chainId": Identificador de cadena (ej. "CAD-A1", "CAD-A2") cuando la actividad forma parte de una cadena transversal (omite o deja vacío solo si es actividad independiente).
-     - "fromUac": Nombre exacto de la UAC proveedora que entrega el insumo (o "Inicio de cadena" si es el primer eslabón).
-     - "input": Insumo concreto recibido de "fromUac" (ej. "Base de datos de 80 encuestas domiciliarias aplicadas").
-     - "deliverable": Producto/entregable tangible que esta UAC entrega a la siguiente (ej. "Tablas estadísticas y gráficas de consumo hídrico por barrio").
-     - "toUac": Nombre exacto de la UAC receptora que consumirá "deliverable" en una semana igual o posterior (o "Cierre de cadena / Feria" si cierra la cadena).
-     - "isolationJustification": OBLIGATORIO si la actividad NO pertenece a una cadena transversal (y no es Semana 16): explica brevemente por qué es pedagógicamente independiente (PROHIBIDO dejar actividades aisladas sin justificación).
+3. COBERTURA TOTAL: Cada UAC de este bloque (${uacBlock.length} UACs) debe tener al menos una actividad real y verificable (0 omisiones).
+4. TRANSVERSALIDAD OPERATIVA REAL — CADENA CONTINUA DENTRO DE ESTE BLOQUE (PAEC P1):
+   - Construye dentro de ESTE bloque una cadena continua A → B → C (o más eslabones) con al menos 3 UACs DISTINTAS pertenecientes EXCLUSIVAMENTE a este bloque (ej. "${chainHintUac1}" → "${chainHintUac2}" → "${chainHintUac3}").
+   - Usa OBLIGATORIAMENTE el identificador único "${blockChainId}" para el campo "chainId" de esa cadena (NO repitas "CAD-A1" si este bloque es distinto del Bloque 1).
+   - Reglas obligatorias de continuidad para el grafo de "${blockChainId}":
+     a) Orden cronológico estricto: semana(A) <= semana(B) <= semana(C).
+     b) Reciprocidad EXACTA de nombres de UAC: si A declara "toUac": "${chainHintUac2}", entonces B DEBE declarar "fromUac": "${chainHintUac1}".
+     c) Continuidad EXACTA de artefacto: el campo "input" del eslabón receptor B DEBE conservar exactamente la misma frase clave del campo "deliverable" del proveedor A (ej. si A entrega "Base tabulada de 80 encuestas domiciliarias", B recibe "Base tabulada de 80 encuestas domiciliarias").
+     d) El primer eslabón usa "fromUac": "Inicio de cadena" y el último eslabón usa "toUac": "Cierre de cadena".
+     e) NUNCA referencies UACs que no aparezcan en la lista de este bloque.
+   - Para las demás UACs del bloque que no pertenezcan a "${blockChainId}" (y no sean Semana 16), incluye "isolationJustification" (mínimo 15 caracteres explicando su independencia formativa; PROHIBIDO dejarlas sin justificación).
 
 Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estructura exacta:
 [
   {
     "phase": "Fase 1",
     "activity": "Aplicación de encuestas de diagnóstico de campo en hogares seleccionados",
-    "uac": "${uacBlock[0]?.uacName || 'Asignatura'}",
+    "uac": "${chainHintUac1}",
     "progression": "${uacBlock[0]?.semester && uacBlock[0]?.semester > 4 ? 'Progresión 1: ...' : 'Propósito Formativo 1: ...'}",
     "strategy": "Aprendizaje-Servicio (ApS)",
     "week": "Semana 2",
     "responsibles": "Estudiantes de ${uacBlock[0]?.semester || 1}.° Semestre y Docente Titular",
     "evaluationInstrument": "Rúbrica analítica de desempeño en campo",
-    "chainId": "CAD-A1",
+    "chainId": "${blockChainId}",
     "fromUac": "Inicio de cadena",
     "input": "Guía comunitaria del diagnóstico territorial",
     "deliverable": "Registro tabulado de encuestas aplicadas en campo",
-    "toUac": "${uacBlock[1]?.uacName || 'Pensamiento Matemático I'}"
+    "toUac": "${chainHintUac2}"
   }
 ]`;
 }
@@ -436,6 +442,11 @@ export function buildPrompt7PlanOperativoSemestreB(
     .map((u) => `- ${u.uacName} (${u.semester}.° Semestre)`)
     .join('\n');
 
+  const blockChainId = `CAD-B${blockIndex}`;
+  const chainHintUac1 = uacBlock[0]?.uacName || 'Asignatura 1';
+  const chainHintUac2 = uacBlock[1]?.uacName || chainHintUac1;
+  const chainHintUac3 = uacBlock[2]?.uacName || chainHintUac2;
+
   return `Diseña la programación operativa de 16 SEMANAS para el SEMESTRE B (Fases 4, 5 y 6: Febrero a Junio) del PEC (Ciclo Escolar ${SCHOOL_YEAR}) para el siguiente bloque de asignaturas (Bloque ${blockIndex} de ${totalBlocks}).
 
 Asignaturas a Programar en este Bloque (Semestres Pares: 2.°, 4.°, 6.°):
@@ -451,7 +462,7 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
 1. ESTRUCTURA OFICIAL DE 8 COLUMNAS:
    - phase: Fase 4, Fase 5 o Fase 6.
    - activity: Despliegue territorial, instalación en la comunidad, pruebas de funcionamiento, campañas de concientización y evaluación de impacto.
-   - uac: Nombre EXACTO de la UAC según la lista autorizada.
+   - uac: Nombre EXACTO de la UAC según la lista autorizada de este bloque.
    - progression: Cita destilada (máximo 240 caracteres, SIN volcar "[Contenidos: ...]" crudos) de "Propósito Formativo [N]" (1°-4° fundamental, o 1°-6° en ciclos 2027-2028+), "Progresión [N]" (5°-6° fundamental solo ciclos <2027-2028) o "Actividad Clave [N]" (Formación Laboral).
    - strategy: Metodología activa empleada (ABP, ApS, STEAM, Design Thinking).
    - week: Semana de ejecución programada ("Semana 1", "Semana 2", ..., "Semana 16").
@@ -459,33 +470,34 @@ DIRECTRICES OPERATIVAS DE EXCELENCIA (RÚBRICA MCCEMS CRITERIO 15):
    - evaluationInstrument: Instrumento técnico formativo obligatorio (Rúbrica analítica, Lista de cotejo, Guía de observación, Portafolio de evidencias, Escala estimativa).
 2. REGLA OBLIGATORIA DE FERIA COMUNITARIA Y CIERRE SOCIAL (SEMANA 16):
    Las actividades de la Semana 16 del Semestre B deben consagrarse a la gran Feria Escolar Comunitaria, socialización pública de resultados, aplicación del cuestionario POST a las familias y entrega formal del proyecto a las autoridades locales.
-3. COBERTURA TOTAL: Cada UAC del bloque debe aparecer al menos una vez con actividad situada real en su fase operativa (0 omisiones).
-4. TRANSVERSALIDAD OPERATIVA REAL (CADENAS DE VALOR DE >= 3 UACs — PAEC P1):
-   - Diseña cadenas transversales reales donde el entregable de una UAC sea el INSUMO concreto de otra (al menos 3 UACs distintas encadenadas en orden cronológico, ej. UAC 1 [datos/diseño] -> UAC 2 [prototipo/análisis] -> UAC 3 [validación/difusión comunitaria]).
-   - Incluye en CADA actividad los campos estructurados:
-     - "chainId": Identificador de cadena (ej. "CAD-B1", "CAD-B2") cuando participa en una cadena transversal.
-     - "fromUac": Nombre exacto de la UAC proveedora del insumo (o "Inicio de cadena" si abre la cadena).
-     - "input": Insumo concreto recibido de "fromUac".
-     - "deliverable": Entregable concreto producido por esta UAC para la siguiente.
-     - "toUac": Nombre exacto de la UAC receptora en semana igual o posterior (o "Feria Comunitaria / Cierre de cadena").
-     - "isolationJustification": OBLIGATORIO si la actividad no pertenece a una cadena transversal (y no es Semana 16): explica por qué opera de forma independiente.
+3. COBERTURA TOTAL: Cada UAC de este bloque (${uacBlock.length} UACs) debe aparecer al menos una vez con actividad situada real en su fase operativa (0 omisiones).
+4. TRANSVERSALIDAD OPERATIVA REAL — CADENA CONTINUA DENTRO DE ESTE BLOQUE (PAEC P1):
+   - Construye dentro de ESTE bloque una cadena continua A → B → C con al menos 3 UACs DISTINTAS pertenecientes EXCLUSIVAMENTE a este bloque (ej. "${chainHintUac1}" → "${chainHintUac2}" → "${chainHintUac3}").
+   - Usa OBLIGATORIAMENTE el identificador único "${blockChainId}" en "chainId" (NO repitas "CAD-B1" si este bloque es distinto del Bloque 1).
+   - Reglas obligatorias de continuidad para "${blockChainId}":
+     a) Orden cronológico estricto: semana(A) <= semana(B) <= semana(C).
+     b) Reciprocidad EXACTA de nombres de UAC: si A declara "toUac": "${chainHintUac2}", entonces B DEBE declarar "fromUac": "${chainHintUac1}".
+     c) Continuidad EXACTA de artefacto: el campo "input" de B DEBE conservar exactamente la misma frase clave del campo "deliverable" de A.
+     d) El primer eslabón usa "fromUac": "Inicio de cadena" y el último eslabón usa "toUac": "Feria Comunitaria".
+     e) NUNCA referencies UACs que no aparezcan en la lista de este bloque.
+   - Para las demás UACs del bloque que no pertenezcan a "${blockChainId}" (y no sean Semana 16), incluye "isolationJustification" (mínimo 15 caracteres explicando su independencia formativa).
 
 Debes retornar un arreglo JSON de objetos PlanOperativoRow con la siguiente estructura exacta:
 [
   {
     "phase": "Fase 4",
     "activity": "Instalación de estaciones piloto en el polígono comunitario en colaboración con vecinos",
-    "uac": "${uacBlock[0]?.uacName || 'Asignatura'}",
+    "uac": "${chainHintUac1}",
     "progression": "${uacBlock[0]?.semester && uacBlock[0]?.semester > 4 ? 'Progresión 2: ...' : 'Propósito Formativo 2: ...'}",
     "strategy": "Aprendizaje Basado en Proyectos (ABP)",
     "week": "Semana 4",
     "responsibles": "Estudiantes de ${uacBlock[0]?.semester || 2}.° Semestre y Docente Titular",
     "evaluationInstrument": "Lista de cotejo de montaje e instalación",
-    "chainId": "CAD-B1",
+    "chainId": "${blockChainId}",
     "fromUac": "Inicio de cadena",
     "input": "Manual Técnico de Transferencia del Semestre A",
     "deliverable": "Estaciones piloto instaladas con registro técnico inicial",
-    "toUac": "${uacBlock[1]?.uacName || 'Ciencias Naturales, Experimentales y Tecnología II'}"
+    "toUac": "${chainHintUac2}"
   }
 ]`;
 }

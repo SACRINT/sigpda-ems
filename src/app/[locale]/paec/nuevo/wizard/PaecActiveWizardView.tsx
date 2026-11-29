@@ -85,6 +85,10 @@ export function PaecActiveWizardView({ w }: { w: PaecWizardController }) {
 
   function isStepGenerated(s: number): boolean {
     if (!project) return false;
+    // Un paso marcado como `incomplete` (checkpoint parcial) NUNCA debe figurar como completado
+    if (project.status === 'incomplete' && (project.currentStep || 1) === s) {
+      return false;
+    }
     switch (s) {
       case 1: return !!project.fase1Diagnostico;
       case 2: return !!project.fase2Justificacion;
@@ -189,8 +193,26 @@ export function PaecActiveWizardView({ w }: { w: PaecWizardController }) {
           <span className="badge badge-semester" style={{ backgroundColor: 'var(--c-blue-mid)', color: '#fff' }}>
             {CYCLE_LABELS[cycleType]}
           </span>
-          <span className="badge" style={{ backgroundColor: project?.status === 'completed' ? '#28a745' : '#ffc107', color: project?.status === 'completed' ? '#fff' : '#212529' }}>
-            {project?.status === 'completed' ? 'Completado' : `Borrador — Paso ${getRelativeStepNumber(visibleSteps, activeStep)} de ${visibleSteps.length}`}
+          <span
+            className="badge"
+            style={{
+              backgroundColor:
+                project?.status === 'completed'
+                  ? '#28a745'
+                  : project?.status === 'incomplete'
+                    ? '#e11d48'
+                    : '#ffc107',
+              color:
+                !project?.status || project?.status === 'draft' || project?.status === 'in_progress'
+                  ? '#212529'
+                  : '#fff',
+            }}
+          >
+            {project?.status === 'completed'
+              ? 'Completado'
+              : project?.status === 'incomplete'
+                ? `Incompleto (Requiere Reintento) — Paso ${getRelativeStepNumber(visibleSteps, activeStep)} de ${visibleSteps.length}`
+                : `Borrador — Paso ${getRelativeStepNumber(visibleSteps, activeStep)} de ${visibleSteps.length}`}
           </span>
           {Boolean(
             project?.status === 'completed' ||
@@ -513,6 +535,8 @@ export function PaecActiveWizardView({ w }: { w: PaecWizardController }) {
                   <span className="spinner" style={{ width: '18px', height: '18px', border: '2px solid rgba(255,255,255,0.3)', borderTopColor: '#fff', borderRadius: '50%', animation: 'spin 0.6s linear infinite' }} />
                   Generando con Inteligencia Artificial (Toma unos segundos)...
                 </>
+              ) : project?.status === 'incomplete' && (project?.currentStep || 1) === activeStep ? (
+                <>↻ Completar / Reanudar Fase con IA ✨</>
               ) : (
                 <>Generar Fase con IA ✨</>
               )}

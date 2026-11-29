@@ -55,7 +55,7 @@ async function run() {
         fase2_plan_operativo JSONB, -- Planes operativos semanales A y B
         fase2_anexos        JSONB, -- Formatos de control (Minutas, Evaluación, etc.)
         
-        status              TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'completed')),
+        status              TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'in_progress', 'incomplete', 'completed')),
         created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )

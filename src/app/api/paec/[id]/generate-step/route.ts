@@ -48,7 +48,7 @@ import { handlePaecSteps6To7 } from '@/lib/paec/step-handlers/steps-6-7';
 import { handlePaecSteps8To9 } from '@/lib/paec/step-handlers/steps-8-9';
 
 export const runtime = 'nodejs';
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 export async function POST(
   request: NextRequest,

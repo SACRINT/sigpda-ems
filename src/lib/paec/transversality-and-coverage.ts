@@ -676,3 +676,90 @@ export function extractPaecValueChainRows(
   const audit = analyzePaecTransversalChains({ planA, planB });
   return audit.chains.flatMap((c) => c.links);
 }
+
+/**
+ * Divide una lista grande de UACs en bloques balanceados de tamaño `<= maxChunkSize`
+ * evitando bloques residuales menores a 3 UACs (para que cada bloque pueda construir una
+ * cadena transversal completa de >= 3 UACs sin colas huérfanas de 1–2 UACs).
+ */
+export function partitionBalancedPaecChunks<T>(
+  items: T[],
+  triggerAbove = 8,
+  maxChunkSize = 6
+): T[][] {
+  if (items.length === 0) return [];
+  if (items.length <= triggerAbove || items.length <= maxChunkSize) {
+    return [items];
+  }
+  const chunkCount = Math.ceil(items.length / maxChunkSize);
+  const baseSize = Math.floor(items.length / chunkCount);
+  const remainder = items.length % chunkCount;
+  const chunks: T[][] = [];
+  let cursor = 0;
+  for (let i = 0; i < chunkCount; i++) {
+    const size = baseSize + (i < remainder ? 1 : 0);
+    chunks.push(items.slice(cursor, cursor + size));
+    cursor += size;
+  }
+  return chunks;
+}
+
+/**
+ * Desambigua `chainId` de un bloque recién generado contra `usedChainIds` previos cuando
+ * el LLM repite identificadores genéricos (p. ej. `"CAD-A1"` en el Bloque 2, 3, ...),
+ * evitando que dos subcadenas independientes colisionen bajo el mismo `chainId` al fusionar bloques.
+ */
+export function scopeChunkChainsForBlock(
+  blockRows: PlanOperativoRow[],
+  blockUacNames: string[],
+  usedChainIds: Set<string>,
+  chainPrefix: 'CAD-A' | 'CAD-B',
+  blockNum: number
+): PlanOperativoRow[] {
+  const blockChainIds = Array.from(
+    new Set(blockRows.map((r) => String(r.chainId || '').trim()).filter(Boolean))
+  );
+  if (blockChainIds.length === 0) return blockRows;
+
+  const renameMap = new Map<string, string>();
+  const allocatedHere = new Set<string>(usedChainIds);
+
+  const allocUniqueId = (hintIndex: number): string => {
+    let candidate = hintIndex === 0 ? `${chainPrefix}${blockNum}` : `${chainPrefix}${blockNum}-${hintIndex + 1}`;
+    let suffix = hintIndex + 2;
+    while (allocatedHere.has(candidate)) {
+      candidate = `${chainPrefix}${blockNum}-${suffix}`;
+      suffix++;
+    }
+    allocatedHere.add(candidate);
+    return candidate;
+  };
+
+  blockChainIds.forEach((rawId, idx) => {
+    if (!usedChainIds.has(rawId)) {
+      allocatedHere.add(rawId);
+      return;
+    }
+    // Si las filas de este chunk referencian UACs externas a este bloque bajo el mismo ID, respetar vínculo explícito;
+    // en caso contrario es una subcadena autocontenida del bloque que solo repitió el ejemplo `"CAD-A1"`.
+    const rowsOfChain = blockRows.filter((r) => String(r.chainId || '').trim() === rawId);
+    const referencesExternalUac = rowsOfChain.some((r) => {
+      const refs = [String(r.fromUac || '').trim(), String(r.toUac || '').trim()].filter(
+        (u) => u && !ORIGIN_TERMINAL_RE.test(u) && !DESTINATION_TERMINAL_RE.test(u)
+      );
+      return refs.some((ref) => !blockUacNames.some((bu) => paecUacMatchesStrict(bu, ref)));
+    });
+    if (!referencesExternalUac) {
+      renameMap.set(rawId, allocUniqueId(idx));
+    }
+  });
+
+  for (const cid of allocatedHere) usedChainIds.add(cid);
+
+  if (renameMap.size === 0) return blockRows;
+  return blockRows.map((row) => {
+    const cid = String(row.chainId || '').trim();
+    const mapped = cid ? renameMap.get(cid) : undefined;
+    return mapped ? { ...row, chainId: mapped } : row;
+  });
+}

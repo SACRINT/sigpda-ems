@@ -59,6 +59,8 @@ import {
   buildPaecUacCoverageLedger,
   buildStableUacId,
   extractPaecValueChainRows,
+  partitionBalancedPaecChunks,
+  scopeChunkChainsForBlock,
 } from '@/lib/paec/transversality-and-coverage';
 import { sanitizePaecOperationalPlan } from '@/lib/paec/plan-operativo-postprocessor';
 import {
@@ -1288,6 +1290,257 @@ describe('PAEC P0 + P1: Cobertura Exacta 36 UACs (6 Semestres) y Cadenas Transve
       expect(resStep5.errorResponse?.retryRequired).toBe(true);
       expect(resStep5.errorResponse?.missingUacs?.some((u) => u.includes(omittedInDetalle))).toBe(true);
       expect(dbMocks.markPaecProjectIncomplete).toHaveBeenCalled();
+    });
+  });
+
+  describe('P0.5 — Estabilidad multi-bloque (78 UACs / Héroes de la Patria): chunks balanceados, aislamiento chainId y checkpoint resume', () => {
+    it('particiona 38 y 39 UACs en bloques balanceados sin colas huérfanas < 3 UACs', () => {
+      const items38 = Array.from({ length: 38 }, (_, i) => ({ uacName: `UAC ${i + 1}`, semester: 1 }));
+      const chunks38 = partitionBalancedPaecChunks(items38, 8, 6);
+      expect(chunks38.map((c) => c.length)).toEqual([6, 6, 6, 5, 5, 5, 5]);
+      expect(chunks38.every((c) => c.length >= 5)).toBe(true);
+
+      const items39 = Array.from({ length: 39 }, (_, i) => ({ uacName: `UAC ${i + 1}`, semester: 1 }));
+      const chunks39 = partitionBalancedPaecChunks(items39, 8, 6);
+      expect(chunks39.map((c) => c.length)).toEqual([6, 6, 6, 6, 5, 5, 5]);
+      expect(chunks39.every((c) => c.length >= 5)).toBe(true);
+    });
+
+    it('desambigua colisiones de chainId ("CAD-A1") repetido por el LLM entre bloques independientes', () => {
+      const usedChainIds = new Set<string>(['CAD-A1']);
+      const block2Uacs = [
+        'Humanidades III',
+        'Pensamiento Matemático III',
+        'Taller de Ciencias II',
+      ];
+      const block2RowsWithBoilerplateId: PlanOperativoRow[] = [
+        {
+          phase: 'Fase 1',
+          week: 'Semana 2',
+          uac: 'Humanidades III',
+          activity: 'Entrevista a vecinos sobre hábitos saludables comunitarios.',
+          progression: 'Propósito Formativo 1: Indaga.',
+          strategy: 'ABP',
+          responsibles: 'Estudiantes 3°',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1', // Colisiona con Bloque 1
+          fromUac: 'Inicio de cadena',
+          input: 'Diagnóstico escolar',
+          deliverable: 'Registro cualitativo de entrevistas saludables',
+          toUac: 'Pensamiento Matemático III',
+        },
+        {
+          phase: 'Fase 2',
+          week: 'Semana 5',
+          uac: 'Pensamiento Matemático III',
+          activity: 'Tabula frecuencias del registro cualitativo de entrevistas saludables.',
+          progression: 'Propósito Formativo 2: Analiza datos.',
+          strategy: 'ABP',
+          responsibles: 'Estudiantes 3°',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: 'Humanidades III',
+          input: 'Registro cualitativo de entrevistas saludables',
+          deliverable: 'Tablero estadístico de factores de riesgo',
+          toUac: 'Taller de Ciencias II',
+        },
+        {
+          phase: 'Fase 3',
+          week: 'Semana 9',
+          uac: 'Taller de Ciencias II',
+          activity: 'Diseña experimento preventivo con base en tablero estadístico de factores de riesgo.',
+          progression: 'Propósito Formativo 3: Experimenta.',
+          strategy: 'STEAM',
+          responsibles: 'Estudiantes 3°',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: 'Pensamiento Matemático III',
+          input: 'Tablero estadístico de factores de riesgo',
+          deliverable: 'Guía experimental preventiva',
+          toUac: 'Cierre de cadena',
+        },
+      ];
+
+      const scoped = scopeChunkChainsForBlock(
+        block2RowsWithBoilerplateId,
+        block2Uacs,
+        usedChainIds,
+        'CAD-A',
+        2
+      );
+      expect(scoped.every((r) => r.chainId === 'CAD-A2')).toBe(true);
+      expect(usedChainIds.has('CAD-A2')).toBe(true);
+    });
+
+    it('reanuda Paso 6 en proyecto incomplete recuperando bloques válidos sin regenerarlos con IA', async () => {
+      // Construimos 12 UACs impares -> 2 chunks balanceados de 6 y 6
+      const oddUacs12 = REAL_SCHOOL_36_UACS.filter((u) => u.semester % 2 === 1).slice(0, 12);
+      const mapeo12 = buildMapeoFor36Uacs(oddUacs12);
+      const detalle12 = buildDetalleFor36Uacs(oddUacs12);
+      const chunks12 = partitionBalancedPaecChunks(oddUacs12, 8, 6);
+      expect(chunks12).toHaveLength(2);
+
+      // Bloque 1 ya guardado como checkpoint válido con cadena A->B->C continua de 3 UACs
+      const b1 = chunks12[0]!;
+      const savedBlock1Rows: PlanOperativoRow[] = [
+        {
+          phase: 'Fase 1',
+          week: 'Semana 2',
+          uac: b1[0]!.uacName,
+          semester: b1[0]!.semester,
+          activity: `Aplica diagnóstico de campo comunitario desde ${b1[0]!.uacName}.`,
+          progression: 'Propósito Formativo 1: Indaga.',
+          strategy: 'ABP',
+          responsibles: 'Estudiantes',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: 'Inicio de cadena',
+          input: 'Diagnóstico escolar',
+          deliverable: 'Base tabulada de encuestas de campo',
+          toUac: b1[1]!.uacName,
+        },
+        {
+          phase: 'Fase 2',
+          week: 'Semana 4',
+          uac: b1[1]!.uacName,
+          semester: b1[1]!.semester,
+          activity: `Grafica la base tabulada de encuestas de campo desde ${b1[1]!.uacName}.`,
+          progression: 'Propósito Formativo 2: Analiza.',
+          strategy: 'ABP',
+          responsibles: 'Estudiantes',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: b1[0]!.uacName,
+          input: 'Base tabulada de encuestas de campo',
+          deliverable: 'Gráficas de zonas críticas comunitarias',
+          toUac: b1[2]!.uacName,
+        },
+        {
+          phase: 'Fase 3',
+          week: 'Semana 7',
+          uac: b1[2]!.uacName,
+          semester: b1[2]!.semester,
+          activity: `Formula protocolo con las gráficas de zonas críticas comunitarias desde ${b1[2]!.uacName}.`,
+          progression: 'Propósito Formativo 3: Propone.',
+          strategy: 'ABP',
+          responsibles: 'Estudiantes',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: b1[1]!.uacName,
+          input: 'Gráficas de zonas críticas comunitarias',
+          deliverable: 'Protocolo técnico de intervención',
+          toUac: 'Cierre de cadena',
+        },
+        ...b1.slice(3).map((u, idx) => ({
+          phase: 'Fase 2',
+          week: `Semana ${8 + idx}`,
+          uac: u.uacName,
+          semester: u.semester,
+          activity: `Realiza actividad situada específica de ${u.uacName} en la comunidad.`,
+          progression: 'Propósito Formativo 2: Aplica.',
+          strategy: 'ApS',
+          responsibles: 'Estudiantes',
+          evaluationInstrument: 'Lista de cotejo',
+          isolationJustification: `Actividad disciplinar autónoma de ${u.uacName}.`,
+        })),
+      ];
+
+      // Bloque 2 faltante: lo entregará el LLM en una sola llamada
+      const b2 = chunks12[1]!;
+      const llmBlock2Rows: PlanOperativoRow[] = [
+        {
+          phase: 'Fase 1',
+          week: 'Semana 3',
+          uac: b2[0]!.uacName,
+          semester: b2[0]!.semester,
+          activity: `Investiga archivo comunitario desde ${b2[0]!.uacName}.`,
+          progression: 'Propósito Formativo 1: Investiga.',
+          strategy: 'ABP',
+          responsibles: 'Estudiantes',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1', // Incluso si LLM repite CAD-A1, debe aislarse a CAD-A2!
+          fromUac: 'Inicio de cadena',
+          input: 'Contexto local',
+          deliverable: 'Memoria histórica de recursos locales',
+          toUac: b2[1]!.uacName,
+        },
+        {
+          phase: 'Fase 2',
+          week: 'Semana 6',
+          uac: b2[1]!.uacName,
+          semester: b2[1]!.semester,
+          activity: `Modela indicadores con memoria histórica de recursos locales en ${b2[1]!.uacName}.`,
+          progression: 'Propósito Formativo 2: Modela.',
+          strategy: 'ABP',
+          responsibles: 'Estudiantes',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: b2[0]!.uacName,
+          input: 'Memoria histórica de recursos locales',
+          deliverable: 'Indicadores cuantitativos de impacto ambiental',
+          toUac: b2[2]!.uacName,
+        },
+        {
+          phase: 'Fase 3',
+          week: 'Semana 16',
+          uac: b2[2]!.uacName,
+          semester: b2[2]!.semester,
+          activity: `Presenta cierre y transferencia con indicadores cuantitativos de impacto ambiental en Semana 16.`,
+          progression: 'Propósito Formativo 3: Difunde.',
+          strategy: 'ABP',
+          responsibles: 'Estudiantes',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-A1',
+          fromUac: b2[1]!.uacName,
+          input: 'Indicadores cuantitativos de impacto ambiental',
+          deliverable: 'Manual Técnico de Transferencia Semestre A',
+          toUac: 'Cierre de cadena',
+        },
+        ...b2.slice(3).map((u, idx) => ({
+          phase: 'Fase 3',
+          week: `Semana ${11 + idx}`,
+          uac: u.uacName,
+          semester: u.semester,
+          activity: `Ejecuta práctica disciplinar de campo en ${u.uacName}.`,
+          progression: 'Propósito Formativo 2: Desarrolla.',
+          strategy: 'ApS',
+          responsibles: 'Estudiantes',
+          evaluationInstrument: 'Lista de cotejo',
+          isolationJustification: `Práctica disciplinar específica de ${u.uacName}.`,
+        })),
+      ];
+
+      dbMocks.getProgramsCatalogForPaec.mockResolvedValue([]);
+      dbMocks.markPaecProjectIncomplete.mockResolvedValue({});
+      dbMocks.updatePaecProjectStep.mockResolvedValue({});
+      aiMocks.generateWithRotation.mockResolvedValueOnce(JSON.stringify(llmBlock2Rows));
+
+      const res = await handlePaecSteps6To7({
+        id: 'paec-resume-test',
+        step: 6,
+        teacherId: 'teacher-36',
+        stepSystemPrompt: 'SYS',
+        libraryContext: null,
+        project: {
+          status: 'incomplete',
+          fase2_mapeo: mapeo12,
+          fase2_cronograma: SAMPLE_CRONOGRAMA,
+          fase2_detalle_curricular: detalle12,
+          fase3_plan_operativo_a: savedBlock1Rows,
+          school_context: { uniqueUacsList: oddUacs12 },
+          cycle_type: 'A',
+          ciclo_escolar: '2026-2027',
+        } as unknown as Parameters<typeof handlePaecSteps6To7>[0]['project'],
+      });
+
+      expect(res.errorResponse).toBeUndefined();
+      // Solo se llamó al LLM UNA vez (Bloque 2); el Bloque 1 vino directo del checkpoint
+      expect(aiMocks.generateWithRotation).toHaveBeenCalledTimes(1);
+      const finalRows = res.stepResultData as PlanOperativoRow[];
+      expect(finalRows).toHaveLength(12);
+      // Bloque 1 mantuvo CAD-A1 y Bloque 2 se desambiguó a CAD-A2
+      expect(finalRows.some((r) => r.chainId === 'CAD-A1')).toBe(true);
+      expect(finalRows.some((r) => r.chainId === 'CAD-A2')).toBe(true);
     });
   });
 });

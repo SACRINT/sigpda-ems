@@ -1,5 +1,5 @@
 export type CycleType = 'A' | 'B' | 'annual';
-export type PaecStatus = 'draft' | 'incomplete' | 'completed';
+export type PaecStatus = 'draft' | 'in_progress' | 'incomplete' | 'completed';
 
 export interface CommunityContext {
   location?: string;
