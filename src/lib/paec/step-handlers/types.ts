@@ -24,6 +24,7 @@ export interface PaecStepHandlerResult {
     retryRequired?: boolean;
     failedChunks?: PaecFailedChunkDetail[];
     missingUacs?: string[];
+    transversalityErrors?: string[];
   };
 }
 

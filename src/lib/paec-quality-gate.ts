@@ -35,6 +35,7 @@ export {
   evaluateCriterio23,
 } from './paec/quality-gate/criteria-19-23';
 export {
+  PAEC_P1_ENFORCEMENT_DATE,
   validatePaecStepResult,
   calculateGlobalPaecScore,
   formatAuditReport,

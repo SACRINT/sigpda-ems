@@ -620,7 +620,8 @@ export function evaluateCriterio24Transversality(
   planA: PlanOperativoRow[] | null | undefined,
   planB: PlanOperativoRow[] | null | undefined,
   planOperativoLegacy?: PlanOperativoData | null,
-  cycleType: CycleType = 'annual'
+  cycleType: CycleType = 'annual',
+  options?: { isLegacyPreP1?: boolean }
 ): PaecAuditCriterion {
   const rowsA = planA || planOperativoLegacy?.semestreA || [];
   const rowsB = planB || planOperativoLegacy?.semestreB || [];
@@ -643,6 +644,21 @@ export function evaluateCriterio24Transversality(
   const minValidChains = cycleType === 'annual' && rowsA.length > 0 && rowsB.length > 0 ? 2 : 1;
 
   if (!audit.hasStructuredFields) {
+    if (options?.isLegacyPreP1) {
+      return {
+        id: 24,
+        name: 'Cadenas transversales explícitas (insumo → entregable ≥ 3 UACs)',
+        dimension: DIMENSIONS.DIM6,
+        expectedLevel: 'Excelente (4)',
+        score: 3,
+        status: 'warning',
+        feedback:
+          'C24 no evaluable en proyecto histórico anterior a la norma PAEC P1 (cadenas transversales explícitas). ' +
+          'El proyecto cerrado no se reprueba por esta regla nueva, pero se recomienda reconstruir o regenerar los Pasos 6 y 7 para incorporar cadenas operativas continuas de ≥ 3 UACs.',
+        evidenceFound: `Modo legacy (proyecto histórico): C24 no evaluable sin cadenas estructuradas en ${audit.totalActivities} actividades.`,
+      };
+    }
+
     return {
       id: 24,
       name: 'Cadenas transversales explícitas (insumo → entregable ≥ 3 UACs)',

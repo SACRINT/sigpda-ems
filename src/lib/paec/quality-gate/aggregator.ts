@@ -51,11 +51,16 @@ import { isLikelyLaboralUac } from '@/lib/paec/plan-operativo-postprocessor';
 import {
   analyzePaecTransversalChains,
   buildPaecUacCoverageLedger,
+  countRawPaecProgressions,
   extractActiveUacsFromSchoolContext,
+  type PaecTransversalityAudit,
   type PaecUacCoverageLedger,
 } from '@/lib/paec/transversality-and-coverage';
 import type { PaecUacCatalogMeta } from '@/lib/qa/paec-pmc-semantic-qa';
 import { SCHOOL_YEAR } from '@/lib/config';
+
+/** Fecha de entrada en vigor de la norma PAEC P1 (cadenas transversales explícitas >= 3 UACs). */
+export const PAEC_P1_ENFORCEMENT_DATE = new Date('2026-11-28T00:00:00Z');
 
 function toAuditCoverageLedgerSummary(
   ledger: PaecUacCoverageLedger
@@ -63,12 +68,15 @@ function toAuditCoverageLedgerSummary(
   return {
     totalActiveUacs: ledger.totalActiveUacs,
     coveredInMapeo: ledger.coveredInMapeo,
+    coveredInDetalle: ledger.coveredInDetalle,
     coveredInPlanA: ledger.coveredInPlanA,
     coveredInPlanB: ledger.coveredInPlanB,
     coveragePctMapeo: ledger.coveragePctMapeo,
+    coveragePctDetalle: ledger.coveragePctDetalle,
     coveragePctPlan: ledger.coveragePctPlan,
     isCompleteCoverage: ledger.isCompleteCoverage,
     missingFromMapeo: ledger.missingFromMapeo.map((m) => `${m.uacName} (${m.semester}°)`),
+    missingFromDetalle: ledger.missingFromDetalle.map((m) => `${m.uacName} (${m.semester}°)`),
     missingFromPlanA: ledger.missingFromPlanA.map((m) => `${m.uacName} (${m.semester}°)`),
     missingFromPlanB: ledger.missingFromPlanB.map((m) => `${m.uacName} (${m.semester}°)`),
   };
@@ -76,6 +84,80 @@ function toAuditCoverageLedgerSummary(
 
 function normalizeCycleType(raw: unknown): CycleType {
   return raw === 'A' || raw === 'B' || raw === 'annual' ? raw : 'annual';
+}
+
+function parseProjectDate(val: unknown): Date | null {
+  if (!val) return null;
+  const d = val instanceof Date ? val : new Date(String(val));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Regla dura de dictamen global/paso (PAEC P0.4/P1.5):
+ * - Si C8 (cobertura exacta por UAC) o C24 (cadenas transversales) están en `fail`,
+ *   el estatus JAMÁS puede ser `aprobado_excelente` ni `aprobado` -> baja a `requiere_ajustes`.
+ * - Si C8 o C24 están en `warning` (p. ej. modo legacy histórico o cadenas parciales),
+ *   el estatus se topa como máximo en `aprobado` (nunca `aprobado_excelente`).
+ */
+function resolveEstatusWithCriticalGates(
+  score: number,
+  criterios: PaecAuditCriterion[]
+): {
+  estatus: 'aprobado_excelente' | 'aprobado' | 'requiere_ajustes';
+  criticalGateBlocks: string[];
+} {
+  let estatus: 'aprobado_excelente' | 'aprobado' | 'requiere_ajustes' = 'requiere_ajustes';
+  if (score >= 85) estatus = 'aprobado_excelente';
+  else if (score >= 70) estatus = 'aprobado';
+
+  const criticalGateBlocks: string[] = [];
+  const criticalIds = [8, 24];
+  for (const cid of criticalIds) {
+    const crit = criterios.find((c) => c.id === cid);
+    if (!crit) continue;
+    if (crit.status === 'fail') {
+      estatus = 'requiere_ajustes';
+      criticalGateBlocks.push(`C${cid} (${crit.name}) en FAIL: bloquea dictamen aprobatorio.`);
+    } else if (crit.status === 'warning' && estatus === 'aprobado_excelente') {
+      estatus = 'aprobado';
+      criticalGateBlocks.push(`C${cid} (${crit.name}) con observación: impide dictamen aprobado_excelente.`);
+    }
+  }
+
+  return { estatus, criticalGateBlocks };
+}
+
+function resolveLegacyPreP1Mode(
+  project: PaecProjectInput,
+  transversalityAudit: PaecTransversalityAudit,
+  effectivePlanA: PlanOperativoRow[],
+  effectivePlanB: PlanOperativoRow[],
+  options?: { legacyMode?: boolean; enforceModernC24?: boolean }
+): PaecQualityAudit['legacyMode'] | undefined {
+  if (options?.enforceModernC24) return undefined;
+  if (transversalityAudit.hasStructuredFields) return undefined;
+
+  const hasExistingPlans = effectivePlanA.length > 0 || effectivePlanB.length > 0;
+  if (!hasExistingPlans) return undefined;
+
+  const rawProgressionsCount = countRawPaecProgressions([...effectivePlanA, ...effectivePlanB]);
+  const createdAt = parseProjectDate(project.createdAt ?? project.created_at);
+  const currentStep = Number(project.currentStep ?? project.current_step ?? 0);
+  const isClosedHistorical =
+    (project.status === 'completed' || currentStep >= 7) &&
+    createdAt !== null &&
+    createdAt.getTime() < PAEC_P1_ENFORCEMENT_DATE.getTime();
+
+  if (options?.legacyMode === true || isClosedHistorical) {
+    const dateLabel = createdAt ? createdAt.toISOString().slice(0, 10) : 'histórico';
+    return {
+      isLegacyPreP1: true,
+      reason: `Proyecto cerrado anterior a la entrada en vigor de PAEC P1 (${dateLabel} < 2026-11-28): C24 no evaluable sin cadenas estructuradas.`,
+      reconstructionRecommended: true,
+      rawProgressionsCount,
+    };
+  }
+  return undefined;
 }
 
 function buildUacCatalogFromMapeo(mapeo?: MapeoRow[] | null): PaecUacCatalogMeta[] {
@@ -151,6 +233,14 @@ export function validatePaecStepResult(
 
     case 5: {
       const detalle = (Array.isArray(data) ? data : (record?.detalleCurricular as DetalleCurricularRow[] | undefined) || []) as DetalleCurricularRow[];
+      if (activeUacs.length > 0) {
+        rawCoverageLedger = buildPaecUacCoverageLedger({
+          activeUacs,
+          mapeo: context?.mapeo,
+          detalleCurricular: detalle,
+          cycleType,
+        });
+      }
       criterios.push(evaluateCriterio13(detalle));
       criterios.push(evaluateCriterio14(detalle));
       break;
@@ -211,9 +301,7 @@ export function validatePaecStepResult(
   const warningCount = criterios.filter(c => c.status === 'warning').length;
   const failedCount = criterios.filter(c => c.status === 'fail').length;
 
-  let estatus: 'aprobado_excelente' | 'aprobado' | 'requiere_ajustes' = 'requiere_ajustes';
-  if (score >= 85) estatus = 'aprobado_excelente';
-  else if (score >= 70) estatus = 'aprobado';
+  const { estatus, criticalGateBlocks } = resolveEstatusWithCriticalGates(score, criterios);
 
   return {
     score,
@@ -230,6 +318,7 @@ export function validatePaecStepResult(
     },
     ...(rawCoverageLedger ? { coverageLedger: toAuditCoverageLedgerSummary(rawCoverageLedger) } : {}),
     ...(transversalityAudit ? { transversalityAudit } : {}),
+    ...(criticalGateBlocks.length > 0 ? { criticalGateBlocks } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -249,6 +338,9 @@ export type PaecProjectInput = Partial<PaecProject> & {
   fase4_informe_supervision?: PaecInformeSupervision | null;
   school_context?: SchoolContext | null;
   cycle_type?: string | null;
+  current_step?: number | null;
+  created_at?: Date | string | null;
+  updated_at?: Date | string | null;
   schoolYear?: string | null;
   ciclo_escolar?: string | null;
 };
@@ -259,7 +351,11 @@ export type PaecProjectInput = Partial<PaecProject> & {
  */
 export function calculateGlobalPaecScore(
   project: PaecProjectInput,
-  options?: { includeTransversalityCriterion?: boolean }
+  options?: {
+    includeTransversalityCriterion?: boolean;
+    legacyMode?: boolean;
+    enforceModernC24?: boolean;
+  }
 ): PaecQualityAudit {
   // Normalizar acceso a campos camelCase o snake_case
   const fase1 = project.fase1Diagnostico || project.fase1_diagnostico;
@@ -304,6 +400,9 @@ export function calculateGlobalPaecScore(
       activeUacs.length > 0 ||
       options?.includeTransversalityCriterion
   );
+  const legacyMode = includeC24
+    ? resolveLegacyPreP1Mode(project, transversalityAudit, effectivePlanA, effectivePlanB, options)
+    : undefined;
 
   const criterios: PaecAuditCriterion[] = [
     // Dimensión 1 (1-4)
@@ -318,7 +417,7 @@ export function calculateGlobalPaecScore(
     evaluateCriterio7(fase2),
 
     // Dimensión 3 (8-10)
-    evaluateCriterio8(mapeo, coverageLedger, { verifyOperationalPlan: true }),
+    evaluateCriterio8(mapeo, coverageLedger, { verifyDetalle: true, verifyOperationalPlan: true }),
     evaluateCriterio9(mapeo),
     evaluateCriterio10(mapeo),
 
@@ -347,7 +446,11 @@ export function calculateGlobalPaecScore(
   ];
 
   if (includeC24) {
-    criterios.push(evaluateCriterio24Transversality(planA, planB, planLegacy, cycleType));
+    criterios.push(
+      evaluateCriterio24Transversality(planA, planB, planLegacy, cycleType, {
+        isLegacyPreP1: Boolean(legacyMode?.isLegacyPreP1),
+      })
+    );
   }
 
   const totalMaxPoints = criterios.length * 4;
@@ -358,9 +461,7 @@ export function calculateGlobalPaecScore(
   const warningCount = criterios.filter(c => c.status === 'warning').length;
   const failedCount = criterios.filter(c => c.status === 'fail').length;
 
-  let estatus: 'aprobado_excelente' | 'aprobado' | 'requiere_ajustes' = 'requiere_ajustes';
-  if (score >= 85) estatus = 'aprobado_excelente';
-  else if (score >= 70) estatus = 'aprobado';
+  const { estatus, criticalGateBlocks } = resolveEstatusWithCriticalGates(score, criterios);
 
   return {
     score,
@@ -377,6 +478,8 @@ export function calculateGlobalPaecScore(
     },
     ...(coverageLedger ? { coverageLedger: toAuditCoverageLedgerSummary(coverageLedger) } : {}),
     ...(includeC24 ? { transversalityAudit } : {}),
+    ...(criticalGateBlocks.length > 0 ? { criticalGateBlocks } : {}),
+    ...(legacyMode ? { legacyMode } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -426,6 +529,21 @@ export function formatAuditReport(audit: PaecQualityAudit, schoolZone?: string):
   report += `| **Criterios Acreditados (Pass)** | ${audit.summary?.passedCount ?? audit.criterios.filter(c => c.status === 'pass').length} de ${totalCriteria} |\n`;
   report += `| **Criterios con Observación (Warning)** | ${audit.summary?.warningCount ?? audit.criterios.filter(c => c.status === 'warning').length} de ${totalCriteria} |\n`;
   report += `| **Criterios Deficientes / Omisos (Fail)** | ${audit.summary?.failedCount ?? audit.criterios.filter(c => c.status === 'fail').length} de ${totalCriteria} |\n\n`;
+
+  if (audit.criticalGateBlocks && audit.criticalGateBlocks.length > 0) {
+    report += `> **Bloqueo / Acotamiento de Dictamen (Quality Gate P0/P1):**\n`;
+    for (const block of audit.criticalGateBlocks) {
+      report += `> - ${block}\n`;
+    }
+    report += `\n`;
+  }
+  if (audit.legacyMode?.isLegacyPreP1) {
+    report += `> **Aviso de Proyecto Histórico (Modo Legacy Pre-P1):** ${audit.legacyMode.reason}`;
+    if (audit.legacyMode.rawProgressionsCount > 0) {
+      report += ` Adicionalmente se detectaron ${audit.legacyMode.rawProgressionsCount} fila(s) con progresiones crudas (>280 chars o \`Contenidos:\`); se recomienda reconstruir Pasos 6 y 7.`;
+    }
+    report += `\n\n`;
+  }
 
   report += `---\n\n`;
   report += `### DESGLOSE DE EVALUACIÓN POR DIMENSIÓN Y CRITERIO\n\n`;

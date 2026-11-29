@@ -335,23 +335,35 @@ export function evaluateCriterio7(fase2: Fase2Justificacion | null | undefined):
 export function evaluateCriterio8(
   mapeo: MapeoRow[] | null | undefined,
   coverageLedger?: PaecUacCoverageLedger | null,
-  options?: { verifyOperationalPlan?: boolean }
+  options?: { verifyDetalle?: boolean; verifyOperationalPlan?: boolean }
 ): PaecAuditCriterion {
   const rows = mapeo || [];
   const totalCount = rows.length;
 
-  // P0.1: Evaluación exacta 1:1 contra la lista activa del plantel (`schoolContext.uniqueUacsList`).
-  // Elimina el umbral engañoso ">= 24 UACs y >= 4 semestres = 100%".
+  // P0.1 + P0.4: Evaluación exacta 1:1 contra la lista activa del plantel (`schoolContext.uniqueUacsList`).
+  // Incluye Mapeo, Detalle Curricular (Paso 5) y Plan Operativo A/B (Pasos 6/7).
   if (coverageLedger && coverageLedger.totalActiveUacs > 0) {
     const verifyPlan = Boolean(options?.verifyOperationalPlan);
+    const verifyDetalle = options?.verifyDetalle ?? verifyPlan;
     const total = coverageLedger.totalActiveUacs;
     const missingMapeo = coverageLedger.missingFromMapeo;
+    const missingDetalle = verifyDetalle ? coverageLedger.missingFromDetalle : [];
     const missingPlan = verifyPlan
       ? [...coverageLedger.missingFromPlanA, ...coverageLedger.missingFromPlanB]
       : [];
     const coveredPlan = coverageLedger.coveredInPlanA + coverageLedger.coveredInPlanB;
 
-    if (missingMapeo.length === 0 && missingPlan.length === 0) {
+    if (missingMapeo.length === 0 && missingDetalle.length === 0 && missingPlan.length === 0) {
+      const stagesLabel = verifyPlan
+        ? 'Mapeo, Detalle Curricular y Plan Operativo'
+        : verifyDetalle
+          ? 'Mapeo y Detalle Curricular'
+          : 'Mapeo';
+      const evidenceParts = [`Mapeo: ${coverageLedger.coveredInMapeo}/${total} (100%)`];
+      if (verifyDetalle) evidenceParts.push(`Detalle: ${coverageLedger.coveredInDetalle}/${total} (100%)`);
+      if (verifyPlan) evidenceParts.push(`Plan Operativo: ${coveredPlan}/${total} (100%)`);
+      evidenceParts.push(`Semestres: ${coverageLedger.semestersExpected.join(', ')}.`);
+
       return {
         id: 8,
         name: '100% de UACs activas representadas (sin omisiones)',
@@ -359,18 +371,16 @@ export function evaluateCriterio8(
         expectedLevel: 'Excelente (4)',
         score: 4,
         status: 'pass',
-        feedback: verifyPlan
-          ? `Cobertura curricular exacta (100%): las ${total}/${total} UACs activas del plantel están cubiertas sin omisiones en Mapeo y Plan Operativo (${coverageLedger.semestersExpected.length} semestres).`
-          : `Cobertura curricular exacta en Mapeo (100%): las ${total}/${total} UACs activas del plantel están mapeadas sin omisiones (${coverageLedger.semestersExpected.length} semestres).`,
-        evidenceFound: verifyPlan
-          ? `Mapeo: ${coverageLedger.coveredInMapeo}/${total} (100%) | Plan Operativo: ${coveredPlan}/${total} (100%) | Semestres: ${coverageLedger.semestersExpected.join(', ')}.`
-          : `Mapeo: ${coverageLedger.coveredInMapeo}/${total} (100%) | Semestres: ${coverageLedger.semestersExpected.join(', ')}.`,
+        feedback: `Cobertura curricular exacta (100%): las ${total}/${total} UACs activas del plantel están cubiertas sin omisiones en ${stagesLabel} (${coverageLedger.semestersExpected.length} semestres).`,
+        evidenceFound: evidenceParts.join(' | '),
       };
     }
 
-    const effectivePct = verifyPlan
-      ? Math.min(coverageLedger.coveragePctMapeo, coverageLedger.coveragePctPlan)
-      : coverageLedger.coveragePctMapeo;
+    const pctCandidates = [coverageLedger.coveragePctMapeo];
+    if (verifyDetalle) pctCandidates.push(coverageLedger.coveragePctDetalle);
+    if (verifyPlan) pctCandidates.push(coverageLedger.coveragePctPlan);
+    const effectivePct = Math.min(...pctCandidates);
+
     const missingSamples: string[] = [];
     if (missingMapeo.length > 0) {
       missingSamples.push(
@@ -378,6 +388,14 @@ export function evaluateCriterio8(
           .slice(0, 4)
           .map((m) => `${m.uacName} [Sem ${m.semester}]`)
           .join(', ')}${missingMapeo.length > 4 ? '…' : ''}`
+      );
+    }
+    if (missingDetalle.length > 0) {
+      missingSamples.push(
+        `Detalle Curricular (${missingDetalle.length}): ${missingDetalle
+          .slice(0, 4)
+          .map((m) => `${m.uacName} [Sem ${m.semester}]`)
+          .join(', ')}${missingDetalle.length > 4 ? '…' : ''}`
       );
     }
     if (missingPlan.length > 0) {
@@ -389,6 +407,15 @@ export function evaluateCriterio8(
       );
     }
 
+    const evidenceParts = [`Mapeo: ${coverageLedger.coveredInMapeo}/${total} (${coverageLedger.coveragePctMapeo}%)`];
+    if (verifyDetalle) {
+      evidenceParts.push(`Detalle: ${coverageLedger.coveredInDetalle}/${total} (${coverageLedger.coveragePctDetalle}%)`);
+    }
+    if (verifyPlan) {
+      evidenceParts.push(`Plan Operativo: ${coveredPlan}/${total} (${coverageLedger.coveragePctPlan}%)`);
+    }
+    evidenceParts.push(`Semestres incompletos: ${coverageLedger.missingSemesters.join(', ') || 'ninguno'}.`);
+
     return {
       id: 8,
       name: '100% de UACs activas representadas (sin omisiones)',
@@ -396,10 +423,8 @@ export function evaluateCriterio8(
       expectedLevel: 'Excelente (4)',
       score: effectivePct >= 80 ? 2 : 1,
       status: 'fail',
-      feedback: `Cobertura curricular incompleta: faltan UACs activas del plantel (${missingSamples.join(' | ')}). Toda UAC activa debe contar con vinculación y actividad asignada.`,
-      evidenceFound: verifyPlan
-        ? `Mapeo: ${coverageLedger.coveredInMapeo}/${total} (${coverageLedger.coveragePctMapeo}%) | Plan Operativo: ${coveredPlan}/${total} (${coverageLedger.coveragePctPlan}%) | Semestres incompletos: ${coverageLedger.missingSemesters.join(', ') || 'ninguno'}.`
-        : `Mapeo: ${coverageLedger.coveredInMapeo}/${total} (${coverageLedger.coveragePctMapeo}%) | Faltantes en mapeo: ${missingMapeo.length}.`,
+      feedback: `Cobertura curricular incompleta: faltan UACs activas del plantel (${missingSamples.join(' | ')}). Toda UAC activa debe estar presente en Mapeo, Detalle Curricular y Plan Operativo.`,
+      evidenceFound: evidenceParts.join(' | '),
     };
   }
 

@@ -68,6 +68,7 @@ import {
   validatePaecStepResult,
 } from '@/lib/paec-quality-gate';
 import { auditPaecPlan } from '@/lib/qa/paec-pmc-semantic-qa';
+import { handlePaecSteps1To5 } from '@/lib/paec/step-handlers/steps-1-5';
 import { handlePaecSteps6To7 } from '@/lib/paec/step-handlers/steps-6-7';
 import { generatePaecDocx } from '@/lib/paec-docx-generator';
 import { generatePaecPDF } from '@/lib/paec-pdf-generator';
@@ -978,6 +979,315 @@ describe('PAEC P0 + P1: Cobertura Exacta 36 UACs (6 Semestres) y Cadenas Transve
       const pagesWith = (pdfWithChains.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) || []).length;
       const pagesWithout = (pdfWithoutChains.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) || []).length;
       expect(pagesWith).toBeGreaterThan(pagesWithout);
+    });
+  });
+
+  describe('P0.4 + P1.5 — Endurecimiento de estatus global, modo legacy, bloqueo C24, continuidad A→B→C y Detalle', () => {
+    it('A) impide aprobado_excelente/aprobado cuando C8 o C24 fallan aunque el puntaje numérico sea >= 85', () => {
+      // Caso 1: proyecto moderno (post 2026-11-28) completo pero con 1 UAC faltante en Plan A -> C8 fail -> requiere_ajustes
+      const projectMissingUac = buildFull36UacProject();
+      projectMissingUac.createdAt = new Date('2026-11-29T12:00:00Z');
+      projectMissingUac.fase3PlanOperativoA = projectMissingUac.fase3PlanOperativoA!.filter(
+        (r) => r.uac !== 'Administración I'
+      );
+      const auditC8Fail = calculateGlobalPaecScore(projectMissingUac);
+      expect(auditC8Fail.criterios.find((c) => c.id === 8)?.status).toBe('fail');
+      expect(auditC8Fail.estatus).toBe('requiere_ajustes');
+      expect(auditC8Fail.criticalGateBlocks?.some((b) => b.includes('C8'))).toBe(true);
+
+      // Caso 2: proyecto moderno (post 2026-11-28) con 36/36 UACs pero 0 cadenas -> C24 fail -> requiere_ajustes
+      const projectNoChains = buildFull36UacProject();
+      projectNoChains.createdAt = new Date('2026-11-29T12:00:00Z');
+      const stripChains = (row: PlanOperativoRow): PlanOperativoRow => {
+        const clone: PlanOperativoRow = { ...row };
+        delete clone.chainId;
+        delete clone.fromUac;
+        delete clone.input;
+        delete clone.deliverable;
+        delete clone.toUac;
+        delete clone.isolationJustification;
+        return clone;
+      };
+      projectNoChains.fase3PlanOperativoA = projectNoChains.fase3PlanOperativoA!.map(stripChains);
+      projectNoChains.fase3PlanOperativoB = projectNoChains.fase3PlanOperativoB!.map(stripChains);
+
+      const auditC24Fail = calculateGlobalPaecScore(projectNoChains);
+      expect(auditC24Fail.criterios.find((c) => c.id === 8)?.status).toBe('pass');
+      expect(auditC24Fail.criterios.find((c) => c.id === 24)?.status).toBe('fail');
+      expect(auditC24Fail.estatus).toBe('requiere_ajustes');
+      expect(auditC24Fail.criticalGateBlocks?.some((b) => b.includes('C24'))).toBe(true);
+    });
+
+    it('B) activa modo legacy explícito en PAEC histórico pre-P1 (C24 no evaluable -> warning; C8 fail sigue bloqueando)', () => {
+      const stripChains = (row: PlanOperativoRow): PlanOperativoRow => {
+        const clone: PlanOperativoRow = { ...row };
+        delete clone.chainId;
+        delete clone.fromUac;
+        delete clone.input;
+        delete clone.deliverable;
+        delete clone.toUac;
+        delete clone.isolationJustification;
+        return clone;
+      };
+
+      // Histórico cerrado (octubre 2026) con 100% cobertura pero 0 cadenas + progresión cruda legacy
+      const historicalComplete = buildFull36UacProject();
+      historicalComplete.createdAt = new Date('2026-10-05T01:13:28Z');
+      historicalComplete.status = 'completed';
+      historicalComplete.fase3PlanOperativoA = historicalComplete.fase3PlanOperativoA!.map(stripChains);
+      historicalComplete.fase3PlanOperativoB = historicalComplete.fase3PlanOperativoB!.map(stripChains);
+      historicalComplete.fase3PlanOperativoA[0] = {
+        ...historicalComplete.fase3PlanOperativoA[0]!,
+        progression: 'Propósito Formativo 1: Diagnóstico. [Contenidos: ' + 'agua '.repeat(70) + ']',
+      };
+      // Rellenar implementación/gobernanza mínimas para que el puntaje supere 70
+      const auditHist = calculateGlobalPaecScore(historicalComplete);
+      expect(auditHist.legacyMode?.isLegacyPreP1).toBe(true);
+      expect(auditHist.legacyMode?.rawProgressionsCount).toBeGreaterThanOrEqual(1);
+      const c24Hist = auditHist.criterios.find((c) => c.id === 24);
+      expect(c24Hist?.status).toBe('warning');
+      expect(c24Hist?.feedback).toContain('C24 no evaluable en proyecto histórico');
+      // Nunca puede quedar en aprobado_excelente si C24 está en warning
+      expect(auditHist.estatus).not.toBe('aprobado_excelente');
+
+      // Histórico con 1 UAC faltante (caso 97cb4682) -> C8 sigue siendo fail y bloquea a requiere_ajustes
+      const historicalMissingOne = {
+        ...historicalComplete,
+        fase3PlanOperativoB: historicalComplete.fase3PlanOperativoB!.filter(
+          (r) => r.uac !== 'Administración II'
+        ),
+      };
+      const auditHistMissing = calculateGlobalPaecScore(historicalMissingOne);
+      expect(auditHistMissing.legacyMode?.isLegacyPreP1).toBe(true);
+      expect(auditHistMissing.criterios.find((c) => c.id === 8)?.status).toBe('fail');
+      expect(auditHistMissing.estatus).toBe('requiere_ajustes');
+    });
+
+    it('C) bloquea generación en Paso 6 (422 + status incomplete) si el LLM cubre 100% UACs pero omite cadenas C24', async () => {
+      const project = buildFull36UacProject();
+      const oddUacs = REAL_SCHOOL_36_UACS.filter((u) => u.semester % 2 === 1); // 18 UACs -> 3 chunks
+      const fullPlanA = buildFullSemestreAPlan().map((r) => {
+        const clone: PlanOperativoRow = { ...r };
+        delete clone.chainId;
+        delete clone.fromUac;
+        delete clone.input;
+        delete clone.deliverable;
+        delete clone.toUac;
+        return clone;
+      });
+
+      dbMocks.getProgramsCatalogForPaec.mockResolvedValue([]);
+      dbMocks.markPaecProjectIncomplete.mockResolvedValue({});
+
+      let chunkCall = 0;
+      aiMocks.generateWithRotation.mockImplementation(async () => {
+        const slice = oddUacs.slice(chunkCall * 6, (chunkCall + 1) * 6);
+        chunkCall++;
+        const sliceNames = new Set(slice.map((u) => u.uacName));
+        return JSON.stringify(fullPlanA.filter((r) => sliceNames.has(r.uac)));
+      });
+
+      const res = await handlePaecSteps6To7({
+        id: 'paec-36uacs-real-test',
+        step: 6,
+        teacherId: 'teacher-36',
+        stepSystemPrompt: 'SYS',
+        libraryContext: null,
+        project: {
+          fase2_mapeo: project.fase2Mapeo,
+          fase2_cronograma: project.fase2Cronograma,
+          fase2_detalle_curricular: project.fase2DetalleCurricular,
+          school_context: project.schoolContext,
+          cycle_type: 'annual',
+          ciclo_escolar: '2026-2027',
+        } as unknown as Parameters<typeof handlePaecSteps6To7>[0]['project'],
+      });
+
+      expect(res.errorResponse).toBeDefined();
+      expect(res.errorResponse?.status).toBe(422);
+      expect(res.errorResponse?.incomplete).toBe(true);
+      expect(res.errorResponse?.retryRequired).toBe(true);
+      expect(res.errorResponse?.transversalityErrors?.length).toBeGreaterThanOrEqual(1);
+      expect(dbMocks.markPaecProjectIncomplete).toHaveBeenCalled();
+      expect(dbMocks.updatePaecProjectStep).not.toHaveBeenCalled();
+    });
+
+    it('D) rechaza cadenas desconectadas (3 filas sueltas con mismo chainId) y discontinuidad deliverable ≠ input', () => {
+      // D1: 3 UACs distintas con el mismo chainId y orden cronológico, pero NO forman camino continuo A -> B -> C
+      const disconnectedRows: PlanOperativoRow[] = [
+        {
+          phase: 'Fase I',
+          week: 'Semana 2',
+          uac: 'Lengua y Comunicación I',
+          activity: 'Aplica encuesta comunitaria sobre consumo de agua en viviendas.',
+          progression: 'Propósito Formativo 1: Elabora encuestas.',
+          strategy: 'ABP',
+          responsibles: 'Docente 1°',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-SUELTA',
+          fromUac: 'Inicio de cadena',
+          input: 'Diagnóstico escolar',
+          deliverable: 'Encuesta tabulada de consumo hídrico',
+          toUac: 'Cierre de cadena', // NO entrega a la siguiente UAC
+        },
+        {
+          phase: 'Fase I',
+          week: 'Semana 5',
+          uac: 'Pensamiento Matemático I',
+          activity: 'Grafica datos de consumo eléctrico en viviendas de la localidad.',
+          progression: 'Propósito Formativo 2: Grafica variables.',
+          strategy: 'ABP',
+          responsibles: 'Docente 1°',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-SUELTA',
+          fromUac: 'Inicio de cadena',
+          input: 'Recibos de electricidad',
+          deliverable: 'Gráficas de gasto energético',
+          toUac: 'Cierre de cadena',
+        },
+        {
+          phase: 'Fase II',
+          week: 'Semana 9',
+          uac: 'Cultura Digital I',
+          activity: 'Publica blog estudiantil sobre seguridad digital comunitaria.',
+          progression: 'Propósito Formativo 3: Difunde contenidos.',
+          strategy: 'ABP',
+          responsibles: 'Docente 1°',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-SUELTA',
+          fromUac: 'Inicio de cadena',
+          input: 'Artículos estudiantiles',
+          deliverable: 'Blog comunitario publicado',
+          toUac: 'Cierre de cadena',
+        },
+      ];
+
+      const auditDisconnected = analyzePaecTransversalChains({ planA: disconnectedRows });
+      expect(auditDisconnected.validChains3PlusCount).toBe(0);
+      expect(auditDisconnected.brokenChainsCount).toBe(1);
+      expect(auditDisconnected.chains[0]?.longestConnectedPathUacs).toBeLessThan(3);
+      expect(evaluateCriterio24Transversality(disconnectedRows, null, null, 'A').status).toBe('fail');
+
+      // D2: UACs conectadas A -> B -> C con cronología correcta, pero A.deliverable NO coincide con B.input
+      const mismatchedArtifactRows: PlanOperativoRow[] = [
+        {
+          phase: 'Fase I',
+          week: 'Semana 2',
+          uac: 'Lengua y Comunicación I',
+          activity: 'Aplica encuesta comunitaria sobre consumo de agua en viviendas.',
+          progression: 'Propósito Formativo 1: Elabora encuestas.',
+          strategy: 'ABP',
+          responsibles: 'Docente 1°',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-ARTEFACTO-ROTO',
+          fromUac: 'Inicio de cadena',
+          input: 'Diagnóstico territorial comunitario',
+          deliverable: 'Encuesta tabulada de fugas y consumo hídrico familiar',
+          toUac: 'Pensamiento Matemático I',
+        },
+        {
+          phase: 'Fase II',
+          week: 'Semana 5',
+          uac: 'Pensamiento Matemático I',
+          activity: 'Elabora modelo de circuitos fotovoltaicos solares para alumbrado.',
+          progression: 'Propósito Formativo 2: Modela variables.',
+          strategy: 'ABP',
+          responsibles: 'Docente 1°',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-ARTEFACTO-ROTO',
+          fromUac: 'Lengua y Comunicación I',
+          input: 'Maqueta eléctrica de paneles fotovoltaicos y voltajes', // inconexo con encuesta hídrica!
+          deliverable: 'Tabla de costos de paneles solares',
+          toUac: 'Cultura Digital I',
+        },
+        {
+          phase: 'Fase III',
+          week: 'Semana 9',
+          uac: 'Cultura Digital I',
+          activity: 'Publica tabla de costos de paneles solares en portal escolar.',
+          progression: 'Propósito Formativo 3: Crea tableros digitales.',
+          strategy: 'ABP',
+          responsibles: 'Docente 1°',
+          evaluationInstrument: 'Rúbrica',
+          chainId: 'CAD-ARTEFACTO-ROTO',
+          fromUac: 'Pensamiento Matemático I',
+          input: 'Tabla de costos de paneles solares',
+          deliverable: 'Tablero digital interactivo de costos solares',
+          toUac: 'Cierre de cadena',
+        },
+      ];
+
+      const auditMismatch = analyzePaecTransversalChains({ planA: mismatchedArtifactRows });
+      expect(auditMismatch.validChains3PlusCount).toBe(0);
+      expect(auditMismatch.brokenChainsCount).toBe(1);
+      expect(auditMismatch.brokenChainDetails.some((d) => d.includes('discontinuidad de artefacto'))).toBe(true);
+      expect(evaluateCriterio24Transversality(mismatchedArtifactRows, null, null, 'A').status).toBe('fail');
+    });
+
+    it('E) incluye Detalle Curricular en isCompleteCoverage, Criterio 8 y bloquea Paso 5 si falta 1 UAC', async () => {
+      const project = buildFull36UacProject();
+      project.createdAt = new Date('2026-11-29T12:00:00Z');
+      const omittedInDetalle = 'Humanidades I';
+      const detalleMissingOne = project.fase2DetalleCurricular!.filter(
+        (d) => d.uacName !== omittedInDetalle
+      );
+
+      const ledger = buildPaecUacCoverageLedger({
+        activeUacs: REAL_SCHOOL_36_UACS,
+        mapeo: project.fase2Mapeo,
+        detalleCurricular: detalleMissingOne,
+        planA: project.fase3PlanOperativoA,
+        planB: project.fase3PlanOperativoB,
+        cycleType: 'annual',
+      });
+      expect(ledger.coveredInDetalle).toBe(35);
+      expect(ledger.missingFromDetalle.map((m) => m.uacName)).toEqual([omittedInDetalle]);
+      expect(ledger.isCompleteCoverage).toBe(false);
+      expect(ledger.missingSemesters).toEqual([1]);
+
+      const globalAudit = calculateGlobalPaecScore({
+        ...project,
+        fase2DetalleCurricular: detalleMissingOne,
+      });
+      const c8 = globalAudit.criterios.find((c) => c.id === 8);
+      expect(c8?.status).toBe('fail');
+      expect(c8?.feedback).toContain('Detalle Curricular');
+      expect(c8?.feedback).toContain(omittedInDetalle);
+      expect(globalAudit.estatus).toBe('requiere_ajustes');
+
+      // Paso 5 (chunked con 36 UACs): si el LLM omite 1 UAC en Detalle Curricular -> marca incomplete y retorna 422
+      dbMocks.getProgramsCatalogForPaec.mockResolvedValue([]);
+      dbMocks.markPaecProjectIncomplete.mockResolvedValue({});
+      let step5Chunk = 0;
+      aiMocks.generateWithRotation.mockImplementation(async () => {
+        const start = step5Chunk * 10;
+        const slice = project.fase2Mapeo!.slice(start, start + 10);
+        step5Chunk++;
+        const names = new Set(slice.map((m) => m.uacName));
+        const chunkDetalle = detalleMissingOne.filter((d) => names.has(d.uacName));
+        return JSON.stringify(chunkDetalle);
+      });
+
+      const resStep5 = await handlePaecSteps1To5({
+        id: 'paec-36uacs-real-test',
+        step: 5,
+        teacherId: 'teacher-36',
+        stepSystemPrompt: 'SYS',
+        libraryContext: null,
+        project: {
+          fase2_mapeo: project.fase2Mapeo,
+          fase2_cronograma: project.fase2Cronograma,
+          school_context: project.schoolContext,
+          cycle_type: 'annual',
+        } as unknown as Parameters<typeof handlePaecSteps1To5>[0]['project'],
+      });
+
+      expect(resStep5.errorResponse).toBeDefined();
+      expect(resStep5.errorResponse?.status).toBe(422);
+      expect(resStep5.errorResponse?.incomplete).toBe(true);
+      expect(resStep5.errorResponse?.retryRequired).toBe(true);
+      expect(resStep5.errorResponse?.missingUacs?.some((u) => u.includes(omittedInDetalle))).toBe(true);
+      expect(dbMocks.markPaecProjectIncomplete).toHaveBeenCalled();
     });
   });
 });

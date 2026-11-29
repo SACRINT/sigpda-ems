@@ -17,7 +17,11 @@ import {
   isLikelyLaboralUac,
   sanitizePaecOperationalPlan,
 } from '@/lib/paec/plan-operativo-postprocessor';
-import { buildPaecUacCoverageLedger } from '@/lib/paec/transversality-and-coverage';
+import {
+  analyzePaecTransversalChains,
+  buildPaecUacCoverageLedger,
+} from '@/lib/paec/transversality-and-coverage';
+import { evaluateCriterio24Transversality } from '@/lib/paec-quality-gate';
 import { SCHOOL_YEAR } from '@/lib/config';
 import { sleep, type LegacyPlanOperativo, type PaecStepHandlerContext, type PaecStepHandlerResult } from './types';
 
@@ -196,6 +200,32 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
               incomplete: true,
               retryRequired: true,
               missingUacs: missingNames,
+            },
+          };
+        }
+
+        // PAEC P1.5: Criterio 24 bloqueante en generación — exige al menos 1 cadena continua válida >= 3 UACs y 0 cadenas rotas
+        const chainAuditA = analyzePaecTransversalChains({ planA: sanitizedA.rows });
+        const c24A = evaluateCriterio24Transversality(sanitizedA.rows, null, null, 'A');
+        if (c24A.status === 'fail' || chainAuditA.brokenChainsCount > 0) {
+          await markPaecProjectIncomplete(id, teacherId, 6, 'fase3_plan_operativo_a', sanitizedA.rows);
+          const transversalityErrors =
+            chainAuditA.brokenChainDetails.length > 0
+              ? chainAuditA.brokenChainDetails
+              : [c24A.feedback];
+          logger.error(
+            `[PAEC-Step6] Bloqueado por C24 (transversalidad Semestre A): validChains=${chainAuditA.validChains3PlusCount}, broken=${chainAuditA.brokenChainsCount}.`
+          );
+          return {
+            fieldName,
+            userPrompt,
+            stepResultData: null,
+            errorResponse: {
+              error: `El Plan Operativo Semestre A quedó incompleto por transversalidad operativa (Criterio 24): ${transversalityErrors[0]} Reintenta el Paso 6.`,
+              status: 422,
+              incomplete: true,
+              retryRequired: true,
+              transversalityErrors,
             },
           };
         }
@@ -382,6 +412,32 @@ export async function handlePaecSteps6To7(ctx: PaecStepHandlerContext): Promise<
               incomplete: true,
               retryRequired: true,
               missingUacs: missingNames,
+            },
+          };
+        }
+
+        // PAEC P1.5: Criterio 24 bloqueante en generación — exige al menos 1 cadena continua válida >= 3 UACs y 0 cadenas rotas
+        const chainAuditB = analyzePaecTransversalChains({ planB: sanitizedB.rows });
+        const c24B = evaluateCriterio24Transversality(null, sanitizedB.rows, null, 'B');
+        if (c24B.status === 'fail' || chainAuditB.brokenChainsCount > 0) {
+          await markPaecProjectIncomplete(id, teacherId, 7, 'fase3_plan_operativo_b', sanitizedB.rows);
+          const transversalityErrors =
+            chainAuditB.brokenChainDetails.length > 0
+              ? chainAuditB.brokenChainDetails
+              : [c24B.feedback];
+          logger.error(
+            `[PAEC-Step7] Bloqueado por C24 (transversalidad Semestre B): validChains=${chainAuditB.validChains3PlusCount}, broken=${chainAuditB.brokenChainsCount}.`
+          );
+          return {
+            fieldName,
+            userPrompt,
+            stepResultData: null,
+            errorResponse: {
+              error: `El Plan Operativo Semestre B quedó incompleto por transversalidad operativa (Criterio 24): ${transversalityErrors[0]} Reintenta el Paso 7.`,
+              status: 422,
+              incomplete: true,
+              retryRequired: true,
+              transversalityErrors,
             },
           };
         }

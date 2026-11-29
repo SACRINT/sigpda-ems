@@ -332,20 +332,23 @@ export interface PaecQualityAudit {
     warningCount: number;
     failedCount: number;
   };
-  /** Ledger exacto de cobertura por UAC activa (PAEC P0). */
+  /** Ledger exacto de cobertura por UAC activa (PAEC P0 / P0.4). */
   coverageLedger?: {
     totalActiveUacs: number;
     coveredInMapeo: number;
+    coveredInDetalle?: number;
     coveredInPlanA: number;
     coveredInPlanB: number;
     coveragePctMapeo: number;
+    coveragePctDetalle?: number;
     coveragePctPlan: number;
     isCompleteCoverage: boolean;
     missingFromMapeo: string[];
+    missingFromDetalle?: string[];
     missingFromPlanA: string[];
     missingFromPlanB: string[];
   };
-  /** Métricas verificables de transversalidad operativa (PAEC P1). */
+  /** Métricas verificables de transversalidad operativa (PAEC P1 / P1.5). */
   transversalityAudit?: {
     hasStructuredFields: boolean;
     validChains3PlusCount: number;
@@ -355,6 +358,15 @@ export interface PaecQualityAudit {
     justifiedIsolatedCount: number;
     unjustifiedIsolatedCount: number;
     brokenChainDetails: string[];
+  };
+  /** Bloqueos duros de Quality Gate que impiden dictamen 'aprobado_excelente' o 'aprobado'. */
+  criticalGateBlocks?: string[];
+  /** Estado de compatibilidad histórica para PAEC cerrados antes de la norma PAEC P1. */
+  legacyMode?: {
+    isLegacyPreP1: boolean;
+    reason: string;
+    reconstructionRecommended: boolean;
+    rawProgressionsCount: number;
   };
   updatedAt?: string;
 }

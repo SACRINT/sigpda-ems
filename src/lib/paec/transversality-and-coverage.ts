@@ -55,6 +55,7 @@ export interface PaecUacCoverageLedger {
   expectedInPlanA: number;
   expectedInPlanB: number;
   coveragePctMapeo: number;
+  coveragePctDetalle: number;
   coveragePctPlan: number;
   semestersExpected: number[];
   semestersCovered: number[];
@@ -88,6 +89,7 @@ export interface PaecValueChainSummary {
   semesterScope: 'Semestre A' | 'Semestre B';
   distinctUacs: string[];
   linkCount: number;
+  longestConnectedPathUacs: number;
   valid3PlusUacs: boolean;
   isBroken: boolean;
   brokenReasons: string[];
@@ -263,7 +265,7 @@ export function buildPaecUacCoverageLedger(params: {
 
   const semestersExpected = Array.from(new Set(entries.map((e) => e.semester))).sort((a, b) => a - b);
   const semestersCovered = semestersExpected.filter((sem) =>
-    entries.filter((e) => e.semester === sem).every((e) => e.inMapeo && e.inPlanOperativo)
+    entries.filter((e) => e.semester === sem).every((e) => e.inMapeo && e.inDetalle && e.inPlanOperativo)
   );
   const missingSemesters = semestersExpected.filter((sem) => !semestersCovered.includes(sem));
 
@@ -284,6 +286,7 @@ export function buildPaecUacCoverageLedger(params: {
     expectedInPlanA: expectedAEntries.length,
     expectedInPlanB: expectedBEntries.length,
     coveragePctMapeo: total > 0 ? Math.round((coveredInMapeo / total) * 100) : 0,
+    coveragePctDetalle: total > 0 ? Math.round((coveredInDetalle / total) * 100) : 0,
     coveragePctPlan: total > 0 ? Math.round((coveredInPlanTotal / total) * 100) : 0,
     semestersExpected,
     semestersCovered,
@@ -297,10 +300,63 @@ export function buildPaecUacCoverageLedger(params: {
     isCompleteCoverage:
       total > 0 &&
       missingFromMapeo.length === 0 &&
+      missingFromDetalle.length === 0 &&
       missingFromPlanA.length === 0 &&
       missingFromPlanB.length === 0,
     entries,
   };
+}
+
+const ARTIFACT_STOPWORDS = new Set([
+  'de', 'del', 'la', 'el', 'los', 'las', 'un', 'una', 'unos', 'unas', 'en', 'con', 'para', 'por',
+  'al', 'sobre', 'sus', 'su', 'como', 'que', 'se', 'lo', 'le', 'les', 'desde', 'hacia', 'mediante',
+  'entre', 'sin', 'mas', 'muy', 'cada', 'todo', 'toda', 'todos', 'todas', 'este', 'esta', 'estos',
+  'estas', 'ese', 'esa', 'esos', 'esas', 'proyecto', 'comunitario', 'escolar', 'paec', 'pec',
+]);
+
+function extractArtifactTokens(text: string): Set<string> {
+  const norm = normalizeUacText(text);
+  const tokens = norm
+    .split(' ')
+    .filter((t) => t.length >= 3 && !ARTIFACT_STOPWORDS.has(t));
+  return new Set(tokens);
+}
+
+/**
+ * Verifica continuidad real de artefacto entre el `deliverable` producido por la UAC proveedora
+ * y el `input` declarado por la UAC receptora. Acepta coincidencia exacta, inclusión directa o
+ * superposición léxica sustantiva (>= 35% de tokens significativos) y rechaza artefactos inconexos.
+ */
+export function deliverableMatchesInput(deliverable: string, input: string): boolean {
+  const normDel = normalizeUacText(deliverable);
+  const normIn = normalizeUacText(input);
+  if (!normDel || !normIn) return false;
+  if (normDel === normIn || normIn.includes(normDel) || normDel.includes(normIn)) return true;
+
+  const delTokens = extractArtifactTokens(deliverable);
+  const inTokens = extractArtifactTokens(input);
+  if (delTokens.size === 0 || inTokens.size === 0) return false;
+
+  let shared = 0;
+  for (const t of delTokens) {
+    if (inTokens.has(t)) shared++;
+  }
+  const minSize = Math.min(delTokens.size, inTokens.size);
+  if (minSize <= 2) return shared >= 1;
+  return shared >= 2 && shared / minSize >= 0.35;
+}
+
+/** Cuenta cuántas filas del plan operativo conservan progresiones crudas pre-Fase C (>280 chars o con "Contenidos:"). */
+export function countRawPaecProgressions(rows: PlanOperativoRow[] = []): number {
+  let count = 0;
+  for (const r of rows) {
+    const prog = String(r.progression || '').trim();
+    if (!prog) continue;
+    if (prog.length > 280 || /\[?\bContenidos(?:\s+formativos)?\s*:/i.test(prog)) {
+      count++;
+    }
+  }
+  return count;
 }
 
 function hasAnyStructuredChainMetadata(row: PlanOperativoRow): boolean {
@@ -391,7 +447,22 @@ export function analyzePaecTransversalChains(params: {
         );
       }
 
-      // 2. Validar eslabones (insumos, entregables, existencia de proveedores/receptores y orden temporal)
+      // 2. Validar eslabones individuales, existencia, cronología y continuidad real del grafo A -> B -> C
+      const adjacency = new Map<number, Set<number>>();
+      const inDegree = new Array<number>(links.length).fill(0);
+      const outDegree = new Array<number>(links.length).fill(0);
+      const reportedEdgeIssues = new Set<string>();
+      const pushUniqueReason = (key: string, msg: string) => {
+        if (!reportedEdgeIssues.has(key)) {
+          reportedEdgeIssues.add(key);
+          brokenReasons.push(msg);
+        }
+      };
+
+      for (let idx = 0; idx < links.length; idx++) {
+        adjacency.set(idx, new Set<number>());
+      }
+
       for (let idx = 0; idx < links.length; idx++) {
         const link = links[idx]!;
         const isFirst = idx === 0;
@@ -400,54 +471,163 @@ export function analyzePaecTransversalChains(params: {
         const toIsTerminal = !link.toUac || DESTINATION_TERMINAL_RE.test(link.toUac);
 
         if (!isFirst && fromIsOrigin) {
-          brokenReasons.push(
+          pushUniqueReason(
+            `mid-origin:${idx}`,
             `Cadena ${chainId} (${link.uac}, ${link.week}): eslabón intermedio sin fromUac válida.`
           );
         }
         if (!isFirst && link.input.length < 6) {
-          brokenReasons.push(
+          pushUniqueReason(
+            `no-input:${idx}`,
             `Cadena ${chainId} (${link.uac}, ${link.week}): falta especificar el insumo concreto recibido (input).`
           );
         }
         if (!isLast && link.deliverable.length < 6) {
-          brokenReasons.push(
+          pushUniqueReason(
+            `no-deliv:${idx}`,
             `Cadena ${chainId} (${link.uac}, ${link.week}): falta especificar el entregable concreto producido (deliverable).`
           );
         }
 
-        // Verificar que fromUac (no origen) exista en el mismo plan y no sea posterior en semanas
-        if (link.fromUac && !fromIsOrigin) {
-          const providerInChain = links.find((other) => paecUacMatchesStrict(other.uac, link.fromUac));
-          const providerInPlan = planUacsInScope.some((u) => paecUacMatchesStrict(u, link.fromUac));
-          if (!providerInPlan) {
-            brokenReasons.push(
-              `Cadena ${chainId} (${link.uac}): UAC proveedora "${link.fromUac}" no existe en ${scope}.`
+        // Validar enlace saliente (u -> v): toUac debe existir en esta cadena, coincidir con v.fromUac,
+        // respetar cronología y transferir un artefacto consistente (deliverable -> input).
+        if (link.toUac && !toIsTerminal) {
+          const consumerInPlan = planUacsInScope.some((u) => paecUacMatchesStrict(u, link.toUac));
+          const consumerIdx = links.findIndex(
+            (other, j) => j !== idx && paecUacMatchesStrict(other.uac, link.toUac)
+          );
+          if (!consumerInPlan) {
+            pushUniqueReason(
+              `to-missing-plan:${idx}`,
+              `Cadena ${chainId} (${link.uac}): UAC receptora "${link.toUac}" no existe en ${scope}.`
             );
-          } else if (providerInChain && providerInChain.weekNum > 0 && link.weekNum > 0 && providerInChain.weekNum > link.weekNum) {
-            brokenReasons.push(
-              `Cadena ${chainId}: inversión cronológica — "${providerInChain.uac}" (Sem. ${providerInChain.weekNum}) entrega a "${link.uac}" (Sem. ${link.weekNum}).`
+          } else if (consumerIdx === -1) {
+            pushUniqueReason(
+              `to-outside-chain:${idx}`,
+              `Cadena ${chainId} (${link.uac}): UAC receptora "${link.toUac}" no participa dentro de la cadena ${chainId} (eslabón desconectado).`
             );
+          } else {
+            const consumer = links[consumerIdx]!;
+            const sameUac = paecUacMatchesStrict(link.uac, consumer.uac);
+            const chronoOk =
+              link.weekNum === 0 || consumer.weekNum === 0 || consumer.weekNum >= link.weekNum;
+            if (!chronoOk) {
+              pushUniqueReason(
+                `chrono:${idx}->${consumerIdx}`,
+                `Cadena ${chainId}: inversión cronológica — "${link.uac}" (Sem. ${link.weekNum}) intenta entregar a "${consumer.uac}" (Sem. ${consumer.weekNum}).`
+              );
+            }
+            const reciprocalFromOk =
+              Boolean(consumer.fromUac) &&
+              !ORIGIN_TERMINAL_RE.test(consumer.fromUac) &&
+              paecUacMatchesStrict(consumer.fromUac, link.uac);
+            if (!reciprocalFromOk) {
+              pushUniqueReason(
+                `handoff-uac:${idx}->${consumerIdx}`,
+                `Cadena ${chainId}: ruptura de continuidad — "${link.uac}" declara toUac="${link.toUac}", pero "${consumer.uac}" declara fromUac="${consumer.fromUac || 'vacío'}".`
+              );
+            }
+            const artifactOk =
+              link.deliverable.length >= 6 &&
+              consumer.input.length >= 6 &&
+              deliverableMatchesInput(link.deliverable, consumer.input);
+            if (!artifactOk && link.deliverable.length >= 6 && consumer.input.length >= 6) {
+              pushUniqueReason(
+                `handoff-artifact:${idx}->${consumerIdx}`,
+                `Cadena ${chainId}: discontinuidad de artefacto — "${link.uac}" entrega "${link.deliverable.slice(0, 60)}" pero "${consumer.uac}" declara recibir "${consumer.input.slice(0, 60)}".`
+              );
+            }
+            if (!sameUac && chronoOk && reciprocalFromOk && artifactOk) {
+              if (!adjacency.get(idx)!.has(consumerIdx)) {
+                adjacency.get(idx)!.add(consumerIdx);
+                outDegree[idx]++;
+                inDegree[consumerIdx]++;
+              }
+            }
           }
         }
 
-        // Verificar que toUac (no cierre) exista en el mismo plan y no sea anterior en semanas
-        if (link.toUac && !toIsTerminal) {
-          const consumerInChain = links.find((other) => paecUacMatchesStrict(other.uac, link.toUac));
-          const consumerInPlan = planUacsInScope.some((u) => paecUacMatchesStrict(u, link.toUac));
-          if (!consumerInPlan) {
-            brokenReasons.push(
-              `Cadena ${chainId} (${link.uac}): UAC receptora "${link.toUac}" no existe en ${scope}.`
+        // Validar enlace entrante (u -> v): fromUac debe existir en esta cadena y apuntar hacia link.uac
+        if (link.fromUac && !fromIsOrigin) {
+          const providerInPlan = planUacsInScope.some((u) => paecUacMatchesStrict(u, link.fromUac));
+          const providerIdx = links.findIndex(
+            (other, j) => j !== idx && paecUacMatchesStrict(other.uac, link.fromUac)
+          );
+          if (!providerInPlan) {
+            pushUniqueReason(
+              `from-missing-plan:${idx}`,
+              `Cadena ${chainId} (${link.uac}): UAC proveedora "${link.fromUac}" no existe en ${scope}.`
             );
-          } else if (consumerInChain && consumerInChain.weekNum > 0 && link.weekNum > 0 && consumerInChain.weekNum < link.weekNum) {
-            brokenReasons.push(
-              `Cadena ${chainId}: inversión cronológica — "${link.uac}" (Sem. ${link.weekNum}) intenta entregar a "${consumerInChain.uac}" (Sem. ${consumerInChain.weekNum}).`
+          } else if (providerIdx === -1) {
+            pushUniqueReason(
+              `from-outside-chain:${idx}`,
+              `Cadena ${chainId} (${link.uac}): eslabón huérfano — UAC proveedora "${link.fromUac}" no forma parte de la cadena ${chainId}.`
             );
+          } else {
+            const provider = links[providerIdx]!;
+            if (provider.weekNum > 0 && link.weekNum > 0 && provider.weekNum > link.weekNum) {
+              pushUniqueReason(
+                `chrono:${providerIdx}->${idx}`,
+                `Cadena ${chainId}: inversión cronológica — "${provider.uac}" (Sem. ${provider.weekNum}) entrega a "${link.uac}" (Sem. ${link.weekNum}).`
+              );
+            }
+            const reciprocalToOk =
+              Boolean(provider.toUac) &&
+              !DESTINATION_TERMINAL_RE.test(provider.toUac) &&
+              paecUacMatchesStrict(provider.toUac, link.uac);
+            if (!reciprocalToOk) {
+              pushUniqueReason(
+                `handoff-uac:${providerIdx}->${idx}`,
+                `Cadena ${chainId}: ruptura de continuidad — "${link.uac}" declara fromUac="${link.fromUac}", pero "${provider.uac}" declara toUac="${provider.toUac || 'vacío'}".`
+              );
+            }
           }
         }
       }
 
+      // 3. Verificar camino dirigido continuo de >= 3 UACs distintas (evita 3 filas sueltas con mismo chainId)
+      const computeLongestPathFrom = (nodeIdx: number, visitedNodes: Set<number>, visitedUacs: string[]): number => {
+        let best = visitedUacs.length;
+        for (const nextIdx of adjacency.get(nodeIdx) || []) {
+          if (visitedNodes.has(nextIdx)) continue;
+          const nextUac = links[nextIdx]!.uac;
+          if (visitedUacs.some((u) => paecUacMatchesStrict(u, nextUac))) continue;
+          visitedNodes.add(nextIdx);
+          visitedUacs.push(nextUac);
+          const len = computeLongestPathFrom(nextIdx, visitedNodes, visitedUacs);
+          if (len > best) best = len;
+          visitedUacs.pop();
+          visitedNodes.delete(nextIdx);
+        }
+        return best;
+      };
+
+      let longestConnectedPathUacs = 0;
+      for (let idx = 0; idx < links.length; idx++) {
+        if (!links[idx]!.uac) continue;
+        const len = computeLongestPathFrom(idx, new Set([idx]), [links[idx]!.uac]);
+        if (len > longestConnectedPathUacs) longestConnectedPathUacs = len;
+      }
+
+      // Detectar nodos sueltos sin ningún enlace verificado dentro de la cadena
+      for (let idx = 0; idx < links.length; idx++) {
+        if (inDegree[idx] === 0 && outDegree[idx] === 0) {
+          pushUniqueReason(
+            `isolated-node:${idx}`,
+            `Cadena ${chainId} (${links[idx]!.uac}): fila desconectada sin enlace real verificado (fromUac/toUac + insumo/entregable) con el resto de la cadena.`
+          );
+        }
+      }
+
+      if (distinctUacs.length >= 3 && longestConnectedPathUacs < 3) {
+        pushUniqueReason(
+          `short-path:${chainId}`,
+          `Cadena ${chainId} (${scope}): los eslabones no forman un camino continuo A → B → C de ≥ 3 UACs distintas (camino conectado máximo: ${longestConnectedPathUacs} UAC(s)).`
+        );
+      }
+
       const isBroken = brokenReasons.length > 0;
-      const valid3PlusUacs = distinctUacs.length >= 3 && !isBroken;
+      const valid3PlusUacs = distinctUacs.length >= 3 && longestConnectedPathUacs >= 3 && !isBroken;
       if (isBroken) {
         brokenChainDetails.push(...brokenReasons);
       }
@@ -457,6 +637,7 @@ export function analyzePaecTransversalChains(params: {
         semesterScope: scope,
         distinctUacs,
         linkCount: links.length,
+        longestConnectedPathUacs,
         valid3PlusUacs,
         isBroken,
         brokenReasons,

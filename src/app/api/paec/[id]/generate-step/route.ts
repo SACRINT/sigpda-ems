@@ -4,6 +4,7 @@ import {
   getTeacherByEmail,
   getPaecProjectById,
   getProgramsCatalogForPaec,
+  markPaecProjectIncomplete,
   updatePaecProjectStep,
   updatePaecQualityAudit,
 } from '@/lib/db';
@@ -37,6 +38,7 @@ import {
   isLikelyLaboralUac,
 } from '@/lib/paec/plan-operativo-postprocessor';
 import {
+  buildPaecUacCoverageLedger,
   buildStableUacId,
   extractActiveUacsFromSchoolContext,
 } from '@/lib/paec/transversality-and-coverage';
@@ -149,6 +151,7 @@ export async function POST(
           ...(errRes.retryRequired ? { retryRequired: true } : {}),
           ...(errRes.failedChunks ? { failedChunks: errRes.failedChunks } : {}),
           ...(errRes.missingUacs ? { missingUacs: errRes.missingUacs } : {}),
+          ...(errRes.transversalityErrors ? { transversalityErrors: errRes.transversalityErrors } : {}),
         },
         { status: errRes.status }
       );
@@ -217,7 +220,7 @@ export async function POST(
 
     if (step === 5 && Array.isArray(parsedJson)) {
       const mapeoRows = (project.fase2_mapeo || []) as MapeoRow[];
-      parsedJson = (parsedJson as DetalleCurricularRow[]).map((row) => {
+      const distilledDetalle = (parsedJson as DetalleCurricularRow[]).map((row) => {
         const mapped = mapeoRows.find(
           (m) => m.uacName.toLowerCase().trim() === row.uacName.toLowerCase().trim() && Number(m.semester) === Number(row.semester)
         );
@@ -231,6 +234,34 @@ export async function POST(
           }),
         };
       });
+      // P0.4: Verificar cobertura exacta del 100% de UACs mapeadas también en la ruta no-chunked de Paso 5
+      if (!stepResultData && mapeoRows.length > 0) {
+        const cycleTypeStep5 = (project.cycle_type || project.cycleType || 'annual') as 'A' | 'B' | 'annual';
+        const ledgerStep5 = buildPaecUacCoverageLedger({
+          activeUacs: mapeoRows.map((m) => ({
+            uacName: m.uacName,
+            semester: Number(m.semester),
+            component: m.component,
+          })),
+          mapeo: mapeoRows,
+          detalleCurricular: distilledDetalle,
+          cycleType: cycleTypeStep5,
+        });
+        if (ledgerStep5.missingFromDetalle.length > 0) {
+          await markPaecProjectIncomplete(id, teacher.id, 5, 'fase2_detalle_curricular', distilledDetalle);
+          const missingUacs = ledgerStep5.missingFromDetalle.map((m) => `${m.uacName} (${m.semester}°)`);
+          return NextResponse.json(
+            {
+              error: `El Detalle Curricular quedó incompleto: faltan ${missingUacs.length} UAC(s) del mapeo (${missingUacs.slice(0, 6).join(', ')}${missingUacs.length > 6 ? '…' : ''}). Reintenta el Paso 5.`,
+              incomplete: true,
+              retryRequired: true,
+              missingUacs,
+            },
+            { status: 422 }
+          );
+        }
+      }
+      parsedJson = distilledDetalle;
     }
 
     // Persistir el resultado definitivo en la BD Neon

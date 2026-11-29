@@ -348,6 +348,31 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
             };
           }
 
+          // P0.4: Verificar cobertura exacta del 100% de UACs mapeadas en Detalle Curricular (Paso 5)
+          const cycleTypeStep5 = (project.cycle_type || project.cycleType || 'annual') as 'A' | 'B' | 'annual';
+          const ledgerStep5 = buildPaecUacCoverageLedger({
+            activeUacs: mapeo.map((m) => ({ uacName: m.uacName, semester: Number(m.semester), component: m.component })),
+            mapeo,
+            detalleCurricular: allDetalleRows,
+            cycleType: cycleTypeStep5,
+          });
+          if (ledgerStep5.missingFromDetalle.length > 0) {
+            await markPaecProjectIncomplete(id, teacherId, 5, 'fase2_detalle_curricular', allDetalleRows);
+            const missingDetalleNames = ledgerStep5.missingFromDetalle.map((m) => `${m.uacName} (${m.semester}°)`);
+            return {
+              fieldName,
+              userPrompt,
+              stepResultData: null,
+              errorResponse: {
+                error: `El Detalle Curricular quedó incompleto: faltan ${missingDetalleNames.length} UAC(s) del mapeo (${missingDetalleNames.slice(0, 6).join(', ')}${missingDetalleNames.length > 6 ? '…' : ''}). Reintenta el Paso 5.`,
+                status: 422,
+                incomplete: true,
+                retryRequired: true,
+                missingUacs: missingDetalleNames,
+              },
+            };
+          }
+
           stepResultData = allDetalleRows;
         } else {
           const matchedCatalog = mapeo.map((u) =>
