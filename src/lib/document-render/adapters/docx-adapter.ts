@@ -5,6 +5,7 @@
  */
 
 import * as crypto from 'crypto';
+import JSZip from 'jszip';
 import {
   AlignmentType,
   BorderStyle,
@@ -299,6 +300,26 @@ export function buildDocxDocument(model: DocumentModel): Document {
   });
 }
 
+const DETERMINISTIC_CORE_ISO = '1980-01-01T00:00:00Z';
+const DETERMINISTIC_ZIP_DATE = new Date(Date.UTC(1980, 0, 1, 0, 0, 0));
+
+/** Fija `dcterms:created/modified` y mtimes ZIP para lograr DOCX bit-a-bit determinista. */
+async function stabilizeDocxBuffer(rawBuffer: Buffer): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(rawBuffer);
+  const coreEntry = zip.file('docProps/core.xml');
+  if (coreEntry) {
+    const coreXml = await coreEntry.async('string');
+    const fixedXml = coreXml
+      .replace(/(<dcterms:created\b[^>]*>)[^<]*(<\/dcterms:created>)/g, `$1${DETERMINISTIC_CORE_ISO}$2`)
+      .replace(/(<dcterms:modified\b[^>]*>)[^<]*(<\/dcterms:modified>)/g, `$1${DETERMINISTIC_CORE_ISO}$2`);
+    zip.file('docProps/core.xml', fixedXml);
+  }
+  for (const entry of Object.values(zip.files)) {
+    entry.date = DETERMINISTIC_ZIP_DATE;
+  }
+  return Buffer.from(await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+}
+
 export class DocxRenderAdapter implements DocumentRenderPort {
   readonly target = 'docx' as const;
 
@@ -308,7 +329,8 @@ export class DocxRenderAdapter implements DocumentRenderPort {
     void _options;
     const started = Date.now();
     assertValidDocumentModel(model, this.guards);
-    const buffer = Buffer.from(await Packer.toBuffer(buildDocxDocument(model)));
+    const rawBuffer = Buffer.from(await Packer.toBuffer(buildDocxDocument(model)));
+    const buffer = await stabilizeDocxBuffer(rawBuffer);
     return {
       target: 'docx',
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

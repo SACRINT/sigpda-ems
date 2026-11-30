@@ -146,14 +146,15 @@ export function* iterateModelText(model: DocumentModel): Generator<{ path: strin
           break;
         case 'table':
           if (block.caption) yield { path: `${base}.caption`, text: block.caption };
-          for (const [ci, col] of block.columns.entries()) yield { path: `${base}.columns[${ci}]`, text: col.header };
-          for (const [ri, row] of block.rows.entries()) {
-            for (const [ci, cell] of row.cells.entries()) {
-              yield { path: `${base}.rows[${ri}].cells[${ci}]`, text: cell };
+          if (block.rows.length > 0) {
+            for (const [ci, col] of block.columns.entries()) yield { path: `${base}.columns[${ci}]`, text: col.header };
+            for (const [ri, row] of block.rows.entries()) {
+              for (const [ci, cell] of row.cells.entries()) {
+                yield { path: `${base}.rows[${ri}].cells[${ci}]`, text: cell };
+              }
             }
-          }
-          if (block.rows.length === 0 && block.emptyMessage) {
-            yield { path: `${base}.emptyMessage`, text: block.emptyMessage };
+          } else {
+            yield { path: `${base}.emptyMessage`, text: block.emptyMessage ?? 'Sin registros.' };
           }
           break;
         case 'pageBreak':

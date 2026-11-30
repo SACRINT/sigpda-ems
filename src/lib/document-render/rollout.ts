@@ -5,19 +5,24 @@
  * Contratos garantizados:
  *  - Por defecto devuelve `'legacy'`, preservando intactos los generadores actuales y sus golden baselines.
  *  - `?engine=unified` (o `UNIFIED_DOC_ENGINE_ENABLED=true`): usa `DocumentRenderPort` en DOCX/PDF.
- *  - Si en un entorno serverless no existe binario `typst`, `?engine=unified` degrada limpiamente al
- *    generador legado con cabecera `X-Render-Engine: legacy-fallback` (mientras `?engine=unified-strict`
- *    responde HTTP 503 explícito y `?engine=typst-source` devuelve el fuente `.typ` determinista).
+ *  - En PDF unificado, compila vía `EDITORIAL_WORKER_URL` (`/compile-source`) o binario local `typst`.
+ *  - Errores de validación de dominio (`DocumentModelValidationError`, `PaecModelNotNormalizedError`,
+ *    `PmcModelValidationError`) SIEMPRE devuelven HTTP 422 (nunca degradan silenciosamente a legacy).
+ *  - Si no hay worker/binario Typst o falla la compilación remota/local, `?engine=unified` degrada
+ *    limpiamente a `legacy-fallback`, mientras `?engine=unified-strict` devuelve HTTP 503 explícito.
  */
 
 import { NextResponse } from 'next/server';
 import { isTypstAvailable } from '@/lib/editorial/typst-compiler';
+import { isRemoteEditorialWorkerConfigured } from '@/lib/editorial/worker-client';
 import { logger } from '@/lib/logger';
 import {
   DocumentModelValidationError,
   type ContentGuard,
   type DocumentModel,
 } from './document-model';
+import { PaecModelNotNormalizedError } from './mappers/paec-shared';
+import { PmcModelValidationError } from './mappers/pmc-document';
 import { createDocumentRenderer } from './registry';
 
 export type RequestedDocumentEngine = 'legacy' | 'unified' | 'unified-strict' | 'typst-source';
@@ -67,6 +72,40 @@ function buildDisposition(filename: string, encodeFilename: boolean): string {
     : `attachment; filename="${filename}"`;
 }
 
+function validationErrorResponse(error: unknown): NextResponse | null {
+  if (error instanceof DocumentModelValidationError) {
+    return NextResponse.json(
+      {
+        error: error.message,
+        code: 'DOCUMENT_MODEL_VALIDATION_FAILED',
+        issues: error.issues,
+      },
+      { status: 422 }
+    );
+  }
+  if (error instanceof PaecModelNotNormalizedError) {
+    return NextResponse.json(
+      {
+        error: error.message,
+        code: 'PAEC_MODEL_NOT_NORMALIZED',
+        issues: error.issues,
+      },
+      { status: 422 }
+    );
+  }
+  if (error instanceof PmcModelValidationError) {
+    return NextResponse.json(
+      {
+        error: error.message,
+        code: 'PMC_MODEL_VALIDATION_FAILED',
+        fails: error.fails,
+      },
+      { status: 422 }
+    );
+  }
+  return null;
+}
+
 export async function serveUnifiedExportResponse(params: ServeUnifiedExportParams): Promise<NextResponse> {
   const {
     engine,
@@ -101,8 +140,9 @@ export async function serveUnifiedExportResponse(params: ServeUnifiedExportParam
   }
 
   try {
+    const model = buildModel();
+
     if (engine === 'typst-source') {
-      const model = buildModel();
       const res = await createDocumentRenderer('typst-source', guards).render(model);
       const uint8 = new Uint8Array(res.buffer);
       return new NextResponse(uint8, {
@@ -120,7 +160,6 @@ export async function serveUnifiedExportResponse(params: ServeUnifiedExportParam
     }
 
     if (format === 'docx') {
-      const model = buildModel();
       const res = await createDocumentRenderer('docx', guards).render(model);
       const uint8 = new Uint8Array(res.buffer);
       return new NextResponse(uint8, {
@@ -137,12 +176,12 @@ export async function serveUnifiedExportResponse(params: ServeUnifiedExportParam
       });
     }
 
-    const typstAvailable = await isTypstAvailable();
-    if (!typstAvailable) {
+    const canUseTypst = isRemoteEditorialWorkerConfigured() || (await isTypstAvailable());
+    if (!canUseTypst) {
       if (engine === 'unified-strict') {
         return NextResponse.json(
           {
-            error: 'El compilador Typst no está disponible en este entorno de ejecución.',
+            error: 'No hay compilador Typst local ni worker remoto configurado en este entorno.',
             code: 'TYPST_BINARY_UNAVAILABLE',
           },
           {
@@ -155,7 +194,7 @@ export async function serveUnifiedExportResponse(params: ServeUnifiedExportParam
         );
       }
 
-      logger.warn('[DocumentRenderPort] Binario Typst no disponible; usando fallback legado jsPDF.');
+      logger.warn('[DocumentRenderPort] Typst local/remoto no disponible; usando fallback legado jsPDF.');
       const fallbackBuffer = await legacyRender();
       const uint8 = new Uint8Array(fallbackBuffer);
       return new NextResponse(uint8, {
@@ -171,33 +210,63 @@ export async function serveUnifiedExportResponse(params: ServeUnifiedExportParam
       });
     }
 
-    const model = buildModel();
-    const res = await createDocumentRenderer('pdf-typst', guards).render(model);
-    const uint8 = new Uint8Array(res.buffer);
-    return new NextResponse(uint8, {
-      status: 200,
-      headers: {
-        'Content-Type': res.mimeType,
-        'Content-Disposition': buildDisposition(`${filenameBase}.pdf`, encodeFilename),
-        'Content-Length': String(uint8.byteLength),
-        'X-Render-Engine': 'unified-typst',
-        'X-Document-Fingerprint': res.fingerprint.textSha256,
-        'X-Artifact-Sha256': res.sha256,
-        ...(typeof res.pageCount === 'number' ? { 'X-Render-Pages': String(res.pageCount) } : {}),
-        ...extraHeaders,
-      },
-    });
-  } catch (error) {
-    if (error instanceof DocumentModelValidationError) {
-      return NextResponse.json(
-        {
-          error: error.message,
-          code: 'DOCUMENT_MODEL_VALIDATION_FAILED',
-          issues: error.issues,
+    try {
+      const res = await createDocumentRenderer('pdf-typst', guards).render(model);
+      const uint8 = new Uint8Array(res.buffer);
+      return new NextResponse(uint8, {
+        status: 200,
+        headers: {
+          'Content-Type': res.mimeType,
+          'Content-Disposition': buildDisposition(`${filenameBase}.pdf`, encodeFilename),
+          'Content-Length': String(uint8.byteLength),
+          'X-Render-Engine': 'unified-typst',
+          'X-Document-Fingerprint': res.fingerprint.textSha256,
+          'X-Artifact-Sha256': res.sha256,
+          ...(res.executionSource ? { 'X-Typst-Execution': res.executionSource } : {}),
+          ...(typeof res.pageCount === 'number' ? { 'X-Render-Pages': String(res.pageCount) } : {}),
+          ...extraHeaders,
         },
-        { status: 422 }
-      );
+      });
+    } catch (compileError) {
+      const validationRes = validationErrorResponse(compileError);
+      if (validationRes) return validationRes;
+
+      const msg = compileError instanceof Error ? compileError.message : String(compileError);
+      if (engine === 'unified-strict') {
+        return NextResponse.json(
+          {
+            error: 'Falló la compilación PDF con Typst.',
+            code: 'TYPST_COMPILE_FAILED',
+            detail: msg,
+          },
+          {
+            status: 503,
+            headers: {
+              'X-Render-Engine': 'unified-compile-error',
+              ...extraHeaders,
+            },
+          }
+        );
+      }
+
+      logger.warn('[DocumentRenderPort] Error compilando PDF Typst; usando fallback legado jsPDF:', { error: msg });
+      const fallbackBuffer = await legacyRender();
+      const uint8 = new Uint8Array(fallbackBuffer);
+      return new NextResponse(uint8, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': buildDisposition(`${filenameBase}.pdf`, encodeFilename),
+          'Content-Length': String(uint8.byteLength),
+          'X-Render-Engine': 'legacy-fallback',
+          'X-Render-Fallback-Reason': 'typst-compile-error',
+          ...extraHeaders,
+        },
+      });
     }
+  } catch (error) {
+    const validationRes = validationErrorResponse(error);
+    if (validationRes) return validationRes;
     throw error;
   }
 }

@@ -30,6 +30,7 @@ import {
   createDocumentRenderer,
   DocumentModelValidationError,
   extractPdfText,
+  iterateModelText,
   modelToTypstSource,
   renderDocument,
   resolveRequestedDocumentEngine,
@@ -38,7 +39,11 @@ import {
   verifyRenderParity,
   type DocumentModel,
 } from '@/lib/document-render';
-import { isTypstAvailableSync } from '@/lib/editorial/typst-compiler';
+import {
+  isTypstAvailable,
+  isTypstAvailableSync,
+  resetTypstAvailabilityCache,
+} from '@/lib/editorial/typst-compiler';
 import { normalizePaecProject } from '@/lib/paec/normalize-project';
 import {
   GOLDEN_PAEC_PROJECT,
@@ -562,5 +567,103 @@ describe('DocumentRenderPort — rollout opt-in y respuestas HTTP', () => {
     expect(badRes.status).toBe(422);
     const body = (await badRes.json()) as { code: string };
     expect(body.code).toBe('DOCUMENT_MODEL_VALIDATION_FAILED');
+
+    const paecDirtyRes = await serveUnifiedExportResponse({
+      engine: 'unified',
+      format: 'docx',
+      filenameBase: 'Paec_Dirty',
+      buildModel: () => {
+        throw new PaecModelNotNormalizedError([]);
+      },
+      legacyRender: legacySpy,
+    });
+    expect(paecDirtyRes.status).toBe(422);
+    expect(((await paecDirtyRes.json()) as { code: string }).code).toBe('PAEC_MODEL_NOT_NORMALIZED');
+
+    const pmcDirtyRes = await serveUnifiedExportResponse({
+      engine: 'unified',
+      format: 'pdf',
+      filenameBase: 'Pmc_Dirty',
+      buildModel: () => {
+        throw new PmcModelValidationError(['inversión matemática']);
+      },
+      legacyRender: legacySpy,
+    });
+    expect(pmcDirtyRes.status).toBe(422);
+    expect(((await pmcDirtyRes.json()) as { code: string }).code).toBe('PMC_MODEL_VALIDATION_FAILED');
+  });
+
+  it('18. Regresión P2: tabla vacía con encabezados únicos + emptyMessage conserva cobertura 1.0 y paridad OK', async () => {
+    const emptyTblModel = baseModel({
+      sections: [
+        {
+          id: 's-empty',
+          orientation: 'portrait',
+          blocks: [
+            { type: 'heading', level: 1, text: 'Sección con tabla vacía' },
+            {
+              type: 'table',
+              id: 't-empty',
+              columns: [
+                { header: 'ColumnaUnicaAlpha', widthPct: 50 },
+                { header: 'ColumnaUnicaBeta', widthPct: 50 },
+              ],
+              rows: [],
+              emptyMessage: 'Sin filas disponibles para mostrar en este corte.',
+            },
+          ],
+        },
+      ],
+    });
+
+    const texts = [...iterateModelText(emptyTblModel)].map((t) => t.text).join(' ');
+    expect(texts).not.toContain('ColumnaUnicaAlpha');
+    expect(texts).not.toContain('ColumnaUnicaBeta');
+    expect(texts).toContain('Sin filas disponibles para mostrar en este corte.');
+
+    const docx = await createDocumentRenderer('docx').render(emptyTblModel);
+    const pdf = hasTypst ? await createDocumentRenderer('pdf-typst').render(emptyTblModel) : undefined;
+    const report = await verifyRenderParity({
+      model: emptyTblModel,
+      fingerprint: docx.fingerprint,
+      docx: docx.buffer,
+      pdf: pdf?.buffer,
+    });
+    expect(report.issues).toEqual([]);
+    expect(report.docx!.coverage).toBe(1);
+    if (pdf) expect(report.pdf!.coverage).toBe(1);
+  }, 60000);
+
+  it('19. Regresión P2 real: PIPS con planteles_json y cronograma_json vacíos pasa paridad (>= 99%)', async () => {
+    const sparsePips: PipsProject = {
+      ...samplePipsProject(),
+      planteles_json: [],
+      cronograma_json: [],
+    };
+    const model = buildPipsDocumentModel(sparsePips);
+    const docx = await createDocumentRenderer('docx', PIPS_CONTENT_GUARDS).render(model);
+    const pdf = hasTypst ? await createDocumentRenderer('pdf-typst', PIPS_CONTENT_GUARDS).render(model) : undefined;
+    const report = await verifyRenderParity({
+      model,
+      fingerprint: docx.fingerprint,
+      docx: docx.buffer,
+      pdf: pdf?.buffer,
+    });
+    expect(report.issues).toEqual([]);
+    expect(report.docx!.coverage).toBeGreaterThanOrEqual(0.99);
+    if (pdf) expect(report.pdf!.coverage).toBeGreaterThanOrEqual(0.99);
+  }, 60000);
+
+  it('20. El DOCX es bit-a-bit determinista (mismo modelo → mismo SHA-256) y isTypstAvailable memoiza', async () => {
+    const model = baseModel();
+    const a = await createDocumentRenderer('docx').render(model);
+    const b = await createDocumentRenderer('docx').render(model);
+    expect(a.sha256).toBe(b.sha256);
+
+    resetTypstAvailabilityCache();
+    const first = await isTypstAvailable();
+    const second = await isTypstAvailable();
+    expect(first).toBe(hasTypst);
+    expect(second).toBe(first);
   });
 });
