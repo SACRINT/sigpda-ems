@@ -21,7 +21,26 @@ const crypto = require('crypto');
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const WORKER_SECRET = process.env.EDITORIAL_WORKER_SECRET || '';
 const FONTS_DIR = process.env.FONTS_DIR || path.join(__dirname, 'fonts');
-const DEFAULT_COMPILE_TIMEOUT_MS = parseInt(process.env.EDITORIAL_COMPILE_TIMEOUT_MS || '60000', 10);
+/**
+ * Normaliza un timeout en milisegundos garantizando un entero finito positivo.
+ * Evita que `NaN`, valores vacíos o no positivos desactiven el temporizador.
+ */
+function resolveEffectiveCompileTimeoutMs(rawValue, fallbackMs = 60000) {
+  const safeFallback =
+    typeof fallbackMs === 'number' && Number.isFinite(fallbackMs) && fallbackMs > 0
+      ? fallbackMs
+      : 60000;
+  if (rawValue === undefined || rawValue === null || rawValue === '') {
+    return safeFallback;
+  }
+  const parsed = Number(rawValue);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : safeFallback;
+}
+
+const DEFAULT_COMPILE_TIMEOUT_MS = resolveEffectiveCompileTimeoutMs(
+  process.env.EDITORIAL_COMPILE_TIMEOUT_MS,
+  60000,
+);
 
 /**
  * Logger estructurado para worker standalone (compatible con formato JSON en producción)
@@ -354,10 +373,11 @@ async function compileWithTypstChildProcess(inputPath, outputPath, options = {})
   const startTime = Date.now();
   const cgroupBefore = readCgroupMemoryPeakBytes();
   const memBeforeParent = process.memoryUsage();
-  const timeoutMs =
-    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? options.timeoutMs
-      : DEFAULT_COMPILE_TIMEOUT_MS;
+  const safeDefaultTimeoutMs = resolveEffectiveCompileTimeoutMs(
+    process.env.EDITORIAL_COMPILE_TIMEOUT_MS,
+    DEFAULT_COMPILE_TIMEOUT_MS,
+  );
+  const timeoutMs = resolveEffectiveCompileTimeoutMs(options.timeoutMs, safeDefaultTimeoutMs);
 
   return new Promise((resolve, reject) => {
     const child = spawn(typstBinary, args, {
@@ -454,6 +474,76 @@ async function compileWithTypstChildProcess(inputPath, outputPath, options = {})
 }
 
 /**
+ * Lee un cuerpo JSON acotado a `maxBytes`, pausa el stream y espera el flush
+ * del HTTP 413 antes de destruir el socket, y captura throws síncronos de `onBody`.
+ */
+function withJsonRequestBody(req, res, maxBytes, onBody) {
+  const chunks = [];
+  let receivedBytes = 0;
+  let stopped = false;
+
+  req.on('data', (chunk) => {
+    if (stopped) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    receivedBytes += buf.length;
+    if (receivedBytes > maxBytes) {
+      stopped = true;
+      req.pause();
+      const destroyTimer = setTimeout(() => {
+        if (!req.destroyed) req.destroy();
+      }, 2000);
+      if (typeof destroyTimer.unref === 'function') destroyTimer.unref();
+      const cleanupReq = () => {
+        clearTimeout(destroyTimer);
+        if (!req.destroyed) req.destroy();
+      };
+      res.once('finish', cleanupReq);
+      res.once('close', cleanupReq);
+      if (!res.headersSent) {
+        res.writeHead(413);
+        res.end(JSON.stringify({ error: 'Payload demasiado grande' }));
+      } else {
+        cleanupReq();
+      }
+      return;
+    }
+    chunks.push(buf);
+  });
+
+  req.on('aborted', () => {
+    stopped = true;
+  });
+
+  req.on('error', (err) => {
+    if (stopped) return;
+    stopped = true;
+    logger.warn('Error leyendo stream de petición en worker', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    if (!res.headersSent) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ success: false, error: 'Error leyendo el cuerpo de la petición' }));
+    }
+  });
+
+  req.on('end', () => {
+    if (stopped) return;
+    const bodyRaw = Buffer.concat(chunks).toString('utf8');
+    Promise.resolve()
+      .then(() => onBody(bodyRaw))
+      .catch((err) => {
+        logger.error('Error inesperado manejando cuerpo de petición en worker', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        if (!res.headersSent) {
+          res.writeHead(500);
+          res.end(JSON.stringify({ success: false, error: 'Error interno en worker' }));
+        }
+      });
+  });
+}
+
+/**
  * Handler HTTP principal del Worker
  *
  * Arquitectura de Filesystem (AUD-01 / AUD-R2):
@@ -527,58 +617,6 @@ function handleRequest(req, res) {
       return res.end(JSON.stringify({ error: 'No autorizado' }));
     }
   }
-
-function withJsonRequestBody(req, res, maxBytes, onBody) {
-  const chunks = [];
-  let receivedBytes = 0;
-  let stopped = false;
-
-  req.on('data', (chunk) => {
-    if (stopped) return;
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
-    receivedBytes += buf.length;
-    if (receivedBytes > maxBytes) {
-      stopped = true;
-      if (!res.headersSent) {
-        res.writeHead(413);
-        res.end(JSON.stringify({ error: 'Payload demasiado grande' }));
-      }
-      req.destroy();
-      return;
-    }
-    chunks.push(buf);
-  });
-
-  req.on('aborted', () => {
-    stopped = true;
-  });
-
-  req.on('error', (err) => {
-    if (stopped) return;
-    stopped = true;
-    logger.warn('Error leyendo stream de petición en worker', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    if (!res.headersSent) {
-      res.writeHead(400);
-      res.end(JSON.stringify({ success: false, error: 'Error leyendo el cuerpo de la petición' }));
-    }
-  });
-
-  req.on('end', () => {
-    if (stopped) return;
-    const bodyRaw = Buffer.concat(chunks).toString('utf8');
-    Promise.resolve(onBody(bodyRaw)).catch((err) => {
-      logger.error('Error inesperado manejando cuerpo de petición en worker', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      if (!res.headersSent) {
-        res.writeHead(500);
-        res.end(JSON.stringify({ success: false, error: 'Error interno en worker' }));
-      }
-    });
-  });
-}
 
   // Endpoint 2: Compilación de capítulo
   if (req.method === 'POST' && url.pathname === '/compile') {
@@ -792,6 +830,8 @@ module.exports = {
   server,
   handleRequest,
   compileWithTypstChildProcess,
+  withJsonRequestBody,
+  resolveEffectiveCompileTimeoutMs,
   readVmHwmKb,
   resolveTypstBinary,
   resolveTemplatePath,

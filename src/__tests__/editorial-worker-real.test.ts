@@ -26,8 +26,13 @@ import { StudentChapter } from '@/lib/editorial/student-content-model';
 import { createDocumentRenderer, modelToTypstSource, type DocumentModel } from '@/lib/document-render';
 
 // Importar el handler real del worker
+const {
+  handleRequest,
+  compileWithTypstChildProcess,
+  withJsonRequestBody,
+  resolveEffectiveCompileTimeoutMs,
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { handleRequest, compileWithTypstChildProcess } = require('../../worker-editorial/server.js');
+} = require('../../worker-editorial/server.js');
 
 describe('Worker Container Typst — Integración Real sobre HTTP (P1-2)', () => {
   let testServer: http.Server;
@@ -327,4 +332,51 @@ describe('Worker Container Typst — Integración Real sobre HTTP (P1-2)', () =>
     expect(json.success).toBe(true);
     expect(json.pageCount).toBeGreaterThanOrEqual(1);
   }, 25000);
+
+  it('resuelve timeout seguro ante valores NaN/no positivos y maneja 413/throw síncrono en withJsonRequestBody (P3)', async () => {
+    expect(resolveEffectiveCompileTimeoutMs('NaN', 60000)).toBe(60000);
+    expect(resolveEffectiveCompileTimeoutMs('invalido', 60000)).toBe(60000);
+    expect(resolveEffectiveCompileTimeoutMs(0, 60000)).toBe(60000);
+    expect(resolveEffectiveCompileTimeoutMs(-50, 60000)).toBe(60000);
+    expect(resolveEffectiveCompileTimeoutMs('', 60000)).toBe(60000);
+    expect(resolveEffectiveCompileTimeoutMs('45000', 60000)).toBe(45000);
+
+    const miniServer = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      withJsonRequestBody(req, res, 64, () => {
+        throw new Error('fallo síncrono simulado');
+      });
+    });
+
+    await new Promise<void>((resolve) => miniServer.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = miniServer.address();
+      if (!addr || typeof addr === 'string') {
+        throw new Error('Dirección inválida');
+      }
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      // 1) Throw síncrono dentro de onBody -> 500 JSON capturado limpiamente
+      const resThrow = await fetch(base, {
+        method: 'POST',
+        body: JSON.stringify({ ok: true }),
+      });
+      expect(resThrow.status).toBe(500);
+      const bodyThrow = (await resThrow.json()) as { success: boolean; error: string };
+      expect(bodyThrow.success).toBe(false);
+
+      // 2) Exceso de maxBytes -> HTTP 413 con JSON íntegro recibido por el cliente antes de destruir socket
+      const res413 = await fetch(base, {
+        method: 'POST',
+        body: 'x'.repeat(256),
+      });
+      expect(res413.status).toBe(413);
+      const body413 = (await res413.json()) as { error: string };
+      expect(body413.error).toContain('demasiado grande');
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        miniServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
 });

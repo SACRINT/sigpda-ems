@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const templateVersion = await fetchEditorialWorkerTemplateVersion(55_000);
+  const templateVersion = await fetchEditorialWorkerTemplateVersion(58_000);
   return NextResponse.json({
     ok: true,
     warmed: Boolean(templateVersion),
