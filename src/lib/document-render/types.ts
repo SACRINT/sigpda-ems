@@ -23,8 +23,10 @@ export interface RenderResult {
   /** Solo para `pdf-typst`. */
   pageCount?: number;
   durationMs: number;
-  /** Identificador legible del motor (`docx@x`, `typst@0.15.1`, ...). */
+  /** Identificador legible del motor (`docx`, `typst@0.15.1`, ...). */
   engine: string;
+  /** Solo para `pdf-typst`: indica si compiló en el worker remoto o localmente. */
+  executionSource?: 'remote_worker' | 'local_fallback';
   fingerprint: DocumentFingerprint;
 }
 

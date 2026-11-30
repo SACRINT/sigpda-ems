@@ -498,19 +498,37 @@ function handleRequest(req, res) {
     }
   }
 
+function withJsonRequestBody(req, res, maxBytes, onBody) {
+  let bodyRaw = '';
+  let aborted = false;
+  req.on('data', (chunk) => {
+    if (aborted) return;
+    bodyRaw += chunk;
+    if (bodyRaw.length > maxBytes) {
+      aborted = true;
+      res.writeHead(413);
+      res.end(JSON.stringify({ error: 'Payload demasiado grande' }));
+      req.destroy();
+    }
+  });
+  req.on('end', () => {
+    if (!aborted) {
+      Promise.resolve(onBody(bodyRaw)).catch((err) => {
+        logger.error('Error inesperado manejando cuerpo de petición en worker', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        if (!res.headersSent) {
+          res.writeHead(500);
+          res.end(JSON.stringify({ success: false, error: 'Error interno en worker' }));
+        }
+      });
+    }
+  });
+}
+
   // Endpoint 2: Compilación de capítulo
   if (req.method === 'POST' && url.pathname === '/compile') {
-    let bodyRaw = '';
-    req.on('data', (chunk) => {
-      bodyRaw += chunk;
-      if (bodyRaw.length > 50 * 1024 * 1024) {
-        res.writeHead(413);
-        res.end(JSON.stringify({ error: 'Payload demasiado grande' }));
-        req.destroy();
-      }
-    });
-
-    req.on('end', async () => {
+    withJsonRequestBody(req, res, 50 * 1024 * 1024, async (bodyRaw) => {
       const scratchDir = path.join(
         os.tmpdir(),
         `sigpda_worker_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
@@ -621,6 +639,74 @@ function handleRequest(req, res) {
         logger.error('Error durante compilación de capítulo en worker', {
           error: err instanceof Error ? err.message : String(err),
           stack: err instanceof Error ? err.stack : undefined,
+        });
+        res.writeHead(500);
+        res.end(
+          JSON.stringify({
+            success: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      } finally {
+        fs.promises.rm(scratchDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+    return;
+  }
+
+  // Endpoint 3: Compilación genérica de fuente Typst autocontenida (DocumentRenderPort: PAEC/PMC/PIPS)
+  if (req.method === 'POST' && url.pathname === '/compile-source') {
+    withJsonRequestBody(req, res, 15 * 1024 * 1024, async (bodyRaw) => {
+      let payload;
+      try {
+        payload = JSON.parse(bodyRaw);
+      } catch {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ success: false, error: 'JSON inválido en /compile-source' }));
+      }
+
+      const typstSource = payload?.typstSource;
+      if (typeof typstSource !== 'string' || typstSource.trim().length === 0) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ success: false, error: 'Estructura inválida: falta typstSource no vacío' }));
+      }
+
+      const scratchDir = path.join(
+        os.tmpdir(),
+        `sigpda_worker_src_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      );
+
+      try {
+        await fs.promises.mkdir(scratchDir, { recursive: true });
+        const entryTypPath = path.join(scratchDir, 'document.typ');
+        const pdfOutputPath = path.join(scratchDir, 'output.pdf');
+        await fs.promises.writeFile(entryTypPath, typstSource, 'utf8');
+
+        const compileMetrics = await compileWithTypstChildProcess(entryTypPath, pdfOutputPath, {
+          workDir: scratchDir,
+          sourceDateEpoch: payload.options?.sourceDateEpoch ?? 0,
+        });
+
+        const pdfBuffer = await fs.promises.readFile(pdfOutputPath);
+        const sha256 = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
+        const pageCount = extractPageCount(pdfBuffer);
+
+        res.writeHead(200);
+        res.end(
+          JSON.stringify({
+            success: true,
+            sha256,
+            pageCount,
+            durationMs: compileMetrics.durationMs,
+            typstPeakMemoryMb: compileMetrics.typstPeakMemoryMb,
+            nodeHeapDeltaMb: compileMetrics.nodeHeapDeltaMb,
+            binaryVersion: typstVersion,
+            pdfBase64: pdfBuffer.toString('base64'),
+          }),
+        );
+      } catch (err) {
+        logger.error('Error durante compilación /compile-source en worker', {
+          error: err instanceof Error ? err.message : String(err),
         });
         res.writeHead(500);
         res.end(

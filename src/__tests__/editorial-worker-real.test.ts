@@ -18,8 +18,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import rawFixture from './fixtures/editorial/student-workbook-chapter.fixture.json';
-import { dispatchToEditorialWorker } from '@/lib/editorial/worker-client';
+import {
+  dispatchToEditorialWorker,
+  dispatchTypstSourceToWorker,
+} from '@/lib/editorial/worker-client';
 import { StudentChapter } from '@/lib/editorial/student-content-model';
+import { createDocumentRenderer, modelToTypstSource, type DocumentModel } from '@/lib/document-render';
 
 // Importar el handler real del worker
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -232,5 +236,65 @@ describe('Worker Container Typst — Integración Real sobre HTTP (P1-2)', () =>
       }
       await fs.promises.rm(emptyPublicDir, { recursive: true, force: true }).catch(() => {});
     }
+  }, 25000);
+
+  it('debe rechazar con 401 y 400 las peticiones inválidas a /compile-source', async () => {
+    const unauth = await fetch(`${workerBaseUrl}/compile-source`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ typstSource: '= Hola' }),
+    });
+    expect(unauth.status).toBe(401);
+
+    const invalid = await fetch(`${workerBaseUrl}/compile-source`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_SECRET}`,
+      },
+      body: JSON.stringify({ typstSource: '   ' }),
+    });
+    expect(invalid.status).toBe(400);
+    const data = (await invalid.json()) as { error: string };
+    expect(data.error).toContain('typstSource');
+  });
+
+  it('debe compilar fuente Typst genérica vía /compile-source y TypstPdfRenderAdapter usando worker remoto', async () => {
+    const model: DocumentModel = {
+      schemaVersion: 1,
+      kind: 'generic',
+      title: 'Prueba Remota Worker Typst',
+      locale: 'es-MX',
+      metadata: {},
+      sections: [
+        {
+          id: 's1',
+          orientation: 'portrait',
+          blocks: [
+            { type: 'heading', level: 1, text: 'Validación /compile-source' },
+            {
+              type: 'table',
+              id: 't1',
+              columns: [
+                { header: 'Indicador', widthPct: 50 },
+                { header: 'Valor', widthPct: 50 },
+              ],
+              rows: [{ cells: ['Aprobación', '95%'] }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const source = modelToTypstSource(model);
+    const compiled = await dispatchTypstSourceToWorker(source, { sourceDateEpoch: 0, timeoutMs: 25000 });
+    expect(compiled.success).toBe(true);
+    expect(compiled.source).toBe('remote_worker');
+    expect(compiled.pageCount).toBeGreaterThanOrEqual(1);
+    expect(compiled.pdfBuffer.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+
+    const rendered = await createDocumentRenderer('pdf-typst').render(model);
+    expect(rendered.executionSource).toBe('remote_worker');
+    expect(rendered.sha256).toBe(compiled.sha256);
   }, 25000);
 });

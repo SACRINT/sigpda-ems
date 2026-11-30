@@ -138,14 +138,35 @@ export async function getTypstVersion(binaryPath?: string): Promise<string> {
   }
 }
 
+const TYPST_AVAILABILITY_TTL_MS = 5 * 60 * 1000;
+const typstAvailabilityCache = new Map<string, { available: boolean; expiresAt: number }>();
+
+/** Limpia la caché de detección del binario Typst (útil en pruebas). */
+export function resetTypstAvailabilityCache(): void {
+  typstAvailabilityCache.clear();
+}
+
 /**
- * Verifica si Typst está instalado y ejecutable.
+ * Verifica si Typst está instalado y ejecutable (memoizado por binario/proceso).
  */
 export async function isTypstAvailable(binaryPath?: string): Promise<boolean> {
+  const bin = resolveTypstBinary(binaryPath);
+  const cached = typstAvailabilityCache.get(bin);
+  const now = Date.now();
+  if (cached && now < cached.expiresAt) {
+    return cached.available;
+  }
+
   try {
-    const version = await getTypstVersion(binaryPath);
-    return version.toLowerCase().includes('typst');
+    const version = await getTypstVersion(bin);
+    const available = version.toLowerCase().includes('typst');
+    typstAvailabilityCache.set(bin, {
+      available,
+      expiresAt: now + (available ? TYPST_AVAILABILITY_TTL_MS : 30_000),
+    });
+    return available;
   } catch {
+    typstAvailabilityCache.set(bin, { available: false, expiresAt: now + 30_000 });
     return false;
   }
 }
