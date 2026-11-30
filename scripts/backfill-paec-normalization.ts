@@ -95,7 +95,10 @@ async function main(): Promise<void> {
       cicloEscolar: SCHOOL_YEAR,
     });
 
-    if (norm.changedFields.length === 0 && issuesBefore.length === 0) {
+    const terminalStep = project.cycleType === 'A' ? 8 : 9;
+    const needsStatusPromotion = project.status === 'draft' && project.currentStep >= terminalStep;
+
+    if (norm.changedFields.length === 0 && issuesBefore.length === 0 && !needsStatusPromotion) {
       console.log(`[CLEAN] ${project.id} (${project.projectName.slice(0, 40)})`);
       continue;
     }
@@ -105,7 +108,7 @@ async function main(): Promise<void> {
     const issuesAfter = inspectPaecProjectCleanliness(norm.project);
 
     console.log(
-      `[${apply ? 'APPLY' : 'PREVIEW'}] ${project.id} (${project.projectName.slice(0, 42)}) | issues ${issuesBefore.length} -> ${issuesAfter.length} | changes=${norm.changes.length} | fields=[${norm.changedFields.join(', ')}] | score ${auditBefore.score}% (${auditBefore.totalScore}/${auditBefore.criterios.length * 4}) -> ${auditAfter.score}% (${auditAfter.totalScore}/${auditAfter.criterios.length * 4})`
+      `[${apply ? 'APPLY' : 'PREVIEW'}] ${project.id} (${project.projectName.slice(0, 42)}) | issues ${issuesBefore.length} -> ${issuesAfter.length} | changes=${norm.changes.length}${needsStatusPromotion ? ' | status draft->completed' : ''} | fields=[${norm.changedFields.join(', ')}] | score ${auditBefore.score}% (${auditBefore.totalScore}/${auditBefore.criterios.length * 4}) -> ${auditAfter.score}% (${auditAfter.totalScore}/${auditAfter.criterios.length * 4})`
     );
     norm.changes.slice(0, 5).forEach((ch) => {
       console.log(`   - ${ch.section}[${ch.rowIndex}].${ch.field} (${ch.semester}° ${ch.uac}): "${ch.before.slice(0, 70)}" => "${ch.after.slice(0, 70)}"`);
@@ -114,8 +117,13 @@ async function main(): Promise<void> {
       console.log(`   ... (+${norm.changes.length - 5} cambio(s) adicionales)`);
     }
 
-    if (apply && norm.changedFields.length > 0) {
-      const terminalStep = project.cycleType === 'A' ? 8 : 9;
+    if (issuesAfter.length > 0) {
+      console.error(`  [ERROR] Quedaron ${issuesAfter.length} defecto(s) sin limpiar en ${project.id}:`, issuesAfter.slice(0, 5));
+      process.exitCode = 1;
+      continue;
+    }
+
+    if (apply && (norm.changedFields.length > 0 || needsStatusPromotion)) {
       const shouldUpdateAudit = project.status === 'completed' || project.currentStep >= terminalStep;
       await applyPaecNormalizedFields(project.id, project.teacherId, {
         ...(norm.changedFields.includes('fase2_mapeo') ? { fase2Mapeo: norm.project.fase2Mapeo as object[] } : {}),

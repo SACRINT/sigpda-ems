@@ -5,6 +5,7 @@ import { SCHOOL_YEAR } from '@/lib/config';
 import {
   applyPaecNormalizedFields,
   getPaecProjectById,
+  getProgramsCatalogCached,
   getProgramsCatalogForPaec,
   getTeacherByEmail,
   type PaecCatalogItem,
@@ -44,7 +45,9 @@ export async function POST(
 
     let catalog: PaecCatalogItem[] = [];
     try {
-      if (typeof getProgramsCatalogForPaec === 'function') {
+      if (typeof getProgramsCatalogCached === 'function') {
+        catalog = await getProgramsCatalogCached([1, 2, 3, 4, 5, 6]);
+      } else if (typeof getProgramsCatalogForPaec === 'function') {
         catalog = await getProgramsCatalogForPaec([1, 2, 3, 4, 5, 6]);
       }
     } catch {

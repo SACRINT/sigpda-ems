@@ -8,7 +8,11 @@
  */
 
 import { SCHOOL_YEAR } from '@/lib/config';
-import { getProgramsCatalogForPaec, type PaecCatalogItem } from '@/lib/db/programs-catalog';
+import {
+  getProgramsCatalogCached,
+  getProgramsCatalogForPaec,
+  type PaecCatalogItem,
+} from '@/lib/db/programs-catalog';
 import { normalizePaecProject } from '@/lib/paec/normalize-project';
 import { auditPaecPlan } from '@/lib/qa/paec-pmc-semantic-qa';
 import type { PaecProject, PlanOperativoRow } from '@/types/paec';
@@ -74,7 +78,9 @@ export async function prepareAndAuditPaecExportWithCatalog(
 ): Promise<PaecExportGateResult> {
   let catalog: PaecCatalogItem[] = [];
   try {
-    if (typeof getProgramsCatalogForPaec === 'function') {
+    if (typeof getProgramsCatalogCached === 'function') {
+      catalog = await getProgramsCatalogCached([1, 2, 3, 4, 5, 6]);
+    } else if (typeof getProgramsCatalogForPaec === 'function') {
       catalog = await getProgramsCatalogForPaec([1, 2, 3, 4, 5, 6]);
     }
   } catch {

@@ -16,6 +16,7 @@ import {
 } from '@/lib/paec-curricular-helper';
 import {
   distillPaecProgression,
+  hasCurriculumTemplateBracket,
   isLikelyLaboralUac,
   normalizePaecStrategyLabel,
   rebalanceOperationalPlanWeeks,
@@ -82,8 +83,6 @@ export interface NormalizePaecProjectResult {
 }
 
 const ZERO_INDEX_RE = /\b(?:Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave)\s+0\b/i;
-const TEMPLATE_BRACKET_RE =
-  /\b(?:Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave|Contenido(?:\s+Formativo)?|Tema|Meta|Saber|Fase|Objetivo)\s*\[\d{1,2}\]|^\[(\d{1,2})\]\s*|[:;•*–-]\s*\[(\d{1,2})\]/i;
 const PROGRESIORC_RE = /\bProgresi[oó][rc]c?\b/i;
 const STRATEGY_TYPO_RE = /\b(?:STCAM|ABCP)\b/i;
 const RAW_CONTENIDOS_RE = /\[?\bContenidos(?:\s+formativos)?\s*:/i;
@@ -99,7 +98,7 @@ function detectTextCleanlinessTypes(value: string): PaecCleanlinessIssueType[] {
   const issues: PaecCleanlinessIssueType[] = [];
   if (!value) return issues;
   if (ZERO_INDEX_RE.test(value)) issues.push('prop_zero');
-  if (TEMPLATE_BRACKET_RE.test(value)) issues.push('template_bracket');
+  if (hasCurriculumTemplateBracket(value)) issues.push('template_bracket');
   if (PROGRESIORC_RE.test(value)) issues.push('typo_progresiorc');
   if (RAW_CONTENIDOS_RE.test(value)) issues.push('raw_contenidos');
   return issues;

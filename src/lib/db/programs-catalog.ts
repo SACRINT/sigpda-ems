@@ -73,6 +73,13 @@ export interface PaecCatalogItem {
   }> | null;
 }
 
+const PAEC_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+const paecCatalogCache = new Map<string, { expiresAt: number; data: PaecCatalogItem[] }>();
+
+export function clearProgramsCatalogCache(): void {
+  paecCatalogCache.clear();
+}
+
 export async function getProgramsCatalogForPaec(semesters: number[], subsystem?: string): Promise<PaecCatalogItem[]> {
   const client = sql();
   if (subsystem && subsystem !== 'all') {
@@ -89,6 +96,30 @@ export async function getProgramsCatalogForPaec(semesters: number[], subsystem?:
     WHERE semester = ANY(${semesters})
     ORDER BY semester, uac_name ASC
   `) as PaecCatalogItem[];
+}
+
+/**
+ * Variante cacheada (TTL 5 min) para rutas de lectura, normalización y exportación PAEC.
+ */
+export async function getProgramsCatalogCached(
+  semesters: number[] = [1, 2, 3, 4, 5, 6],
+  subsystem?: string
+): Promise<PaecCatalogItem[]> {
+  if (process.env.VITEST) {
+    return getProgramsCatalogForPaec(semesters, subsystem);
+  }
+  const normalizedSems = Array.from(new Set(semesters)).sort((a, b) => a - b);
+  const key = `${normalizedSems.join(',')}::${subsystem?.toLowerCase() ?? 'all'}`;
+  const cached = paecCatalogCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+  const data = await getProgramsCatalogForPaec(normalizedSems, subsystem);
+  paecCatalogCache.set(key, {
+    expiresAt: Date.now() + PAEC_CATALOG_CACHE_TTL_MS,
+    data,
+  });
+  return data;
 }
 
 export async function createProgramCatalogItem(data: ProgramCatalogItem) {
@@ -122,6 +153,7 @@ export async function createProgramCatalogItem(data: ProgramCatalogItem) {
       model_type = EXCLUDED.model_type
     RETURNING *
   `;
+  clearProgramsCatalogCache();
   return rows[0];
 }
 
@@ -150,6 +182,7 @@ export async function updateProgramCatalogItem(id: string, data: Partial<Program
     RETURNING *
   `;
   if (!rows || rows.length === 0) return null;
+  clearProgramsCatalogCache();
   return rows[0];
 }
 
@@ -157,6 +190,7 @@ export async function deleteProgramCatalogItem(id: string) {
   const rows = await sql()`
     DELETE FROM programs_catalog WHERE id = ${id}::uuid RETURNING id, uac_name
   `;
+  clearProgramsCatalogCache();
   return rows[0];
 }
 

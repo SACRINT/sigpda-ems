@@ -6,6 +6,7 @@ import {
   deletePaecProject,
   updatePaecProjectStep,
   updatePaecQualityAudit,
+  getProgramsCatalogCached,
   getProgramsCatalogForPaec,
   type PaecCatalogItem,
 } from '@/lib/db';
@@ -24,6 +25,9 @@ import { logger } from '@/lib/logger';
 
 async function loadCatalogSafe(): Promise<PaecCatalogItem[]> {
   try {
+    if (typeof getProgramsCatalogCached === 'function') {
+      return await getProgramsCatalogCached([1, 2, 3, 4, 5, 6]);
+    }
     if (typeof getProgramsCatalogForPaec === 'function') {
       return await getProgramsCatalogForPaec([1, 2, 3, 4, 5, 6]);
     }
@@ -31,6 +35,12 @@ async function loadCatalogSafe(): Promise<PaecCatalogItem[]> {
     // Fail-open para entornos sin BD o pruebas unitarias con mocks mínimos
   }
   return [];
+}
+
+function projectNeedsCatalogLookup(project: PaecProject, issues: ReturnType<typeof inspectPaecProjectCleanliness>): boolean {
+  if (issues.some((i) => i.type === 'generic_topic')) return true;
+  const mapeo = project.fase2Mapeo ?? [];
+  return mapeo.some((m) => !m.component);
 }
 
 export async function GET(
@@ -54,8 +64,8 @@ export async function GET(
       return NextResponse.json({ error: 'Proyecto no encontrado' }, { status: 404 });
     }
 
-    const catalog = await loadCatalogSafe();
     const cleanlinessIssues = inspectPaecProjectCleanliness(project);
+    const catalog = projectNeedsCatalogLookup(project, cleanlinessIssues) ? await loadCatalogSafe() : [];
     const { project: displayProject } = normalizePaecProject(project, {
       mode: 'display',
       catalog,
@@ -102,7 +112,15 @@ export async function PUT(
     }
 
     let payloadToSave: object = stepData;
-    const catalog = await loadCatalogSafe();
+    const normalizableField =
+      fieldName === 'fase2_mapeo' ||
+      fieldName === 'fase2_detalle_curricular' ||
+      fieldName === 'fase3_plan_operativo_a' ||
+      fieldName === 'fase3_plan_operativo_b';
+    const catalog =
+      normalizableField && projectNeedsCatalogLookup(existingProject, inspectPaecProjectCleanliness(existingProject))
+        ? await loadCatalogSafe()
+        : [];
 
     const mergeProjectForPersist = (base: PaecProject): PaecProject => {
       const merged: PaecProject = { ...base };
@@ -193,9 +211,11 @@ export async function PUT(
     }
 
     const cleanlinessIssues = inspectPaecProjectCleanliness(updated);
+    const needsCatalogAfterUpdate = projectNeedsCatalogLookup(updated, cleanlinessIssues);
+    const displayCatalog = needsCatalogAfterUpdate && catalog.length === 0 ? await loadCatalogSafe() : catalog;
     const { project: displayUpdated } = normalizePaecProject(updated, {
       mode: 'display',
-      catalog,
+      catalog: displayCatalog,
       cicloEscolar: SCHOOL_YEAR,
     });
 

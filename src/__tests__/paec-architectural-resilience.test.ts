@@ -43,6 +43,7 @@ vi.mock('@/lib/db', async (importOriginal) => {
     updatePaecQualityAudit: dbMocks.updatePaecQualityAudit,
     applyPaecNormalizedFields: dbMocks.applyPaecNormalizedFields,
     getProgramsCatalogForPaec: dbMocks.getProgramsCatalogForPaec,
+    getProgramsCatalogCached: dbMocks.getProgramsCatalogForPaec,
     sql: dbMocks.sql,
   };
 });
@@ -93,9 +94,13 @@ import {
   deliverableMatchesInput,
   stemSpanishArtifactToken,
 } from '@/lib/paec/transversality-and-coverage';
-import { formatUacCurricularContent } from '@/lib/paec-curricular-helper';
+import {
+  formatUacCurricularContent,
+  isGenericPaecTopic,
+} from '@/lib/paec-curricular-helper';
 import {
   distillPaecProgression,
+  hasCurriculumTemplateBracket,
   normalizePaecStrategyLabel,
   rebalanceOperationalPlanWeeks,
   sanitizePaecMccemsText,
@@ -1406,5 +1411,103 @@ describe('PAEC Architectural Resilience (Pasos 1–7 & Schemas)', () => {
     expect(htmlEditBroken).toContain('Validación en vivo C24');
     expect(htmlEditBroken).toContain('Recibe (Insumo)');
     expect(htmlEditBroken).toContain('Entrega (Entregable)');
+  });
+
+  // ── 14. P0+P1 REGRESIÓN: CORCHETES COMPUESTOS, DETECTOR SSoT Y FALLBACK GENÉRICO ─
+  it('14. P0/P1 normaliza rangos compuestos ([1], [2] y [3]) sin dejar [N] ni falso limpio y detecta fallback genérico', () => {
+    const compoundInput =
+      'Actividad Clave [1], [2] y [3]: Dispone normas de seguridad e higiene y conserva frutas.';
+    const cleanedCompound = sanitizePaecMccemsText(compoundInput, {
+      semester: 3,
+      component: 'laboral',
+    });
+    expect(cleanedCompound).toBe(
+      'Actividad Clave 1, 2 y 3: Dispone normas de seguridad e higiene y conserva frutas.'
+    );
+    expect(cleanedCompound).not.toMatch(/\[\d{1,2}\]/);
+    expect(hasCurriculumTemplateBracket(cleanedCompound)).toBe(false);
+
+    // También repara salidas previamente corrompidas ("Actividad Clave 1: , [2] y [3]:")
+    const alreadyBroken =
+      'Actividad Clave 1: , [2] y [3]: Identifica formas de comunicación gráfica.';
+    expect(hasCurriculumTemplateBracket(alreadyBroken)).toBe(true);
+    const healed = sanitizePaecMccemsText(alreadyBroken, {
+      semester: 3,
+      component: 'laboral',
+    });
+    expect(healed).toBe(
+      'Actividad Clave 1, 2 y 3: Identifica formas de comunicación gráfica.'
+    );
+    expect(healed).not.toMatch(/\[\d{1,2}\]/);
+
+    // Rangos con Propósito Formativo y Progresión, conservando citas [2020] / NOM-MCCEMS [3]
+    expect(
+      sanitizePaecMccemsText('Propósito Formativo [1] y [2]: Analiza INEGI [2020] y NOM-MCCEMS [3].', {
+        semester: 2,
+        component: 'fundamental',
+      })
+    ).toBe('Propósito Formativo 1 y 2: Analiza INEGI [2020] y NOM-MCCEMS [3].');
+
+    expect(
+      sanitizePaecMccemsText('Progresión [1] al [3] - Evalúa impactos en el arroyo.', {
+        semester: 5,
+        component: 'fundamental',
+      })
+    ).toBe('Progresión 1 al 3: Evalúa impactos en el arroyo.');
+
+    // Gate SSoT sobre proyecto real equivalente al de Héroes de la Patria
+    const projCompound = createProjectShell({
+      fase2Mapeo: [
+        {
+          semester: 3,
+          uacName: 'Conserva frutas, verduras y legumbres',
+          topic: 'Contenidos contextualizados de Conserva frutas, verduras y legumbres',
+          linking: 'Actividad Clave [1], [2] y [3]: Dispone normas de seguridad e higiene.',
+          component: 'laboral',
+        },
+      ],
+      fase2DetalleCurricular: [
+        {
+          semester: 3,
+          uacName: 'Conserva frutas, verduras y legumbres',
+          progressionsOrPurposes: compoundInput,
+          projectPhases: 'Fase 3 y Fase 4',
+          curricularJustification: 'Sustento técnico.',
+        },
+      ],
+    });
+    const issuesBefore = inspectPaecProjectCleanliness(projCompound);
+    expect(issuesBefore.some((i) => i.type === 'template_bracket')).toBe(true);
+    expect(issuesBefore.some((i) => i.type === 'generic_topic')).toBe(true);
+
+    const normalizedCompound = normalizePaecProject(projCompound, {
+      mode: 'export',
+      catalog: [
+        {
+          uac_name: 'Conserva frutas, verduras y legumbres',
+          semester: 3,
+          component: 'laboral',
+          contenidos_formativos: [
+            { orden: 1, temas: ['Dispone normas de seguridad e higiene alimentaria'] },
+          ],
+        },
+      ],
+    }).project;
+
+    expect(inspectPaecProjectCleanliness(normalizedCompound)).toEqual([]);
+    expect(normalizedCompound.fase2Mapeo?.[0].topic).toBe('Dispone normas de seguridad e higiene alimentaria');
+    expect(normalizedCompound.fase2Mapeo?.[0].linking).toBe(
+      'Actividad Clave 1, 2 y 3: Dispone normas de seguridad e higiene.'
+    );
+    expect(normalizedCompound.fase2DetalleCurricular?.[0].progressionsOrPurposes).toBe(
+      'Actividad Clave 1, 2 y 3: Dispone normas de seguridad e higiene y conserva frutas.'
+    );
+    expect(normalizedCompound.fase2DetalleCurricular?.[0].progressionsOrPurposes).not.toMatch(/\[\d{1,2}\]/);
+
+    // P1: isGenericPaecTopic cubre ambos prefijos de fallback
+    expect(isGenericPaecTopic('Contenido formativo')).toBe(true);
+    expect(isGenericPaecTopic('Saberes contextualizados de Informática')).toBe(true);
+    expect(isGenericPaecTopic('Contenidos contextualizados de Informática')).toBe(true);
+    expect(isGenericPaecTopic('Dispone normas de seguridad e higiene alimentaria')).toBe(false);
   });
 });

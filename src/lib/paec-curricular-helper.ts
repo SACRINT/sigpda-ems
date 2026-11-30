@@ -120,6 +120,7 @@ export function isGenericPaecTopic(topic: unknown): boolean {
   if (!s) return true;
   if (s === 'contenido formativo' || s === 'temas generales' || s === 'sin especificar') return true;
   if (s.startsWith('saberes contextualizados de ')) return true;
+  if (s.startsWith('contenidos contextualizados de ')) return true;
   if (s.includes('[object object]')) return true;
   return false;
 }

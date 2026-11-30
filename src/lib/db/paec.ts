@@ -243,7 +243,7 @@ export async function updatePaecProjectStep(
       current_step = GREATEST(COALESCE(current_step, 1), LEAST(${step} + 1, 9)),
       status = CASE
         WHEN (cycle_type = 'A' AND ${step} >= 8) OR ${step} >= 9 THEN 'completed'
-        WHEN status = 'completed' AND COALESCE(current_step, 1) >= (CASE WHEN cycle_type = 'A' THEN 8 ELSE 9 END) THEN 'completed'
+        WHEN status <> 'incomplete' AND COALESCE(current_step, 1) >= (CASE WHEN cycle_type = 'A' THEN 8 ELSE 9 END) THEN 'completed'
         ELSE 'draft'
       END,
       updated_at = NOW()
@@ -360,6 +360,10 @@ export async function applyPaecNormalizedFields(
       fase3_plan_operativo_b = CASE WHEN ${hasPlanB} THEN ${planBStr}::jsonb ELSE fase3_plan_operativo_b END,
       fase2_plan_operativo = CASE WHEN ${hasLegacyPlan} THEN ${legacyPlanStr}::jsonb ELSE fase2_plan_operativo END,
       quality_audit = CASE WHEN ${hasAudit} THEN ${auditStr}::jsonb ELSE quality_audit END,
+      status = CASE
+        WHEN status <> 'incomplete' AND COALESCE(current_step, 1) >= (CASE WHEN cycle_type = 'A' THEN 8 ELSE 9 END) THEN 'completed'
+        ELSE status
+      END,
       updated_at = NOW()
     WHERE id = ${id}::uuid AND teacher_id = ${teacherId}::uuid
     RETURNING *

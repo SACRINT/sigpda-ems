@@ -60,10 +60,69 @@ export interface SanitizeMccemsTextOptions {
   ensurePrefix?: boolean;
 }
 
+const CURRICULUM_LABEL_HEAD_SRC =
+  '(?:Prop[oó]sito(?:s)?(?:\\s+Formativo(?:s)?|\\s+de\\s+Aprendizaje)?|Progresi[oó]n(?:es)?(?:\\s+de\\s+Aprendizaje)?|Actividad(?:es)?\\s+Clave|Contenido(?:s)?(?:\\s+Formativo(?:s)?)?|Tema(?:s)?|Meta(?:s)?|Saber(?:es)?|Fase(?:s)?|Objetivo(?:s)?)';
+const CURRICULUM_INDEX_SEQ_SRC =
+  '(?:\\[\\d{1,2}\\]|\\d{1,2})(?:\\s*:\\s*(?=[,]|\\b[ye]\\b|\\bal\\b))?(?:\\s*(?:,|\\b[ye]\\b|\\bal\\b|[-–])\\s*(?:\\[\\d{1,2}\\]|\\d{1,2}))*';
+const CURRICULUM_BRACKET_SEQ_RE = new RegExp(
+  `\\b(${CURRICULUM_LABEL_HEAD_SRC})\\s+(${CURRICULUM_INDEX_SEQ_SRC})`,
+  'gi'
+);
+const LEADING_OR_DELIM_BRACKET_SEQ_RE =
+  /(^|[:;•*–-]\s*)(\[\d{1,2}\](?:\s*(?:,|\b[ye]\b|\bal\b|[-–])\s*(?:\[\d{1,2}\]|\d{1,2}))*)/gi;
+const COMPOUND_LIST_ORPHAN_BRACKET_RE =
+  /(\d{1,2}\s*:?\s*(?:,\s*|\b[ye]\b\s*|\bal\b\s*|[-–]\s*))\[(\d{1,2})\](?=(?:\s*(?:,|\b[ye]\b|\bal\b|[-–]|[:.;]|$)))/gi;
+
+/**
+ * Elimina corchetes de índice de plantilla (`[1]`, `[1], [2] y [3]`, `1: , [2] y [3]`)
+ * ligados a etiquetas curriculares, separadores o listas numéricas, preservando citas
+ * bibliográficas y años (`INEGI [2020]`, `NOM-MCCEMS [3]`, `Lineamiento SEMS [12]`).
+ */
+export function stripCurriculumTemplateBrackets(raw: string | null | undefined): string {
+  let text = String(raw ?? '');
+  if (!/\[\d{1,2}\]/.test(text)) return text;
+
+  text = text.replace(CURRICULUM_BRACKET_SEQ_RE, (_, head: string, seq: string) => {
+    const cleanedSeq = seq
+      .replace(/(\d+)\s*:\s*(?=[,])/g, '$1')
+      .replace(/\[(\d{1,2})\]/g, '$1')
+      .replace(/\s+/g, ' ')
+      .replace(/\s+,/g, ',')
+      .trim();
+    return `${head} ${cleanedSeq}`;
+  });
+
+  text = text.replace(LEADING_OR_DELIM_BRACKET_SEQ_RE, (_, delim: string, seq: string) => {
+    const cleanedSeq = seq.replace(/\[(\d{1,2})\]/g, '$1').replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
+    return `${delim}${cleanedSeq}`;
+  });
+
+  // Limpiar cualquier remanente encadenado de lista numérica (`1: , [2] y [3]` -> `1, 2 y 3`)
+  let prev: string;
+  do {
+    prev = text;
+    text = text
+      .replace(/(\b\d{1,2})\s*:\s*(?=,)/g, '$1')
+      .replace(COMPOUND_LIST_ORPHAN_BRACKET_RE, '$1$2');
+  } while (text !== prev && /\[\d{1,2}\]/.test(text));
+
+  return text;
+}
+
+/**
+ * Fuente única de verdad (SSoT) para detectar si un texto conserva corchetes de
+ * plantilla curricular `[N]` aún no sanitizados (garantiza 0 falsos "limpios").
+ */
+export function hasCurriculumTemplateBracket(raw: string | null | undefined): boolean {
+  const text = String(raw ?? '');
+  if (!/\[\d{1,2}\]/.test(text)) return false;
+  return stripCurriculumTemplateBrackets(text) !== text;
+}
+
 /**
  * Normaliza referencias curriculares MCCEMS:
  *  - Corrige erratas como "Progresiórc" y prefijos duplicados ("Progresión / Progresión:").
- *  - Elimina corchetes de plantilla ("[1]", "[2]") manteniendo la numeración real.
+ *  - Elimina corchetes de plantilla ("[1]", "[1], [2] y [3]") manteniendo la numeración real.
  *  - Suprime índices nulos "0" ("Propósito Formativo 0:" -> "Propósito Formativo:").
  *  - Alinea el prefijo normativo según semestre/componente y ciclo escolar.
  */
@@ -74,17 +133,11 @@ export function sanitizePaecMccemsText(
   let text = String(raw ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return '';
 
-  // 1. Corregir erratas comunes y eliminar corchetes de plantilla [1]..[99] en etiquetas curriculares/prefijos
-  // (preserva años o referencias bibliográficas legítimas como "INEGI [2020]" o "NOM-MCCEMS [3]")
+  // 1. Corregir erratas comunes y eliminar corchetes de plantilla [1]..[99] en etiquetas/listas curriculares
   text = text
     .replace(/\bProgresi[oó][rc]c?\b/gi, 'Progresión')
-    .replace(/((?:Prop[oó]sito\s+Formativo|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave))(?:\s*\/\s*\1)+\s*(:?)/gi, '$1$2')
-    .replace(
-      /\b(Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave|Contenido(?:\s+Formativo)?|Tema|Meta|Saber|Fase|Objetivo)\s*\[(\d{1,2})\]/gi,
-      '$1 $2'
-    )
-    .replace(/^\[(\d{1,2})\]\s*/g, '$1 ')
-    .replace(/([:;•*–-]\s*)\[(\d{1,2})\]/g, '$1$2');
+    .replace(/((?:Prop[oó]sito\s+Formativo|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave))(?:\s*\/\s*\1)+\s*(:?)/gi, '$1$2');
+  text = stripCurriculumTemplateBrackets(text);
 
   // 2. Eliminar índice nulo "0" tras Propósito / Progresión / Actividad Clave
   text = text
@@ -108,7 +161,7 @@ export function sanitizePaecMccemsText(
     if (expected === 'Propósito Formativo') {
       text = replaceLeadingMccemsPrefix(
         'Propósito Formativo',
-        /^(?:Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?|Prop[oó]sito(?:s)?(?:\s+Formativo|\s+de\s+Aprendizaje)?)\s*(\d+(?:\s*(?:,|y|al|-|–)\s*\d+)*)?\s*[:.\-–]?\s*/i
+        /^(?:Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?|Prop[oó]sito(?:s)?(?:\s+Formativo|\s+de\s+Aprendizaje)?)\s*(\d+(?:\s*(?:,|\b[ye]\b|\bal\b|\ba\b|[-–])\s*\d+)*)?\s*[:.\-–]?\s*/i
       );
       text = text.replace(/\bProgresiones?\s+de\s+Aprendizaje\b/gi, 'Propósitos Formativos');
       text = text.replace(/\bProgresi[oó]n\s+([1-9]\d*)\b/gi, 'Propósito Formativo $1');
@@ -118,7 +171,7 @@ export function sanitizePaecMccemsText(
     } else if (expected === 'Progresión') {
       text = replaceLeadingMccemsPrefix(
         'Progresión',
-        /^(?:Prop[oó]sito(?:s)?\s+Formativo(?:s)?|Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?)\s*(\d+(?:\s*(?:,|y|al|-|–)\s*\d+)*)?\s*[:.\-–]?\s*/i
+        /^(?:Prop[oó]sito(?:s)?\s+Formativo(?:s)?|Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?)\s*(\d+(?:\s*(?:,|\b[ye]\b|\bal\b|\ba\b|[-–])\s*\d+)*)?\s*[:.\-–]?\s*/i
       );
       text = text.replace(/\bProp[oó]sitos\s+Formativos\b/gi, 'Progresiones de Aprendizaje');
       text = text.replace(/\bProp[oó]sito\s+Formativo\s+([1-9]\d*)\b/gi, 'Progresión $1');
@@ -128,7 +181,7 @@ export function sanitizePaecMccemsText(
     } else if (expected === 'Actividad Clave') {
       text = replaceLeadingMccemsPrefix(
         'Actividad Clave',
-        /^(?:Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave)\s*(\d+(?:\s*(?:,|y|al|-|–)\s*\d+)*)?\s*[:.\-–]?\s*/i
+        /^(?:Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad(?:es)?\s+Clave)\s*(\d+(?:\s*(?:,|\b[ye]\b|\bal\b|\ba\b|[-–])\s*\d+)*)?\s*[:.\-–]?\s*/i
       );
       if (options.ensurePrefix && !/(?:^Actividad\s+Clave\b|\bSaberes?\b)/i.test(text)) {
         text = `Actividad Clave: ${text}`;
