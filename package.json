@@ -23,7 +23,10 @@
     "test:watch": "vitest",
     "seed:catalogo": "node --env-file=.env.local scripts/seed-catalogo-metas.ts",
     "editorial:sync-template": "node scripts/sync-editorial-template.mjs",
-    "editorial:health": "node scripts/check-editorial-worker.mjs"
+    "editorial:health": "node scripts/check-editorial-worker.mjs",
+    "visual:audit": "npx tsx scripts/audit-visual-catalog.ts",
+    "visual:audit:budget": "npx tsx scripts/audit-visual-catalog.ts --budget",
+    "visual:cleanup": "node scripts/cleanup-visual-extras.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.106.0",

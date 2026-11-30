@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import sharp from 'sharp';
 import {
   allocateEditorialScene,
+  resolveInfographicVerticalVariant,
   type AllocatedEditorialScene,
   type SceneFileExistsFn,
   type SceneReadDataUriFn,
@@ -211,22 +212,24 @@ export async function hydrateInfographicEditorialSceneViaUrl(
     role: 'infographic_activity',
   });
 
-  const variantSlot = ((safeBlock - 1) * 4 + safeMission) % 3;
-  if (variantSlot > 0) {
-    const suffix = variantSlot === 1 ? '05-infografia-b' : '06-infografia-c';
-    const variantPath = baseScene.relativePath.replace(/-03-practica\.webp$/i, `-${suffix}.webp`);
-    if (variantPath !== baseScene.relativePath) {
-      const variantHydrated = await hydrateEditorialSceneViaUrl(
-        {
-          ...baseScene,
-          id: baseScene.id.replace(/-03-practica$/i, `-${suffix}`),
-          relativePath: variantPath,
-        },
-        origin,
-      );
-      if (variantHydrated.dataUri) {
-        return { ...spec, editorialScene: variantHydrated };
-      }
+  const variantEntry = resolveInfographicVerticalVariant({
+    baseScene,
+    blockNumber: safeBlock,
+    missionIndex: safeMission,
+  });
+  if (variantEntry) {
+    const variantHydrated = await hydrateEditorialSceneViaUrl(
+      {
+        ...baseScene,
+        id: variantEntry.id,
+        relativePath: variantEntry.relativePath,
+        alt: variantEntry.alt,
+        aspectRatio: variantEntry.aspectRatio,
+      },
+      origin,
+    );
+    if (variantHydrated.dataUri) {
+      return { ...spec, editorialScene: variantHydrated };
     }
   }
 

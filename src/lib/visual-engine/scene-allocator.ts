@@ -22,11 +22,14 @@ import {
 import {
   EDITORIAL_SCENES_CATALOG,
   EDITORIAL_SCENES_OVERRIDES_PATH,
+  getEditorialSceneVerticalVariant,
   listDomainLandscapeCandidates,
   type EditorialSceneArchetype,
   type EditorialSceneCrop,
   type EditorialSceneEntry,
   type EditorialSceneRole,
+  type EditorialSceneVariantEntry,
+  type EditorialSceneVerticalVariant,
 } from './editorial-scenes-catalog';
 
 export type SceneFileExistsFn = (relativePath: string) => boolean;
@@ -673,6 +676,32 @@ export function resolveSacrintDeckEditorialScenes(
 }
 
 /**
+ * Resuelve la variante vertical tipada `05-infografia-b` / `06-infografia-c` para una escena
+ * `practica` ya asignada. Devuelve `null` cuando el slot corresponde a `03-practica` o cuando la
+ * escena base es un override. Usa `resolvedDomainId` para respetar el fallback a
+ * `indagacion_interdisciplinaria_general`.
+ */
+export function resolveInfographicVerticalVariant(params: {
+  baseScene: AllocatedEditorialScene;
+  blockNumber?: number;
+  missionIndex?: number;
+  sessionIndex?: number;
+}): EditorialSceneVariantEntry | null {
+  const { baseScene } = params;
+  if (baseScene.source === 'override' || baseScene.archetype !== 'practica') {
+    return null;
+  }
+  const safeBlock = Math.max(1, Math.floor(params.blockNumber || 1));
+  const safeMission = Math.max(0, Math.floor(params.missionIndex ?? 0));
+  const safeSession = Math.max(0, Math.floor(params.sessionIndex ?? 0));
+  const variantSlot = ((safeBlock - 1) * 4 + safeMission + safeSession) % 3;
+  if (variantSlot === 0) return null;
+  const verticalVariant: EditorialSceneVerticalVariant =
+    variantSlot === 1 ? 'infografia_b' : 'infografia_c';
+  return getEditorialSceneVerticalVariant(baseScene.resolvedDomainId, verticalVariant);
+}
+
+/**
  * Helper 3-en-1 para entregables `09 Infografías`: resuelve escena vertical 4:5 dedicada.
  * Soporta rotación automática entre hasta 3 variantes verticales 4:5 por dominio cuando existen
  * en disco (`03-practica.webp`, `05-infografia-b.webp`, `06-infografia-c.webp`), conservando
@@ -703,23 +732,20 @@ export function resolveSacrintInfographicEditorialScene(
     return baseScene;
   }
 
-  const safeBlock = Math.max(1, Math.floor(blockNumber || 1));
-  const safeMission = Math.max(0, Math.floor(options.missionIndex ?? 0));
-  const safeSession = Math.max(0, Math.floor(options.sessionIndex ?? 0));
-  const variantSlot = ((safeBlock - 1) * 4 + safeMission + safeSession) % 3;
-  if (variantSlot === 0) {
-    return baseScene;
-  }
-
-  const suffix = variantSlot === 1 ? '05-infografia-b' : '06-infografia-c';
-  const variantPath = baseScene.relativePath.replace(/-03-practica\.webp$/i, `-${suffix}.webp`);
-  if (variantPath !== baseScene.relativePath && options.fileExists(variantPath)) {
-    const variantId = baseScene.id.replace(/-03-practica$/i, `-${suffix}`);
+  const variantEntry = resolveInfographicVerticalVariant({
+    baseScene,
+    blockNumber,
+    missionIndex: options.missionIndex ?? 0,
+    sessionIndex: options.sessionIndex ?? 0,
+  });
+  if (variantEntry && options.fileExists(variantEntry.relativePath)) {
     return {
       ...baseScene,
-      id: variantId,
-      relativePath: variantPath,
-      dataUri: options.readDataUri?.(variantPath),
+      id: variantEntry.id,
+      relativePath: variantEntry.relativePath,
+      alt: variantEntry.alt,
+      aspectRatio: variantEntry.aspectRatio,
+      dataUri: options.readDataUri?.(variantEntry.relativePath),
     };
   }
 

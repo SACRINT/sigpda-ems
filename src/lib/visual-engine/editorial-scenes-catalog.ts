@@ -46,6 +46,13 @@ export interface EditorialSceneEntry {
   visualTags?: readonly string[];
 }
 
+export type EditorialSceneVerticalVariant = 'infografia_b' | 'infografia_c';
+
+export interface EditorialSceneVariantEntry extends EditorialSceneEntry {
+  /** Presente solo en variantes verticales 4:5 de infografía (`05`/`06`). */
+  verticalVariant: EditorialSceneVerticalVariant;
+}
+
 export type DomainSceneSet = Record<EditorialSceneArchetype, EditorialSceneEntry>;
 
 export const EDITORIAL_SCENES_BASE_PATH = '/images/escenas';
@@ -222,6 +229,145 @@ export const EDITORIAL_SCENES_CATALOG: Record<DisciplinaryDomainId, DomainSceneS
   }),
 };
 
+/**
+ * Prefijo real de archivo de las variantes verticales `05/06` por dominio.
+ * No siempre coincide con el prefijo de los arquetipos `01–04` (p. ej. `efd` → `dep`,
+ * `srv` → `ser`, `lex` → `idi`); por eso se declara explícitamente.
+ */
+const VERTICAL_VARIANT_PREFIXES: Record<DisciplinaryDomainId, string> = {
+  pensamiento_matematico: 'mat',
+  ciencias_fisica_ingenieria: 'fis',
+  ciencias_quimica_biologia_ambiental: 'bio',
+  lengua_comunicacion_literatura: 'lit',
+  lengua_extranjera_ingles: 'eng',
+  lengua_extranjera_general: 'idi',
+  conciencia_historica_ciencias_sociales: 'his',
+  humanidades_filosofia_logica_etica: 'fil',
+  cultura_digital_programacion_ti: 'tic',
+  dibujo_tecnico_diseno_arquitectura: 'dib',
+  actividades_fisicas_deportivas_salud: 'dep',
+  artes_educacion_artistica_cultural: 'art',
+  socioemocional_tutoria_educacion_integral: 'soc',
+  formacion_laboral_servicios_gestion_turismo: 'ser',
+  formacion_laboral_salud_clinica: 'sal',
+  formacion_laboral_industrial_agro_salud: 'ind',
+  indagacion_interdisciplinaria_general: 'gen',
+};
+
+const VERTICAL_VARIANT_ALTS: Record<DisciplinaryDomainId, { b: string; c: string }> = {
+  pensamiento_matematico: {
+    b: 'Infografía vertical con procedimiento de medición geométrica y cálculo de áreas en el patio escolar',
+    c: 'Infografía vertical con gráficas de datos estadísticos recabados por estudiantes en su comunidad',
+  },
+  ciencias_fisica_ingenieria: {
+    b: 'Infografía vertical con diagrama de circuito eléctrico y panel solar en mesa de pruebas',
+    c: 'Infografía vertical con resultados de prototipos de energía solar y eólica del plantel',
+  },
+  ciencias_quimica_biologia_ambiental: {
+    b: 'Infografía vertical con pasos de titulación química y material de laboratorio',
+    c: 'Infografía vertical con monitoreo ambiental de agua y flora comunitaria',
+  },
+  lengua_comunicacion_literatura: {
+    b: 'Infografía vertical con estructura de análisis textual y argumentación oral',
+    c: 'Infografía vertical con crónica local y entrevista a un miembro de la comunidad',
+  },
+  lengua_extranjera_ingles: {
+    b: 'Infografía vertical con práctica auditiva y toma de notas en lengua extranjera',
+    c: 'Infografía vertical con comunicación intercultural en un espacio cultural local',
+  },
+  lengua_extranjera_general: {
+    b: 'Infografía vertical con juego de rol comunicativo y recursos plurilingües',
+    c: 'Infografía vertical con muestra de intercambio cultural y diversidad lingüística',
+  },
+  conciencia_historica_ciencias_sociales: {
+    b: 'Infografía vertical con organización de evidencias históricas y argumentos sociales',
+    c: 'Infografía vertical con participación cívica y análisis territorial comunitario',
+  },
+  humanidades_filosofia_logica_etica: {
+    b: 'Infografía vertical con escucha activa y análisis argumentativo filosófico',
+    c: 'Infografía vertical con foro escolar de reflexión ética y diálogo comunitario',
+  },
+  cultura_digital_programacion_ti: {
+    b: 'Infografía vertical con prototipo tecnológico y pruebas de programación',
+    c: 'Infografía vertical con taller comunitario de alfabetización y seguridad digital',
+  },
+  dibujo_tecnico_diseno_arquitectura: {
+    b: 'Infografía vertical con construcción de maqueta a escala en taller de diseño',
+    c: 'Infografía vertical con presentación de proyecto de espacio comunitario',
+  },
+  actividades_fisicas_deportivas_salud: {
+    b: 'Infografía vertical con circuito de coordinación y control motriz en cancha escolar',
+    c: 'Infografía vertical con jornada comunitaria de activación física y deporte cooperativo',
+  },
+  artes_educacion_artistica_cultural: {
+    b: 'Infografía vertical con proceso de creación de una pieza en taller artístico',
+    c: 'Infografía vertical con muestra artística y cultural estudiantil abierta a la comunidad',
+  },
+  socioemocional_tutoria_educacion_integral: {
+    b: 'Infografía vertical con plan visual de bienestar y autocuidado adolescente',
+    c: 'Infografía vertical con jornada comunitaria solidaria y participación juvenil',
+  },
+  formacion_laboral_servicios_gestion_turismo: {
+    b: 'Infografía vertical con estándares de calidad en taller de servicios y turismo',
+    c: 'Infografía vertical con feria estudiantil de emprendimiento y servicios comunitarios',
+  },
+  formacion_laboral_salud_clinica: {
+    b: 'Infografía vertical con protocolo de bioseguridad y primeros auxilios',
+    c: 'Infografía vertical con brigada estudiantil de prevención y educación para la salud',
+  },
+  formacion_laboral_industrial_agro_salud: {
+    b: 'Infografía vertical con medición y ensamble en práctica de taller técnico',
+    c: 'Infografía vertical con captación pluvial y cultivo sostenible comunitario',
+  },
+  indagacion_interdisciplinaria_general: {
+    b: 'Infografía vertical con estructura de proyecto de investigación colaborativa',
+    c: 'Infografía vertical con feria escolar de proyectos integradores PAEC',
+  },
+};
+
+function makeVerticalVariantEntry(
+  domainId: DisciplinaryDomainId,
+  verticalVariant: EditorialSceneVerticalVariant,
+  alt: string,
+  lot: 1 | 2 | 3,
+): EditorialSceneVariantEntry {
+  const prefix = VERTICAL_VARIANT_PREFIXES[domainId];
+  const num = verticalVariant === 'infografia_b' ? '05' : '06';
+  const suffix = verticalVariant === 'infografia_b' ? 'infografia-b' : 'infografia-c';
+  const id = `${prefix}-${num}-${suffix}`;
+  const filename = `${id}.webp`;
+  return {
+    id,
+    domainId,
+    archetype: 'practica',
+    verticalVariant,
+    filename,
+    relativePath: `${EDITORIAL_SCENES_BASE_PATH}/${domainId}/${filename}`,
+    aspectRatio: '4:5',
+    width: 1200,
+    height: 1500,
+    alt,
+    lot,
+  };
+}
+
+export const EDITORIAL_SCENES_VERTICAL_VARIANTS = Object.fromEntries(
+  (Object.keys(EDITORIAL_SCENES_CATALOG) as DisciplinaryDomainId[]).map((domainId) => {
+    const { lot } = EDITORIAL_SCENES_CATALOG[domainId].portada;
+    const alts = VERTICAL_VARIANT_ALTS[domainId];
+    return [
+      domainId,
+      [
+        makeVerticalVariantEntry(domainId, 'infografia_b', alts.b, lot),
+        makeVerticalVariantEntry(domainId, 'infografia_c', alts.c, lot),
+      ] as const,
+    ];
+  })
+) as Record<
+  DisciplinaryDomainId,
+  readonly [EditorialSceneVariantEntry, EditorialSceneVariantEntry]
+>;
+
 export const EDITORIAL_SCENES_THEMATIC_VARIANTS: Partial<
   Record<DisciplinaryDomainId, readonly EditorialSceneEntry[]>
 > = {
@@ -307,4 +453,34 @@ export function listAllEditorialScenes(): EditorialSceneEntry[] {
     set.practica,
     set.comunidad,
   ]);
+}
+
+export function listAllThematicSceneAssets(): EditorialSceneEntry[] {
+  return Object.values(EDITORIAL_SCENES_THEMATIC_VARIANTS).flatMap((variants) => [
+    ...(variants ?? []),
+  ]);
+}
+
+export function listAllVerticalSceneAssets(): EditorialSceneVariantEntry[] {
+  return Object.values(EDITORIAL_SCENES_VERTICAL_VARIANTS).flatMap((pair) => [...pair]);
+}
+
+export function getEditorialSceneVerticalVariant(
+  domainId: DisciplinaryDomainId,
+  verticalVariant: EditorialSceneVerticalVariant,
+): EditorialSceneVariantEntry {
+  const [infografiaB, infografiaC] = EDITORIAL_SCENES_VERTICAL_VARIANTS[domainId];
+  return verticalVariant === 'infografia_b' ? infografiaB : infografiaC;
+}
+
+/**
+ * Universo completo de escenas (105): 68 arquetipos + 3 temáticas TIC + 34 verticales 4:5.
+ * `listAllEditorialScenes()` se conserva en 68 por compatibilidad de goldens.
+ */
+export function listAllSceneAssets(): EditorialSceneEntry[] {
+  return [
+    ...listAllEditorialScenes(),
+    ...listAllThematicSceneAssets(),
+    ...listAllVerticalSceneAssets(),
+  ];
 }

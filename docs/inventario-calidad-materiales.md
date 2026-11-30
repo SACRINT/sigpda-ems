@@ -1,5 +1,11 @@
-# Inventario Exhaustivo de Calidad del Catálogo de Materiales (244 PNGs)
+# Inventario Exhaustivo de Calidad del Catálogo de Materiales (244 PNGs) — HISTÓRICO
 ## SIGPDA-EMS · Sistema Editorial V7 · SEMS Puebla MCCEMS 2026-2027
+
+> **Documento histórico (2026-11-30).** Este inventario documenta 244 PNG y quedó **superado** por
+> [`INVENTARIO_VISUAL_V3.md`](INVENTARIO_VISUAL_V3.md), generado por
+> `npx tsx scripts/audit-visual-catalog.ts`, que certifica **316 materiales + 105 escenas**,
+> 0 faltantes, 0 huérfanos y 0 duplicados SHA-256. Se conserva solo por trazabilidad; no usar sus
+> cifras para presupuesto ni cobertura.
 
 ### 1. Resumen Ejecutivo y Diagnóstico de Calidad
 
