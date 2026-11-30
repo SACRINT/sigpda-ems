@@ -3,6 +3,13 @@ import { auth } from '@/lib/auth';
 import { getTeacherByEmail, getPaecProjectById, mapRawPaecProject } from '@/lib/db';
 import { generatePaecPDF } from '@/lib/paec-pdf-generator';
 import { prepareAndAuditPaecExportWithCatalog } from '@/lib/paec/export-semantic-gate';
+import {
+  PAEC_CONTENT_GUARDS,
+  buildPaecCurricularCoreModel,
+  buildPaecFullDocumentModel,
+  resolveRequestedDocumentEngine,
+  serveUnifiedExportResponse,
+} from '@/lib/document-render';
 import { SCHOOL_YEAR } from '@/lib/config';
 import { logger } from '@/lib/logger';
 
@@ -50,21 +57,26 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       logger.warn(`[PAEC PDF Export] Descarga permitida con ${exportGate.warns.length} advertencia(s) (${id}).`);
     }
 
-    const pdfBuffer = await generatePaecPDF(exportGate.projectForExport, teacher.name);
-
     const safeProjName = project.projectName
       .substring(0, 30)
       .replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚ\s]/g, '')
       .replace(/\s+/g, '_');
-    const filename = `Proyecto_PEC_${safeProjName}_${SCHOOL_YEAR}.pdf`;
+    const filenameBase = `Proyecto_PEC_${safeProjName}_${SCHOOL_YEAR}`;
+    const engine = resolveRequestedDocumentEngine(request);
+    const variant = request.nextUrl.searchParams.get('variant');
 
-    const uint8 = new Uint8Array(pdfBuffer);
-    return new NextResponse(uint8, {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
-        'Content-Length': String(uint8.byteLength),
+    return serveUnifiedExportResponse({
+      engine,
+      format: 'pdf',
+      filenameBase,
+      encodeFilename: true,
+      buildModel: () =>
+        variant === 'core'
+          ? buildPaecCurricularCoreModel(exportGate.projectForExport, { teacherName: teacher.name })
+          : buildPaecFullDocumentModel(exportGate.projectForExport, { teacherName: teacher.name }),
+      guards: PAEC_CONTENT_GUARDS,
+      legacyRender: () => generatePaecPDF(exportGate.projectForExport, teacher.name),
+      extraHeaders: {
         'X-Quality-Warnings-Count': String(exportGate.warns.length),
       },
     });

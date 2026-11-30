@@ -94,6 +94,14 @@ function resolveProjectSchoolYear(project: PaecProject, explicit?: string): stri
   return fromCtx || SCHOOL_YEAR;
 }
 
+/**
+ * Clasifica un texto contra los defectos de contaminación conocidos (SSoT compartida por el
+ * inspector de proyectos, el backfill y las guardias de contenido de DocumentRenderPort).
+ */
+export function detectPaecTextContamination(value: string): PaecCleanlinessIssueType[] {
+  return detectTextCleanlinessTypes(value);
+}
+
 function detectTextCleanlinessTypes(value: string): PaecCleanlinessIssueType[] {
   const issues: PaecCleanlinessIssueType[] = [];
   if (!value) return issues;

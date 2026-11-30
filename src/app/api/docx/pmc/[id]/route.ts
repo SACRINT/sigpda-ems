@@ -11,12 +11,18 @@ import {
 } from '@/lib/pmc-docx-maestro-builder';
 import { calculateGlobalPmcScore } from '@/lib/pmc-quality-gate';
 import { auditPmcProject, type PmcProjectLike } from '@/lib/qa/paec-pmc-semantic-qa';
+import {
+  PMC_CONTENT_GUARDS,
+  buildPmcDocumentModel,
+  resolveRequestedDocumentEngine,
+  serveUnifiedExportResponse,
+} from '@/lib/document-render';
 import { logger } from '@/lib/logger';
 export const runtime = 'nodejs';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-export async function GET(_request: NextRequest, { params }: RouteContext) {
+export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
     const session = await auth();
     if (!session?.user?.email) {
@@ -62,7 +68,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       });
     }
 
-    const isMaestro = _request.nextUrl.searchParams.get('maestro') === 'true';
+    const isMaestro = request.nextUrl.searchParams.get('maestro') === 'true';
 
     if (isMaestro) {
       logger.info(`[PMC DOCX Maestro] Iniciando generación de documento maestro para proyecto ${id}`);
@@ -122,20 +128,20 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
     const audit = calculateGlobalPmcScore(project as unknown as PmcProject);
     logger.info(`[PMC DOCX Export] Quality Gate: ${audit.percentage}% (${audit.overallStatus}) for project ${id}`);
 
-    const buffer = await generatePmcDocx(project as PmcProject);
-
     const schoolName = (project.school_name as string | undefined) ?? 'PMC';
     const ciclo = (project.ciclo_escolar as string | undefined) ?? '2025-2026';
-    const filename = `PMC_${schoolName.replace(/\s+/g, '_')}_${ciclo}.docx`;
+    const filenameBase = `PMC_${schoolName.replace(/\s+/g, '_')}_${ciclo}`;
+    const engine = resolveRequestedDocumentEngine(request);
 
-    const uint8 = new Uint8Array(buffer);
-    return new NextResponse(uint8, {
-      status: 200,
-      headers: {
-        'Content-Type':
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
-        'Content-Length': String(uint8.byteLength),
+    return serveUnifiedExportResponse({
+      engine,
+      format: 'docx',
+      filenameBase,
+      encodeFilename: true,
+      buildModel: () => buildPmcDocumentModel(project as PmcProject, { enforceAudit: false }),
+      guards: PMC_CONTENT_GUARDS,
+      legacyRender: () => generatePmcDocx(project as PmcProject),
+      extraHeaders: {
         'X-Quality-Score': String(audit.percentage),
         'X-Quality-Status': audit.overallStatus,
         'X-Quality-Warnings-Count': String(semanticQa.warns.length),

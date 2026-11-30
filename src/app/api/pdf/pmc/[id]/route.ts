@@ -4,13 +4,19 @@ import { getTeacherByEmail, sql } from '@/lib/db';
 import { generatePmcPDF } from '@/lib/pmc-pdf-generator';
 import type { PmcProject } from '@/lib/pmc-docx-generator';
 import { auditPmcProject, type PmcProjectLike } from '@/lib/qa/paec-pmc-semantic-qa';
+import {
+  PMC_CONTENT_GUARDS,
+  buildPmcDocumentModel,
+  resolveRequestedDocumentEngine,
+  serveUnifiedExportResponse,
+} from '@/lib/document-render';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-export async function GET(_request: NextRequest, { params }: RouteContext) {
+export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
     const session = await auth();
     if (!session?.user?.email) {
@@ -56,19 +62,20 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       });
     }
 
-    const buffer = await generatePmcPDF(project as PmcProject);
-
     const schoolName = (project.school_name as string | undefined) ?? 'PMC';
     const ciclo = (project.ciclo_escolar as string | undefined) ?? '2026-2027';
-    const filename = `PMC_Oficial_${schoolName.replace(/\s+/g, '_')}_${ciclo}.pdf`;
+    const filenameBase = `PMC_Oficial_${schoolName.replace(/\s+/g, '_')}_${ciclo}`;
+    const engine = resolveRequestedDocumentEngine(request);
 
-    const uint8 = new Uint8Array(buffer);
-    return new NextResponse(uint8, {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
-        'Content-Length': String(uint8.byteLength),
+    return serveUnifiedExportResponse({
+      engine,
+      format: 'pdf',
+      filenameBase,
+      encodeFilename: true,
+      buildModel: () => buildPmcDocumentModel(project as PmcProject, { enforceAudit: false }),
+      guards: PMC_CONTENT_GUARDS,
+      legacyRender: () => generatePmcPDF(project as PmcProject),
+      extraHeaders: {
         'X-Quality-Warnings-Count': String(semanticQa.warns.length),
       },
     });

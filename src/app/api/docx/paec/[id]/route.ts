@@ -3,6 +3,13 @@ import { auth } from '@/lib/auth';
 import { getTeacherByEmail, getPaecProjectById, mapRawPaecProject } from '@/lib/db';
 import { generatePaecDocx } from '@/lib/paec-docx-generator';
 import { prepareAndAuditPaecExportWithCatalog } from '@/lib/paec/export-semantic-gate';
+import {
+  PAEC_CONTENT_GUARDS,
+  buildPaecCurricularCoreModel,
+  buildPaecFullDocumentModel,
+  resolveRequestedDocumentEngine,
+  serveUnifiedExportResponse,
+} from '@/lib/document-render';
 import { SCHOOL_YEAR } from '@/lib/config';
 import { logger } from '@/lib/logger';
 
@@ -53,19 +60,26 @@ export async function GET(
       logger.warn(`[PAEC DOCX Export] Descarga permitida con ${exportGate.warns.length} advertencia(s) (${id}).`);
     }
 
-    const docxBuffer = await generatePaecDocx(exportGate.projectForExport, teacher.name);
-
     const safeProjName = project.projectName
       .substring(0, 30)
       .replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚ\s]/g, '')
       .replace(/\s+/g, '_');
-    const filename = `Proyecto_PEC_${safeProjName}_${SCHOOL_YEAR}.docx`;
+    const filenameBase = `Proyecto_PEC_${safeProjName}_${SCHOOL_YEAR}`;
+    const engine = resolveRequestedDocumentEngine(request);
+    const variant = request.nextUrl.searchParams.get('variant');
 
-    return new NextResponse(new Uint8Array(docxBuffer), {
-      headers: {
-        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        'Content-Disposition': `attachment; filename="${filename}"`,
-        'Content-Length': docxBuffer.byteLength.toString(),
+    return serveUnifiedExportResponse({
+      engine,
+      format: 'docx',
+      filenameBase,
+      encodeFilename: false,
+      buildModel: () =>
+        variant === 'core'
+          ? buildPaecCurricularCoreModel(exportGate.projectForExport, { teacherName: teacher.name })
+          : buildPaecFullDocumentModel(exportGate.projectForExport, { teacherName: teacher.name }),
+      guards: PAEC_CONTENT_GUARDS,
+      legacyRender: () => generatePaecDocx(exportGate.projectForExport, teacher.name),
+      extraHeaders: {
         'X-Quality-Warnings-Count': String(exportGate.warns.length),
       },
     });
