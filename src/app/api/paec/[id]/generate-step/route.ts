@@ -499,14 +499,20 @@ export async function POST(
       }
     }
 
-    // Al completar el paso 9: calcular auditoría global de los criterios y persistir en BD Neon
+    // Al completar el paso final o regenerar cualquier paso en un proyecto ya completado: recalcular auditoría global
     let globalAudit = null;
-    if (step === 9 && updatedProject) {
+    const terminalStep = projectCycle === 'A' ? 8 : 9;
+    if (
+      updatedProject &&
+      (step === 9 ||
+        updatedProject.status === 'completed' ||
+        (updatedProject.currentStep ?? 1) >= terminalStep)
+    ) {
       globalAudit = calculateGlobalPaecScore(updatedProject);
       await updatePaecQualityAudit(id, teacher.id, globalAudit);
       updatedProject.qualityAudit = globalAudit;
       logger.info(
-        `[PAEC Quality Gate] Auditoría Global completada para Proyecto ${id}: Score ${globalAudit.score}/100 (${globalAudit.estatus})`
+        `[PAEC Quality Gate] Auditoría Global actualizada tras Paso ${step} (Proyecto ${id}): Score ${globalAudit.score}/100 (${globalAudit.estatus})`
       );
     }
 

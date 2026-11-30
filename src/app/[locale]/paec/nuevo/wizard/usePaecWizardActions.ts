@@ -9,7 +9,10 @@ import type {
 } from '@/types/paec';
 import { UACS_LABORALES_OFICIALES_BGE } from '@/lib/capacitaciones-data';
 import { normalizeActiveStep } from '@/lib/paec-steps';
+import { analyzePaecTransversalChains } from '@/lib/paec/transversality-and-coverage';
+import { evaluateCriterio24Transversality } from '@/lib/paec-quality-gate';
 import { getMissingStep1Fields } from '@/lib/prompts/paec-extraction';
+import type { PlanOperativoRow } from '@/types/paec';
 import {
   savePaecDraft,
   clearPaecDraft,
@@ -90,6 +93,19 @@ export function usePaecWizardActions(state: PaecWizardState) {
   const [showAuditDetails, setShowAuditDetails] = useState(false);
   const [auditFilter, setAuditFilter] = useState<'all' | 'deficient'>('deficient');
   const [showQGTooltip, setShowQGTooltip] = useState(false);
+
+  // Backfill / Normalización determinista UI (sin IA)
+  const [cleanlinessIssueCount, setCleanlinessIssueCount] = useState(0);
+  const [normalizing, setNormalizing] = useState(false);
+  const [normalizationPreview, setNormalizationPreview] = useState<{
+    issueCountBefore: number;
+    issueCountAfter: number;
+    changedFields: string[];
+    changesCount: number;
+    changesSample: Array<{ section: string; semester: number; uac: string; field: string; before: string; after: string }>;
+    scoreBefore: number;
+    scoreAfter: number;
+  } | null>(null);
 
   // Step 8 & 9 Collapsible and Tab States
   const [collapsedCarta, setCollapsedCarta] = useState(false);
@@ -203,6 +219,8 @@ export function usePaecWizardActions(state: PaecWizardState) {
         if (cached5) p.fase2DetalleCurricular = cached5 as unknown as PaecProject['fase2DetalleCurricular'];
       }
       setProject(p);
+      setCleanlinessIssueCount(typeof data.cleanlinessIssueCount === 'number' ? data.cleanlinessIssueCount : 0);
+      setNormalizationPreview(null);
       const rawP = p as unknown as Record<string, unknown>;
       setProjectName(p.projectName || (rawP.project_name as string) || '');
       setProblemStatement(p.problemStatement || (rawP.problem_statement as string) || '');
@@ -514,9 +532,70 @@ export function usePaecWizardActions(state: PaecWizardState) {
     }
   }
 
+  const previewNormalization = useCallback(async () => {
+    if (!projectId) return;
+    setNormalizing(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/paec/${projectId}/normalize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apply: false }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo previsualizar la normalización.');
+      setNormalizationPreview(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al analizar normalización.');
+    } finally {
+      setNormalizing(false);
+    }
+  }, [projectId, setError]);
+
+  const applyNormalization = useCallback(async () => {
+    if (!projectId) return;
+    setNormalizing(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/paec/${projectId}/normalize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apply: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error al aplicar la normalización.');
+      if (data.project) setProject(data.project);
+      if (data.audit) setAuditResult(data.audit);
+      setCleanlinessIssueCount(typeof data.cleanlinessIssueCount === 'number' ? data.cleanlinessIssueCount : 0);
+      setNormalizationPreview(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al normalizar el proyecto.');
+    } finally {
+      setNormalizing(false);
+    }
+  }, [projectId, setAuditResult, setError, setProject]);
+
+  const dismissNormalizationPreview = useCallback(() => {
+    setNormalizationPreview(null);
+  }, []);
+
   // Save manual modifications back to database
   async function saveStepEdits() {
     if (!projectId || !project || !editPayload) return;
+    if (activeStep === 6 || activeStep === 7) {
+      const editedRows = Array.isArray(editPayload) ? (editPayload as PlanOperativoRow[]) : [];
+      const isSemA = activeStep === 6;
+      const chainAudit = analyzePaecTransversalChains(isSemA ? { planA: editedRows } : { planB: editedRows });
+      const c24 = isSemA
+        ? evaluateCriterio24Transversality(editedRows, null, null, 'A')
+        : evaluateCriterio24Transversality(null, editedRows, null, 'B');
+      if (chainAudit.hasStructuredFields && (chainAudit.brokenChainsCount > 0 || c24.status === 'fail')) {
+        setError(
+          `No se pueden guardar cadenas transversales rotas (Criterio 24): ${chainAudit.brokenChainDetails[0] || c24.feedback}. Usa "Deshacer" o corrige el flujo antes de guardar.`
+        );
+        return;
+      }
+    }
     setLoading(true);
     setError(null);
     try {
@@ -550,6 +629,9 @@ export function usePaecWizardActions(state: PaecWizardState) {
 
       const data = await res.json();
       setProject(data.project);
+      if (typeof data.cleanlinessIssueCount === 'number') {
+        setCleanlinessIssueCount(data.cleanlinessIssueCount);
+      }
       setIsEditingContent(false);
       setEditPayload(null);
       if (projectId) {
@@ -636,6 +718,12 @@ export function usePaecWizardActions(state: PaecWizardState) {
     setCollapsedInforme,
     fetchAudit,
     loadProject,
+    cleanlinessIssueCount,
+    normalizing,
+    normalizationPreview,
+    previewNormalization,
+    applyNormalization,
+    dismissNormalizationPreview,
     semsInCycle,
     hasLaboralSemesters,
     hasFfeSemesters,

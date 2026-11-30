@@ -113,8 +113,43 @@ export function formatUacCurricularContent(uac: PaecCatalogItem): string {
 }
 
 /**
+ * Determina si un tema/topic de Mapeo Curricular es vacío o un placeholder genérico.
+ */
+export function isGenericPaecTopic(topic: unknown): boolean {
+  const s = String(topic ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!s) return true;
+  if (s === 'contenido formativo' || s === 'temas generales' || s === 'sin especificar') return true;
+  if (s.startsWith('saberes contextualizados de ')) return true;
+  if (s.includes('[object object]')) return true;
+  return false;
+}
+
+function extractSaberesStrings(rawSaberes: unknown): string[] {
+  if (!rawSaberes) return [];
+  if (Array.isArray(rawSaberes)) {
+    return rawSaberes
+      .map((entry) => {
+        if (typeof entry === 'string') return entry.trim();
+        if (entry && typeof entry === 'object') {
+          const rec = entry as Record<string, unknown>;
+          return String(rec.saber ?? rec.texto ?? rec.nombre ?? rec.descripcion ?? rec.tema ?? '').trim();
+        }
+        return '';
+      })
+      .filter((s) => s.length > 0);
+  }
+  if (typeof rawSaberes === 'object') {
+    const rec = rawSaberes as Record<string, unknown>;
+    return [rec.saber, rec.saberHacer, rec.saberSer]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim());
+  }
+  return [];
+}
+
+/**
  * Extrae un tema/contenido concreto desde el catálogo oficial de la UAC cuando el LLM
- * devuelve vacío o el placeholder genérico "Contenido formativo".
+ * devuelve vacío o un placeholder genérico ("Contenido formativo" / "Saberes contextualizados de ...").
  */
 export function extractCleanTopicFromCatalog(
   catalogItem: PaecCatalogItem | undefined,
@@ -122,21 +157,31 @@ export function extractCleanTopicFromCatalog(
 ): string {
   const cf = catalogItem?.contenidos_formativos;
   if (Array.isArray(cf) && cf.length > 0) {
-    const first = cf[0] as Record<string, unknown>;
-    const rawSaberes = first?.saberes;
-    if (Array.isArray(rawSaberes) && rawSaberes.length > 0) {
-      return rawSaberes.slice(0, 3).map(String).join(', ');
+    for (const rawEntry of cf) {
+      const entry = rawEntry as Record<string, unknown>;
+      const temas = normalizeContenidos(
+        Array.isArray(entry?.temas) && entry.temas.length > 0 ? entry.temas : entry?.contenidos
+      ).filter((t) => t && !isGenericPaecTopic(t));
+      if (temas.length > 0) {
+        return temas.slice(0, 3).join(', ').slice(0, 180);
+      }
+
+      const saberesList = extractSaberesStrings(entry?.saberes).filter((s) => !isGenericPaecTopic(s));
+      if (saberesList.length > 0) {
+        return saberesList.slice(0, 3).join(', ').slice(0, 180);
+      }
+
+      const direct = String(
+        entry?.contenidoFormativo || entry?.actividad || entry?.proposito || entry?.progresion || ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (direct.length > 5 && !isGenericPaecTopic(direct)) {
+        return direct.slice(0, 140);
+      }
     }
-    const temas = normalizeContenidos(
-      Array.isArray(first?.temas) && first.temas.length > 0 ? first.temas : first?.contenidos
-    );
-    if (temas.length > 0) {
-      return temas.slice(0, 3).join(', ');
-    }
-    const act = String(first?.actividad || first?.proposito || first?.progresion || '').trim();
-    if (act.length > 5) return act.slice(0, 140);
   }
-  return `Saberes contextualizados de ${uacName}`;
+  return `Contenidos contextualizados de ${uacName}`;
 }
 
 /**

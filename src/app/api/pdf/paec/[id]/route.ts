@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getTeacherByEmail, getPaecProjectById, mapRawPaecProject } from '@/lib/db';
 import { generatePaecPDF } from '@/lib/paec-pdf-generator';
-import { prepareAndAuditPaecExport } from '@/lib/paec/export-semantic-gate';
+import { prepareAndAuditPaecExportWithCatalog } from '@/lib/paec/export-semantic-gate';
 import { SCHOOL_YEAR } from '@/lib/config';
 import { logger } from '@/lib/logger';
 
@@ -32,8 +32,8 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       return NextResponse.json({ error: 'Error al procesar el proyecto' }, { status: 500 });
     }
 
-    // Gate unificado de exportación SSoT: normalización no destructiva + HTTP 422 solo en FAIL duro
-    const exportGate = prepareAndAuditPaecExport(project, SCHOOL_YEAR);
+    // Gate unificado de exportación SSoT: normalización con catálogo real + HTTP 422 solo en FAIL duro
+    const exportGate = await prepareAndAuditPaecExportWithCatalog(project, SCHOOL_YEAR);
     if (!exportGate.ok) {
       logger.warn(`[PAEC PDF Export] Bloqueado por FAIL duro en QA semántico (${id}):`, { fails: exportGate.hardFails });
       return NextResponse.json(

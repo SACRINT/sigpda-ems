@@ -74,15 +74,17 @@ export function sanitizePaecMccemsText(
   let text = String(raw ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return '';
 
-  // 1. Corregir erratas comunes y eliminar corchetes de plantilla [N]
+  // 1. Corregir erratas comunes y eliminar corchetes de plantilla [1]..[99] en etiquetas curriculares/prefijos
+  // (preserva años o referencias bibliográficas legítimas como "INEGI [2020]" o "NOM-MCCEMS [3]")
   text = text
     .replace(/\bProgresi[oó][rc]c?\b/gi, 'Progresión')
     .replace(/((?:Prop[oó]sito\s+Formativo|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave))(?:\s*\/\s*\1)+\s*(:?)/gi, '$1$2')
     .replace(
-      /\b(Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave)\s*\[(\d+)\]/gi,
+      /\b(Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave|Contenido(?:\s+Formativo)?|Tema|Meta|Saber|Fase|Objetivo)\s*\[(\d{1,2})\]/gi,
       '$1 $2'
     )
-    .replace(/\[(\d+)\]/g, '$1');
+    .replace(/^\[(\d{1,2})\]\s*/g, '$1 ')
+    .replace(/([:;•*–-]\s*)\[(\d{1,2})\]/g, '$1$2');
 
   // 2. Eliminar índice nulo "0" tras Propósito / Progresión / Actividad Clave
   text = text
@@ -97,10 +99,16 @@ export function sanitizePaecMccemsText(
       options.component ?? '',
       options.cicloEscolar ?? '2026-2027'
     );
+    const replaceLeadingMccemsPrefix = (label: string, pattern: RegExp) =>
+      text.replace(pattern, (_, rawNum?: string) => {
+        const cleanedNum = rawNum?.trim();
+        return cleanedNum && !/^0+$/.test(cleanedNum) ? `${label} ${cleanedNum}: ` : `${label}: `;
+      });
+
     if (expected === 'Propósito Formativo') {
-      text = text.replace(
-        /^(?:Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?|Prop[oó]sito(?:s)?(?:\s+Formativo|\s+de\s+Aprendizaje)?)\s*(\d+)?\s*[:.\-–]?\s*/i,
-        (_, num) => (num && Number(num) > 0 ? `Propósito Formativo ${num}: ` : 'Propósito Formativo: ')
+      text = replaceLeadingMccemsPrefix(
+        'Propósito Formativo',
+        /^(?:Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?|Prop[oó]sito(?:s)?(?:\s+Formativo|\s+de\s+Aprendizaje)?)\s*(\d+(?:\s*(?:,|y|al|-|–)\s*\d+)*)?\s*[:.\-–]?\s*/i
       );
       text = text.replace(/\bProgresiones?\s+de\s+Aprendizaje\b/gi, 'Propósitos Formativos');
       text = text.replace(/\bProgresi[oó]n\s+([1-9]\d*)\b/gi, 'Propósito Formativo $1');
@@ -108,9 +116,9 @@ export function sanitizePaecMccemsText(
         text = `Propósito Formativo: ${text}`;
       }
     } else if (expected === 'Progresión') {
-      text = text.replace(
-        /^(?:Prop[oó]sito(?:s)?\s+Formativo(?:s)?|Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?)\s*(\d+)?\s*[:.\-–]?\s*/i,
-        (_, num) => (num && Number(num) > 0 ? `Progresión ${num}: ` : 'Progresión: ')
+      text = replaceLeadingMccemsPrefix(
+        'Progresión',
+        /^(?:Prop[oó]sito(?:s)?\s+Formativo(?:s)?|Progresi[oó]n(?:es)?(?:\s+de\s+Aprendizaje)?)\s*(\d+(?:\s*(?:,|y|al|-|–)\s*\d+)*)?\s*[:.\-–]?\s*/i
       );
       text = text.replace(/\bProp[oó]sitos\s+Formativos\b/gi, 'Progresiones de Aprendizaje');
       text = text.replace(/\bProp[oó]sito\s+Formativo\s+([1-9]\d*)\b/gi, 'Progresión $1');
@@ -118,9 +126,9 @@ export function sanitizePaecMccemsText(
         text = `Progresión: ${text}`;
       }
     } else if (expected === 'Actividad Clave') {
-      text = text.replace(
-        /^(?:Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave)\s*(\d+)?\s*[:.\-–]?\s*/i,
-        (_, num) => (num && Number(num) > 0 ? `Actividad Clave ${num}: ` : 'Actividad Clave: ')
+      text = replaceLeadingMccemsPrefix(
+        'Actividad Clave',
+        /^(?:Prop[oó]sito(?:\s+Formativo)?|Progresi[oó]n(?:\s+de\s+Aprendizaje)?|Actividad\s+Clave)\s*(\d+(?:\s*(?:,|y|al|-|–)\s*\d+)*)?\s*[:.\-–]?\s*/i
       );
       if (options.ensurePrefix && !/(?:^Actividad\s+Clave\b|\bSaberes?\b)/i.test(text)) {
         text = `Actividad Clave: ${text}`;

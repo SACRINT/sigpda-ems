@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getTeacherByEmail, getPaecProjectById, mapRawPaecProject } from '@/lib/db';
 import { generatePaecDocx } from '@/lib/paec-docx-generator';
-import { prepareAndAuditPaecExport } from '@/lib/paec/export-semantic-gate';
+import { prepareAndAuditPaecExportWithCatalog } from '@/lib/paec/export-semantic-gate';
 import { SCHOOL_YEAR } from '@/lib/config';
 import { logger } from '@/lib/logger';
 
@@ -35,8 +35,8 @@ export async function GET(
       );
     }
 
-    // Gate unificado de exportación SSoT: normalización no destructiva + HTTP 422 solo en FAIL duro
-    const exportGate = prepareAndAuditPaecExport(project, SCHOOL_YEAR);
+    // Gate unificado de exportación SSoT: normalización con catálogo real + HTTP 422 solo en FAIL duro
+    const exportGate = await prepareAndAuditPaecExportWithCatalog(project, SCHOOL_YEAR);
     if (!exportGate.ok) {
       logger.warn(`[PAEC DOCX Export] Bloqueado por FAIL duro en QA semántico (${id}):`, { fails: exportGate.hardFails });
       return NextResponse.json(

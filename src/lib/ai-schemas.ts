@@ -178,7 +178,7 @@ const MapeoRowSchema = z.preprocess((val: unknown) => {
     return {
       semester: parsedSem ?? v.semester ?? v.semestre,
       uacName: String(v.uacName || v.uac || v.asignatura || '').trim(),
-      topic: String(v.topic || v.tema || 'Contenido formativo').trim() || 'Contenido formativo',
+      topic: String(v.topic || v.tema || '').trim(),
       linking: String(v.linking || v.vinculacion || v.vinculación || '').trim(),
       ...(typeof v.component === 'string' && v.component.trim() ? { component: v.component.trim() } : {}),
       ...(typeof v.uacId === 'string' && v.uacId.trim() ? { uacId: v.uacId.trim() } : {}),
@@ -188,7 +188,7 @@ const MapeoRowSchema = z.preprocess((val: unknown) => {
 }, z.object({
   semester: z.coerce.number().min(1).max(6),
   uacName: z.string().min(1, 'Nombre de la UAC requerido'),
-  topic: z.string().default('Contenido formativo'),
+  topic: z.string().default(''),
   linking: z.string().min(5, 'La vinculación comunitaria de la UAC es requerida'),
   component: z.string().optional(),
   uacId: z.string().optional(),

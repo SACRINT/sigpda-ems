@@ -47,7 +47,12 @@ export default function PaecStep7PlanOpB({
         </div>
       </div>
 
-      <PaecTransversalChainsPanel rows={semBData} scope="B" />
+      <PaecTransversalChainsPanel
+        rows={semBData}
+        scope="B"
+        isEditing={isEditingContent}
+        onChangeRows={setEditPayload}
+      />
 
       {/* Banner Semana 16 */}
       <div style={{ padding: '12px 16px', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.35)', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '10px' }}>

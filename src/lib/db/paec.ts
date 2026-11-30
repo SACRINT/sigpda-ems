@@ -243,6 +243,7 @@ export async function updatePaecProjectStep(
       current_step = GREATEST(COALESCE(current_step, 1), LEAST(${step} + 1, 9)),
       status = CASE
         WHEN (cycle_type = 'A' AND ${step} >= 8) OR ${step} >= 9 THEN 'completed'
+        WHEN status = 'completed' AND COALESCE(current_step, 1) >= (CASE WHEN cycle_type = 'A' THEN 8 ELSE 9 END) THEN 'completed'
         ELSE 'draft'
       END,
       updated_at = NOW()
@@ -310,6 +311,56 @@ export async function updatePaecQualityAudit(
   const rows = await sql()`
     UPDATE paec_projects
     SET quality_audit = ${dataStr}::jsonb, updated_at = NOW()
+    WHERE id = ${id}::uuid AND teacher_id = ${teacherId}::uuid
+    RETURNING *
+  `;
+  if (!rows || rows.length === 0) return null;
+  return mapRawPaecProject(rows[0]) as PaecProject;
+}
+
+/**
+ * Persiste únicamente las fases normalizadas existentes (backfill determinista sin LLM),
+ * actualizando `quality_audit` y preservando intacto `status` y `current_step`.
+ */
+export async function applyPaecNormalizedFields(
+  id: string,
+  teacherId: string,
+  fields: {
+    fase2Mapeo?: object[] | null;
+    fase2DetalleCurricular?: object[] | null;
+    fase3PlanOperativoA?: object[] | null;
+    fase3PlanOperativoB?: object[] | null;
+    fase2PlanOperativo?: object | null;
+    qualityAudit?: object | null;
+  }
+): Promise<PaecProject | null> {
+  if (!id || !teacherId) {
+    throw new Error('Identificadores de proyecto o docente inválidos.');
+  }
+  const hasMapeo = Array.isArray(fields.fase2Mapeo);
+  const hasDetalle = Array.isArray(fields.fase2DetalleCurricular);
+  const hasPlanA = Array.isArray(fields.fase3PlanOperativoA);
+  const hasPlanB = Array.isArray(fields.fase3PlanOperativoB);
+  const hasLegacyPlan = Boolean(fields.fase2PlanOperativo && typeof fields.fase2PlanOperativo === 'object');
+  const hasAudit = Boolean(fields.qualityAudit && typeof fields.qualityAudit === 'object');
+
+  const mapeoStr = hasMapeo ? JSON.stringify(fields.fase2Mapeo) : null;
+  const detalleStr = hasDetalle ? JSON.stringify(fields.fase2DetalleCurricular) : null;
+  const planAStr = hasPlanA ? JSON.stringify(fields.fase3PlanOperativoA) : null;
+  const planBStr = hasPlanB ? JSON.stringify(fields.fase3PlanOperativoB) : null;
+  const legacyPlanStr = hasLegacyPlan ? JSON.stringify(fields.fase2PlanOperativo) : null;
+  const auditStr = hasAudit ? JSON.stringify(fields.qualityAudit) : null;
+
+  const rows = await sql()`
+    UPDATE paec_projects
+    SET
+      fase2_mapeo = CASE WHEN ${hasMapeo} THEN ${mapeoStr}::jsonb ELSE fase2_mapeo END,
+      fase2_detalle_curricular = CASE WHEN ${hasDetalle} THEN ${detalleStr}::jsonb ELSE fase2_detalle_curricular END,
+      fase3_plan_operativo_a = CASE WHEN ${hasPlanA} THEN ${planAStr}::jsonb ELSE fase3_plan_operativo_a END,
+      fase3_plan_operativo_b = CASE WHEN ${hasPlanB} THEN ${planBStr}::jsonb ELSE fase3_plan_operativo_b END,
+      fase2_plan_operativo = CASE WHEN ${hasLegacyPlan} THEN ${legacyPlanStr}::jsonb ELSE fase2_plan_operativo END,
+      quality_audit = CASE WHEN ${hasAudit} THEN ${auditStr}::jsonb ELSE quality_audit END,
+      updated_at = NOW()
     WHERE id = ${id}::uuid AND teacher_id = ${teacherId}::uuid
     RETURNING *
   `;

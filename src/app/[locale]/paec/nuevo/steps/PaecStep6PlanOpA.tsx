@@ -47,7 +47,12 @@ export default function PaecStep6PlanOpA({
         </div>
       </div>
 
-      <PaecTransversalChainsPanel rows={semAData} scope="A" />
+      <PaecTransversalChainsPanel
+        rows={semAData}
+        scope="A"
+        isEditing={isEditingContent}
+        onChangeRows={setEditPayload}
+      />
 
       {semAData.length === 0 ? (
         <div style={{ padding: '30px', textAlign: 'center', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', color: 'var(--c-text-muted)' }}>

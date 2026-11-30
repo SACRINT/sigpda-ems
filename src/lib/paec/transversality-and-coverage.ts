@@ -326,16 +326,50 @@ const ARTIFACT_STOPWORDS = new Set([
   'estas', 'ese', 'esa', 'esos', 'esas', 'proyecto', 'comunitario', 'escolar', 'paec', 'pec',
 ]);
 
+const INVARIABLE_ES_TOKENS = new Set([
+  'analisis',
+  'dosis',
+  'crisis',
+  'tesis',
+  'sintesis',
+  'hipotesis',
+  'atlas',
+  'campus',
+  'lunes',
+  'martes',
+  'miercoles',
+  'jueves',
+  'viernes',
+]);
+
+/**
+ * Normalizador morfológico determinista para tokens en español usados en artefactos
+ * pedagógicos (entregables e insumos): unifica plurales `-ces -> -z`, `-ciones -> -cion`,
+ * `-siones -> -sion`, `-dades/-idades -> -dad`, `-ajes -> -aje`, `-mientos -> -miento`,
+ * `-grafias -> -grafia` y sufijos `-es/-s`, preservando invariables (`analisis`, `tesis`).
+ */
+export function stemSpanishArtifactToken(rawToken: string): string {
+  const t = normalizeUacText(rawToken).replace(/[^a-z0-9]/g, '');
+  if (t.length < 3 || INVARIABLE_ES_TOKENS.has(t)) return t;
+  if (t.length >= 6 && t.endsWith('ces')) return `${t.slice(0, -3)}z`;
+  if (t.length >= 7 && t.endsWith('ciones')) return `${t.slice(0, -2)}`;
+  if (t.length >= 7 && t.endsWith('siones')) return `${t.slice(0, -2)}`;
+  if (t.length >= 7 && t.endsWith('dades')) return `${t.slice(0, -2)}`;
+  if (t.length >= 6 && t.endsWith('ajes')) return `${t.slice(0, -1)}`;
+  if (t.length >= 8 && t.endsWith('mientos')) return `${t.slice(0, -1)}`;
+  if (t.length >= 7 && t.endsWith('grafias')) return `${t.slice(0, -1)}`;
+  if (t.length >= 6 && t.endsWith('es') && !/(?:ses|is)$/i.test(t)) return t.slice(0, -2);
+  if (t.length >= 5 && t.endsWith('s') && !/(?:sis|tis|us)$/i.test(t)) return t.slice(0, -1);
+  return t;
+}
+
 function extractArtifactTokens(text: string): Set<string> {
   const norm = normalizeUacText(text);
   const tokens = norm
     .split(' ')
     .filter((t) => t.length >= 3 && !ARTIFACT_STOPWORDS.has(t))
-    .map((t) => {
-      if (t.length >= 6 && t.endsWith('es') && !/(?:ses|is)$/i.test(t)) return t.slice(0, -2);
-      if (t.length >= 5 && t.endsWith('s') && !/(?:sis|tis|us)$/i.test(t)) return t.slice(0, -1);
-      return t;
-    });
+    .map((t) => stemSpanishArtifactToken(t))
+    .filter((t) => t.length >= 3);
   return new Set(tokens);
 }
 

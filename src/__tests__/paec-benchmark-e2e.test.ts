@@ -280,12 +280,15 @@ const DETALLE_CURRICULAR_HEROES: DetalleCurricularRow[] = [
 function generarPlan16Semanas(semestre: 'A' | 'B'): PlanOperativoRow[] {
   const plan: PlanOperativoRow[] = [];
   const uacsSemA = ['Pensamiento Matemático I', 'Lengua y Comunicación I', 'La Materia y sus Interacciones', 'Pensamiento Matemático III'];
-  const uacsSemB = ['Conservación de la Energía', 'Ciencias Sociales I', 'Pensamiento Matemático V', 'Filosofía y Ética Ambiental'];
+  const uacsSemB = ['Conservación de la Energía', 'Lengua y Comunicación II', 'Conciencia Histórica II', 'Filosofía y Ética Ambiental'];
   const uacs = semestre === 'A' ? uacsSemA : uacsSemB;
+  const chainId = semestre === 'A' ? 'CAD-A1' : 'CAD-B1';
 
   for (let s = 1; s <= 16; s++) {
     const isLast = s === 16;
     const uac = uacs[(s - 1) % uacs.length];
+    const mappedMeta = MAPEO_HEROES.find((m) => m.uacName === uac);
+    const semesterNum = mappedMeta?.semester ?? (semestre === 'A' ? 1 : 2);
     const phaseName = s <= 4
       ? (semestre === 'A' ? 'Fase 1: Diagnóstico Colectivo' : 'Fase 4: Termofusión y Prototipado')
       : s <= 8
@@ -298,9 +301,41 @@ function generarPlan16Semanas(semestre: 'A' | 'B'): PlanOperativoRow[] {
       ? `Propósito Formativo ${((s % 8) + 1)} de la disciplina`
       : `Progresión de Aprendizaje ${((s % 8) + 1)} oficial`;
 
+    const isChain1 = s === 1;
+    const isChain2 = s === 2;
+    const isChain3 = s === 3;
+    const chainProps: Partial<PlanOperativoRow> = isChain1
+      ? {
+          chainId,
+          fromUac: 'Inicio',
+          input: 'Diagnóstico comunitario base',
+          deliverable: `Registro base de residuos ${semestre}`,
+          toUac: uacs[1],
+        }
+      : isChain2
+      ? {
+          chainId,
+          fromUac: uacs[0],
+          input: `Registro base de residuos ${semestre}`,
+          deliverable: `Campaña y guion validado ${semestre}`,
+          toUac: uacs[2],
+        }
+      : isChain3
+      ? {
+          chainId,
+          fromUac: uacs[1],
+          input: `Campaña y guion validado ${semestre}`,
+          deliverable: `Reporte técnico de prototipo ${semestre}`,
+          toUac: 'Cierre',
+        }
+      : {
+          isolationJustification: `Actividad disciplinar autónoma de seguimiento semanal (${s}) alineada a la meta de acopio y transformación comunitaria.`,
+        };
+
     plan.push({
       phase: phaseName,
       week: `Semana ${s}`,
+      semester: semesterNum,
       uac,
       progression: progressionText,
       activity: isLast
@@ -313,6 +348,7 @@ function generarPlan16Semanas(semestre: 'A' | 'B'): PlanOperativoRow[] {
         : 'Aprendizaje Basado en Proyectos Comunitarios (ABPC) y trabajo de campo colaborativo',
       evaluationInstrument: isLast ? 'Rúbrica global de evaluación formativa y matriz de evidencias' : 'Lista de cotejo semanal y bitácora de campo con registro fotográfico',
       responsibles: 'Docente titular de UAC, brigada estudiantil de ecología y comité de padres de familia',
+      ...chainProps,
     });
   }
   return plan;
@@ -792,20 +828,30 @@ const LISTA_COTEJO_DISENO_PAEC_2025: ListaCotejoItem[] = [
 
 describe('H-316: Suite Benchmark E2E con Scorer Oficial de Producción y Lista de Cotejo 2025', () => {
 
-  it('1. Scorer Oficial de Producción (calculateGlobalPaecScore) otorga puntaje ≥ 80/92 y dictamen excelente', () => {
-    const audit = calculateGlobalPaecScore(BENCHMARK_PROJECT_HEROES);
+  it('0. Fixture Benchmark valida paridad curricular estricta Semestre A (impar) y Semestre B (par)', () => {
+    for (const row of PLAN_A_HEROES) {
+      expect((row.semester ?? 0) % 2).toBe(1);
+    }
+    for (const row of PLAN_B_HEROES) {
+      expect((row.semester ?? 0) % 2).toBe(0);
+    }
+  });
 
-    // Verificaciones globales
-    expect(audit.criterios).toHaveLength(23);
-    expect(audit.totalScore).toBeGreaterThanOrEqual(80); // Exigencia de la auditoría: ≥ 80/92 puntos
-    expect(audit.totalScore).toBeLessThanOrEqual(92);
-    expect(audit.score).toBeGreaterThanOrEqual(87); // Porcentaje ≥ 87% (80/92 ≈ 87%)
+  it('1. Scorer Oficial de Producción (calculateGlobalPaecScore) otorga puntaje excelente con denominador dinámico', () => {
+    const audit = calculateGlobalPaecScore(BENCHMARK_PROJECT_HEROES);
+    const maxTotalScore = audit.criterios.length * 4;
+
+    // Verificaciones globales con denominador derivado de criteriaList.length
+    expect(audit.criterios.length).toBeGreaterThanOrEqual(23);
+    expect(audit.totalScore).toBeGreaterThanOrEqual(Math.ceil(maxTotalScore * 0.87));
+    expect(audit.totalScore).toBeLessThanOrEqual(maxTotalScore);
+    expect(audit.score).toBeGreaterThanOrEqual(87);
     expect(audit.estatus).toBe('aprobado_excelente');
     expect(audit.status).toBe('aprobado_excelente');
 
     // Desglose del resumen
     expect(audit.summary).toBeDefined();
-    expect(audit.summary!.passedCount).toBeGreaterThanOrEqual(20);
+    expect(audit.summary!.passedCount).toBeGreaterThanOrEqual(audit.criterios.length - 1);
     expect(audit.summary!.failedCount).toBe(0);
 
     // Formateo del reporte Markdown para supervisión
@@ -813,10 +859,10 @@ describe('H-316: Suite Benchmark E2E con Scorer Oficial de Producción y Lista d
     expect(reportMd).toContain('APROBADO EXCELENTE');
     expect(reportMd).toContain('SEMS - COSFAC');
     expect(reportMd).toContain('SUPERVISIÓN ESCOLAR');
-    expect(reportMd).toContain('91 / 92');
+    expect(reportMd).toContain(`${audit.totalScore} / ${maxTotalScore}`);
   });
 
-  it('2. Todos los 23 criterios de la auditoría oficial de calidad se evalúan con estatus pass y puntuación máxima o cuasi-máxima', () => {
+  it('2. Todos los criterios de la auditoría oficial de calidad se evalúan con estatus pass y puntuación máxima o cuasi-máxima', () => {
     const audit = calculateGlobalPaecScore(BENCHMARK_PROJECT_HEROES);
 
     for (const criterio of audit.criterios) {
@@ -852,9 +898,11 @@ describe('H-316: Suite Benchmark E2E con Scorer Oficial de Producción y Lista d
   });
 
   it('3. Auditor de Calidad Offline (auditPaecProject) valida al 100% las 6 dimensiones normativas', () => {
+    const globalAudit = calculateGlobalPaecScore(BENCHMARK_PROJECT_HEROES);
     const auditResult = auditPaecProject(BENCHMARK_PROJECT_HEROES);
 
-    expect(auditResult.criteria).toHaveLength(23);
+    expect(auditResult.criteria.length).toBeGreaterThanOrEqual(23);
+    expect(globalAudit.criterios.length).toBeGreaterThanOrEqual(auditResult.criteria.length);
     expect(auditResult.percentage).toBeGreaterThanOrEqual(90);
     expect(auditResult.status).toBe('aprobado_excelente');
     expect(auditResult.summary.failedCount).toBe(0);

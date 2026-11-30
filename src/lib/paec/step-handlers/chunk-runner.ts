@@ -191,6 +191,127 @@ export async function runSurgicalChunkCoverageRepair<Item, Row>(
   return workingRows;
 }
 
+export interface ValidatedBlockEvalResult {
+  passed: boolean;
+  score: number;
+  feedback?: string;
+}
+
+export interface RunValidatedBlockParams<T> {
+  logTag: string;
+  blockLabel: string;
+  blockNum: number;
+  totalBlocks: number;
+  basePrompt: string;
+  systemPrompt: string;
+  teacherId: string;
+  maxRetries?: number;
+  parse: (rawText: string) => { success: true; data: T } | { success: false; error: string };
+  evaluate: (data: T) => ValidatedBlockEvalResult;
+  buildRetryCorrection: (data: T, evalRes: ValidatedBlockEvalResult) => string;
+  buildSurgicalRepairPrompt?: (data: T, evalRes: ValidatedBlockEvalResult) => string | null;
+  parseRepair?: (rawText: string) => { success: true; data: T } | { success: false; error: string };
+  onSuboptimalFinal?: (data: T, evalRes: ValidatedBlockEvalResult) => void;
+  onSuccess: (data: T, wasRepaired: boolean) => Promise<void>;
+}
+
+/**
+ * Ejecuta un bloque estructurado (p. ej. Gobernanza C21 o Informe C22/C23 en Paso 9)
+ * con reintentos exponenciales ante fallos o calidad subóptima, reparación quirúrgica
+ * opcional tras agotar reintentos y bitácora explícita si el resultado final persiste < 4/4.
+ */
+export async function runValidatedBlockWithRepair<T>(
+  params: RunValidatedBlockParams<T>
+): Promise<T> {
+  const {
+    logTag,
+    blockLabel,
+    blockNum,
+    totalBlocks,
+    basePrompt,
+    systemPrompt,
+    teacherId,
+    maxRetries = 2,
+    parse,
+    evaluate,
+    buildRetryCorrection,
+    buildSurgicalRepairPrompt,
+    parseRepair,
+    onSuboptimalFinal,
+    onSuccess,
+  } = params;
+
+  let correctiveFeedback = '';
+  let delay = 1500;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      logger.info(`[${logTag}] Generando Bloque ${blockNum}/${totalBlocks} (${blockLabel}) - intento ${attempt + 1}/${maxRetries + 1}...`);
+      const prompt = correctiveFeedback ? `${basePrompt}${correctiveFeedback}` : basePrompt;
+      const rawText = await generateWithRotation(systemPrompt, prompt, teacherId);
+      if (!rawText) {
+        throw new Error(`Respuesta vacía del proveedor en Bloque ${blockNum}`);
+      }
+
+      const parsed = parse(rawText);
+      if (!parsed.success) {
+        throw new Error(`Error de validación en Bloque ${blockNum}: ${parsed.error}`);
+      }
+
+      let finalData = parsed.data;
+      let evalRes = evaluate(finalData);
+      let wasRepaired = false;
+
+      if (!evalRes.passed) {
+        if (attempt < maxRetries) {
+          correctiveFeedback = buildRetryCorrection(finalData, evalRes);
+          throw new Error(evalRes.feedback || `Calidad subóptima en Bloque ${blockNum} (score=${evalRes.score})`);
+        }
+
+        if (buildSurgicalRepairPrompt) {
+          const repairPrompt = buildSurgicalRepairPrompt(finalData, evalRes);
+          if (repairPrompt) {
+            try {
+              const repairedText = await generateWithRotation(systemPrompt, repairPrompt, teacherId);
+              if (repairedText) {
+                const repairedParsed = (parseRepair ?? parse)(repairedText);
+                if (repairedParsed.success) {
+                  const repairedEval = evaluate(repairedParsed.data);
+                  if (repairedEval.score >= evalRes.score) {
+                    finalData = repairedParsed.data;
+                    evalRes = repairedEval;
+                    wasRepaired = true;
+                  }
+                }
+              }
+            } catch {
+              // Preservar resultado base si falla la llamada de reparación adicional
+            }
+          }
+        }
+
+        if (!evalRes.passed) {
+          onSuboptimalFinal?.(finalData, evalRes);
+        }
+      }
+
+      await onSuccess(finalData, wasRepaired);
+      return finalData;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn(`[${logTag}] Falla en Bloque ${blockNum} (intento ${attempt + 1}/${maxRetries + 1}): ${msg}`);
+      if (attempt < maxRetries) {
+        await sleep(delay);
+        delay *= 2;
+      } else {
+        throw new Error(`Fallo definitivo en Bloque ${blockNum} (${logTag.replace(/^PAEC-Step/, 'Paso ')}): ${msg}`);
+      }
+    }
+  }
+
+  throw new Error(`Fallo inesperado en Bloque ${blockNum}`);
+}
+
 /**
  * Elimina duplicados conservando la última o primera ocurrencia estable por clave.
  */

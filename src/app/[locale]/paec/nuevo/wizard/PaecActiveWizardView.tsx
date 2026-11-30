@@ -78,6 +78,12 @@ export function PaecActiveWizardView({ w }: { w: PaecWizardController }) {
     collapsedInforme,
     setCollapsedInforme,
     fetchAudit,
+    cleanlinessIssueCount,
+    normalizing,
+    normalizationPreview,
+    previewNormalization,
+    applyNormalization,
+    dismissNormalizationPreview,
     generateCurrentStep,
     getCurrentStepData,
     saveStepEdits,
@@ -302,9 +308,22 @@ export function PaecActiveWizardView({ w }: { w: PaecWizardController }) {
                       className="btn btn-ghost btn-sm"
                       style={{ fontSize: '12px', color: failedOrWarn.length > 0 ? (isYellow ? '#fbbf24' : '#f87171') : '#34d399', border: '1px solid rgba(255,255,255,0.15)', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}
                     >
-                      {failedOrWarn.length > 0 ? `⚠️ ${failedOrWarn.length} Criterios Observados` : '✓ 23 Criterios Cumplidos'}
+                      {failedOrWarn.length > 0 ? `⚠️ ${failedOrWarn.length} Criterios Observados` : `✓ ${criteriaList.length || 24} Criterios Cumplidos`}
                       <span style={{ marginLeft: '4px', fontSize: '10px' }}>{showQGTooltip ? '▲ Ocultar' : '▼ Ver'}</span>
                     </button>
+
+                    {cleanlinessIssueCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => previewNormalization()}
+                        disabled={normalizing}
+                        className="btn btn-ghost btn-sm"
+                        style={{ fontSize: '12px', color: '#7dd3fc', border: '1px solid rgba(56,189,248,0.35)', padding: '4px 10px', borderRadius: '6px', cursor: normalizing ? 'not-allowed' : 'pointer' }}
+                        title="Normalizar etiquetas heredadas en BD y re-auditar sin llamadas a IA"
+                      >
+                        {normalizing ? '⏳ Analizando...' : `🧹 Normalizar BD y Re-auditar (${cleanlinessIssueCount})`}
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -355,7 +374,7 @@ export function PaecActiveWizardView({ w }: { w: PaecWizardController }) {
                     </div>
                     {failedOrWarn.length === 0 ? (
                       <div style={{ fontSize: '11.5px', color: '#34d399', padding: '6px 0' }}>
-                        🎉 Todos los 23 criterios evaluados cumplen con la rúbrica MCCEMS/NEM.
+                        🎉 Todos los {criteriaList.length || 24} criterios evaluados cumplen con la rúbrica MCCEMS/NEM.
                       </div>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -396,6 +415,45 @@ export function PaecActiveWizardView({ w }: { w: PaecWizardController }) {
               >
                 {loadingAudit ? 'Evaluando...' : 'Calcular Score'}
               </button>
+            </div>
+          )}
+
+          {normalizationPreview && (
+            <div style={{ marginTop: '12px', padding: '12px', borderRadius: '8px', background: 'rgba(14,165,233,0.1)', border: '1px solid rgba(56,189,248,0.35)', fontSize: '12px', color: '#e0f2fe' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+                <strong>
+                  🧹 Vista previa de normalización determinista (sin IA): {normalizationPreview.changesCount} ajuste(s) · Hallazgos {normalizationPreview.issueCountBefore} → {normalizationPreview.issueCountAfter} · Score {normalizationPreview.scoreBefore}/100 → {normalizationPreview.scoreAfter}/100
+                </strong>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => applyNormalization()}
+                    disabled={normalizing}
+                    style={{ fontSize: '11.5px', fontWeight: 700, padding: '4px 10px', borderRadius: '6px', background: '#0284c7', color: '#fff', border: 'none', cursor: normalizing ? 'not-allowed' : 'pointer' }}
+                  >
+                    {normalizing ? 'Aplicando...' : '✓ Confirmar y Re-auditar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={dismissNormalizationPreview}
+                    disabled={normalizing}
+                    style={{ fontSize: '11.5px', padding: '4px 10px', borderRadius: '6px', background: 'rgba(255,255,255,0.08)', color: '#cbd5e1', border: '1px solid rgba(255,255,255,0.2)', cursor: 'pointer' }}
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+              {normalizationPreview.changesSample.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '140px', overflowY: 'auto', fontSize: '11px' }}>
+                  {normalizationPreview.changesSample.slice(0, 6).map((ch, idx) => (
+                    <div key={idx} style={{ padding: '4px 8px', background: 'rgba(0,0,0,0.25)', borderRadius: '4px' }}>
+                      <strong style={{ color: '#7dd3fc' }}>[{ch.section} · {ch.semester}° {ch.uac} · {ch.field}]</strong>{' '}
+                      <span style={{ color: '#fca5a5' }}>{ch.before.slice(0, 60)}</span> →{' '}
+                      <span style={{ color: '#6ee7b7' }}>{ch.after.slice(0, 60)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

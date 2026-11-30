@@ -18,6 +18,7 @@ const dbMocks = vi.hoisted(() => ({
   updatePaecProjectStep: vi.fn(),
   markPaecProjectIncomplete: vi.fn(),
   updatePaecQualityAudit: vi.fn(),
+  applyPaecNormalizedFields: vi.fn(),
   getProgramsCatalogForPaec: vi.fn(),
   sql: vi.fn(),
 }));
@@ -40,6 +41,7 @@ vi.mock('@/lib/db', async (importOriginal) => {
     updatePaecProjectStep: dbMocks.updatePaecProjectStep,
     markPaecProjectIncomplete: dbMocks.markPaecProjectIncomplete,
     updatePaecQualityAudit: dbMocks.updatePaecQualityAudit,
+    applyPaecNormalizedFields: dbMocks.applyPaecNormalizedFields,
     getProgramsCatalogForPaec: dbMocks.getProgramsCatalogForPaec,
     sql: dbMocks.sql,
   };
@@ -81,12 +83,15 @@ import {
   PlanOperativoRowSchema,
 } from '@/lib/ai-schemas';
 import { POST } from '@/app/api/paec/[id]/generate-step/route';
+import { GET as getPaecProjectRoute, PUT as putPaecProjectRoute } from '@/app/api/paec/[id]/route';
+import { POST as normalizePaecProjectRoute } from '@/app/api/paec/[id]/normalize/route';
 import { handlePaecSteps1To5 } from '@/lib/paec/step-handlers/steps-1-5';
 import { handlePaecSteps6To7 } from '@/lib/paec/step-handlers/steps-6-7';
 import { handlePaecSteps8To9 } from '@/lib/paec/step-handlers/steps-8-9';
 import {
   buildStableUacId,
   deliverableMatchesInput,
+  stemSpanishArtifactToken,
 } from '@/lib/paec/transversality-and-coverage';
 import { formatUacCurricularContent } from '@/lib/paec-curricular-helper';
 import {
@@ -95,6 +100,10 @@ import {
   rebalanceOperationalPlanWeeks,
   sanitizePaecMccemsText,
 } from '@/lib/paec/plan-operativo-postprocessor';
+import {
+  inspectPaecProjectCleanliness,
+  normalizePaecProject,
+} from '@/lib/paec/normalize-project';
 import { prepareAndAuditPaecExport } from '@/lib/paec/export-semantic-gate';
 import { auditPaecPlan } from '@/lib/qa/paec-pmc-semantic-qa';
 import PaecStep8Implementacion from '@/app/[locale]/paec/nuevo/steps/PaecStep8Implementacion';
@@ -858,14 +867,29 @@ describe('PAEC Architectural Resilience (Pasos 1–7 & Schemas)', () => {
       fase3PlanOperativoB: planWithGap,
     });
 
-    const exported = prepareAndAuditPaecExport(dirtyProject, '2026-2027');
-    expect(exported.projectForExport.fase2Mapeo?.[0].topic).not.toBe('Contenido formativo');
-    expect(exported.projectForExport.fase2Mapeo?.[0].linking).toContain('Actividad Clave 1');
-    expect(exported.projectForExport.fase2DetalleCurricular?.[0].progressionsOrPurposes).toBe(
+    const exportedWithCatalog = prepareAndAuditPaecExport(dirtyProject, '2026-2027', [
+      {
+        uac_name: 'Elabora bocetos',
+        semester: 3,
+        component: 'laboral',
+        contenidos_formativos: [
+          {
+            orden: 1,
+            temas: ['Identifica formas de comunicación gráfica y retículas espaciales'],
+          },
+        ],
+      },
+    ]);
+    expect(exportedWithCatalog.projectForExport.fase2Mapeo?.[0].topic).toBe(
+      'Identifica formas de comunicación gráfica y retículas espaciales'
+    );
+    expect(exportedWithCatalog.projectForExport.fase2Mapeo?.[0].topic).not.toContain('Saberes contextualizados de');
+    expect(exportedWithCatalog.projectForExport.fase2Mapeo?.[0].linking).toContain('Actividad Clave 1');
+    expect(exportedWithCatalog.projectForExport.fase2DetalleCurricular?.[0].progressionsOrPurposes).toBe(
       'Propósito Formativo: Analiza dilemas éticos comunitarios.'
     );
-    expect(exported.projectForExport.fase3PlanOperativoB?.[1].strategy).toBe('STEAM');
-    expect(exported.projectForExport.fase3PlanOperativoB?.[3].progression).not.toContain('Propósito Formativo 0:');
+    expect(exportedWithCatalog.projectForExport.fase3PlanOperativoB?.[1].strategy).toBe('STEAM');
+    expect(exportedWithCatalog.projectForExport.fase3PlanOperativoB?.[3].progression).not.toContain('Propósito Formativo 0:');
   });
 
   // ── 8. PASO 9: REPARACIÓN QUIRÚRGICA C21 A 4/4 + INYECCIÓN MÉTRICAS REALES ─
@@ -1095,5 +1119,292 @@ describe('PAEC Architectural Resilience (Pasos 1–7 & Schemas)', () => {
     const cleanHtmlStep9 = htmlStep9.replace(/<!--\s*-->/g, '');
     expect(cleanHtmlStep9).toContain('24 Criterios MCCEMS/NEM');
     expect(cleanHtmlStep9).toContain('(94 / 96 pts)');
+  });
+
+  // ── 10. H5: CORCHETES SEGUROS PARA CITAS Y CORPUS DE LEMATIZACIÓN EN ESPAÑOL ─
+  it('10. Sanitizer preserva citas bibliográficas [2020]/[12] y corpus de entregables valida stemmer español', () => {
+    expect(
+      sanitizePaecMccemsText('Diagnóstico territorial según INEGI [2020] y Lineamiento SEMS [12] aplicando Propósito Formativo [2]: salud.', {
+        semester: 1,
+        component: 'fundamental',
+        ensurePrefix: false,
+      })
+    ).toBe('Diagnóstico territorial según INEGI [2020] y Lineamiento SEMS [12] aplicando Propósito Formativo 2: salud.');
+
+    expect(
+      sanitizePaecMccemsText('Progresión 6 y 7: Principio de Arquímedes y gasto de fluidos.', {
+        semester: 5,
+        component: 'fundamental',
+        ensurePrefix: false,
+      })
+    ).toBe('Progresión 6 y 7: Principio de Arquímedes y gasto de fluidos.');
+
+    expect(
+      sanitizePaecMccemsText('Actividad Clave 1 y 2: El estudiantado aplica protocolos de desensamble.', {
+        semester: 3,
+        component: 'laboral',
+        ensurePrefix: false,
+      })
+    ).toBe('Actividad Clave 1 y 2: El estudiantado aplica protocolos de desensamble.');
+
+    expect(stemSpanishArtifactToken('matrices')).toBe('matriz');
+    expect(stemSpanishArtifactToken('mediciones')).toBe('medicion');
+    expect(stemSpanishArtifactToken('análisis')).toBe('analisis');
+
+    const positivePairs: Array<[string, string]> = [
+      ['Matrices de evaluación y encuestas comunitarias', 'Matriz de evaluación de encuesta comunitaria'],
+      ['Mediciones hidráulicas e infografías digitales', 'Medición hidráulica para infografía digital'],
+      ['Gráficas de análisis descriptivo vecinal', 'Gráfica de análisis descriptivo escolar'],
+      ['Lápices y mapas de riesgos comunitarios', 'Mapa de riesgo y análisis territorial'],
+    ];
+    for (const [deliverable, input] of positivePairs) {
+      expect(deliverableMatchesInput(deliverable, input)).toBe(true);
+    }
+
+    const negativePairs: Array<[string, string]> = [
+      ['Cartel de sensibilización ecológica', 'Censo estadístico de calificaciones escolares'],
+      ['Prototipo de biodigestor doméstico', 'Guion teatral en lengua extranjera'],
+    ];
+    for (const [deliverable, input] of negativePairs) {
+      expect(deliverableMatchesInput(deliverable, input)).toBe(false);
+    }
+  });
+
+  // ── 11. P4 + P1: UNIFICACIÓN DISPLAY/PERSIST + API POST /normalize ──────────
+  it('11. normalizePaecProject unifica display sin mover semanas y POST /api/paec/[id]/normalize soporta preview y apply', async () => {
+    const legacyDirty = createProjectShell({
+      status: 'completed',
+      currentStep: 9,
+      fase2Mapeo: [
+        {
+          semester: 3,
+          uacName: 'Conserva frutas',
+          topic: 'Contenido formativo',
+          linking: 'Aplica Actividad Clave [2] en higiene alimentaria.',
+          component: 'laboral',
+        },
+      ],
+      fase2DetalleCurricular: [
+        {
+          semester: 3,
+          uacName: 'Conserva frutas',
+          progressionsOrPurposes: 'Propósito Formativo 0: Clasifica métodos de conservación.',
+          projectPhases: 'Fase 3',
+          curricularJustification: 'Base técnica alimentaria.',
+        },
+      ],
+      fase3PlanOperativoB: [
+        {
+          phase: 'Fase 4',
+          week: 'Semana 5',
+          semester: 4,
+          uac: 'Humanidades IV',
+          progression: 'Propósito Formativo 0: Analiza consumo responsable.',
+          activity: 'Diseña campaña ética comunitaria en el plantel.',
+          strategy: 'STCAM',
+          responsibles: 'Docente',
+          evaluationInstrument: 'Rúbrica',
+        },
+      ],
+    });
+
+    const realCat = [
+      {
+        uac_name: 'Conserva frutas',
+        semester: 3,
+        component: 'laboral',
+        contenidos_formativos: [
+          {
+            orden: 1,
+            temas: ['Dispone Normas de Seguridad e higiene en la preparación de frutas'],
+          },
+        ],
+      },
+    ];
+
+    expect(inspectPaecProjectCleanliness(legacyDirty).length).toBeGreaterThanOrEqual(4);
+
+    // En modo display limpia textos pero NO mueve semanas
+    const displayRes = normalizePaecProject(legacyDirty, {
+      mode: 'display',
+      catalog: realCat,
+    });
+    expect(displayRes.project.fase2Mapeo?.[0].topic).toBe(
+      'Dispone Normas de Seguridad e higiene en la preparación de frutas'
+    );
+    expect(displayRes.project.fase2Mapeo?.[0].linking).toContain('Actividad Clave 2');
+    expect(displayRes.project.fase2DetalleCurricular?.[0].progressionsOrPurposes).toBe(
+      'Actividad Clave: Clasifica métodos de conservación.'
+    );
+    expect(displayRes.project.fase3PlanOperativoB?.[0].strategy).toBe('STEAM');
+    expect(displayRes.project.fase3PlanOperativoB?.[0].week).toBe('Semana 5');
+
+    // Preview vs Apply en /api/paec/[id]/normalize
+    dbMocks.getPaecProjectById.mockResolvedValue(legacyDirty);
+    dbMocks.getProgramsCatalogForPaec.mockResolvedValue(realCat);
+    dbMocks.applyPaecNormalizedFields.mockResolvedValue(displayRes.project);
+
+    const reqPreview = new NextRequest('http://localhost:3000/api/paec/paec-arch-1/normalize', {
+      method: 'POST',
+      body: JSON.stringify({ apply: false }),
+    });
+    const resPreview = await normalizePaecProjectRoute(reqPreview, {
+      params: Promise.resolve({ id: 'paec-arch-1' }),
+    });
+    expect(resPreview.status).toBe(200);
+    const previewJson = await resPreview.json();
+    expect(previewJson.preview).toBe(true);
+    expect(previewJson.applied).toBe(false);
+    expect(previewJson.changesCount).toBeGreaterThanOrEqual(4);
+    expect(previewJson.issueCountAfter).toBe(0);
+    expect(dbMocks.applyPaecNormalizedFields).not.toHaveBeenCalled();
+
+    const reqApply = new NextRequest('http://localhost:3000/api/paec/paec-arch-1/normalize', {
+      method: 'POST',
+      body: JSON.stringify({ apply: true }),
+    });
+    const resApply = await normalizePaecProjectRoute(reqApply, {
+      params: Promise.resolve({ id: 'paec-arch-1' }),
+    });
+    expect(resApply.status).toBe(200);
+    const applyJson = await resApply.json();
+    expect(applyJson.applied).toBe(true);
+    expect(dbMocks.applyPaecNormalizedFields).toHaveBeenCalledTimes(1);
+    expect(aiMocks.logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'normalize_paec_project', entityId: 'paec-arch-1' })
+    );
+  });
+
+  // ── 12. GET/PUT /api/paec/[id]: DISPLAY LIMPIO + BLOQUEO C24 EN EDICIÓN ──────
+  it('12. GET /api/paec/[id] devuelve proyecto limpio con cleanlinessIssues y PUT bloquea cadena rota (422)', async () => {
+    const dirtyStored = createProjectShell({
+      fase2Mapeo: [
+        {
+          semester: 1,
+          uacName: 'Lengua y Comunicación I',
+          topic: 'Contenido formativo',
+          linking: 'Cita Propósito [1] en textos locales.',
+          component: 'fundamental',
+        },
+      ],
+    });
+    dbMocks.getPaecProjectById.mockResolvedValue(dirtyStored);
+    dbMocks.getProgramsCatalogForPaec.mockResolvedValue([
+      {
+        uac_name: 'Lengua y Comunicación I',
+        semester: 1,
+        component: 'fundamental',
+        contenidos_formativos: [{ orden: 1, temas: ['Lectura crítica de textos informativos'] }],
+      },
+    ]);
+
+    const resGet = await getPaecProjectRoute(
+      new NextRequest('http://localhost:3000/api/paec/paec-arch-1'),
+      { params: Promise.resolve({ id: 'paec-arch-1' }) }
+    );
+    expect(resGet.status).toBe(200);
+    const getJson = await resGet.json();
+    expect(getJson.cleanlinessIssueCount).toBeGreaterThanOrEqual(2);
+    expect(getJson.project.fase2Mapeo[0].topic).toBe('Lectura crítica de textos informativos');
+    expect(getJson.project.fase2Mapeo[0].linking).toContain('Propósito 1');
+
+    // Edición manual con ruptura de cadena transversal debe devolver HTTP 422 sin persistir
+    const brokenRows = [
+      {
+        phase: 'Fase 1',
+        week: 'Semana 1',
+        semester: 1,
+        uac: 'Lengua y Comunicación I',
+        progression: 'Propósito Formativo 1: Análisis comunitario.',
+        activity: 'Aplicar encuesta.',
+        strategy: 'ABPC',
+        responsibles: 'Docente',
+        evaluationInstrument: 'Rúbrica',
+        chainId: 'CAD-A1',
+        fromUac: 'Inicio',
+        input: 'Diagnóstico',
+        deliverable: 'Encuestas codificadas',
+        toUac: 'Pensamiento Matemático I',
+      },
+      {
+        phase: 'Fase 1',
+        week: 'Semana 2',
+        semester: 1,
+        uac: 'Pensamiento Matemático I',
+        progression: 'Propósito Formativo 2: Gráficas.',
+        activity: 'Elaborar gráficas.',
+        strategy: 'ABPC',
+        responsibles: 'Docente',
+        evaluationInstrument: 'Rúbrica',
+        chainId: 'CAD-A1',
+        fromUac: 'Otra UAC Incorrecta',
+        input: 'Dataset de satélite climático',
+        deliverable: 'Gráfica comparativa',
+        toUac: 'Cultura Digital I',
+      },
+    ];
+    const resPutBroken = await putPaecProjectRoute(
+      new NextRequest('http://localhost:3000/api/paec/paec-arch-1', {
+        method: 'PUT',
+        body: JSON.stringify({
+          fieldName: 'fase3_plan_operativo_a',
+          stepData: brokenRows,
+          step: 6,
+        }),
+      }),
+      { params: Promise.resolve({ id: 'paec-arch-1' }) }
+    );
+    expect(resPutBroken.status).toBe(422);
+    const putErrJson = await resPutBroken.json();
+    expect(putErrJson.code).toBe('PAEC_TRANSVERSAL_CHAIN_BROKEN');
+    expect(dbMocks.updatePaecProjectStep).not.toHaveBeenCalled();
+  });
+
+  // ── 13. EDITOR INLINE DE CADENAS CON VALIDACIÓN EN VIVO C24 ──────────────────
+  it('13. PaecTransversalChainsPanel en modo edición renderiza inputs inline y alerta C24 ante ruptura', () => {
+    const htmlEditBroken = renderToString(
+      React.createElement(PaecTransversalChainsPanel, {
+        scope: 'A',
+        isEditing: true,
+        onChangeRows: () => {},
+        rows: [
+          {
+            phase: 'Fase 1',
+            week: 'Semana 1',
+            semester: 1,
+            uac: 'Lengua y Comunicación I',
+            progression: 'Propósito 1',
+            activity: 'Encuesta',
+            strategy: 'ABPC',
+            responsibles: 'Docente',
+            evaluationInstrument: 'Rúbrica',
+            chainId: 'CAD-A1',
+            fromUac: 'Inicio',
+            input: 'Contexto',
+            deliverable: 'Encuestas tabuladas',
+            toUac: 'Matemáticas I',
+          },
+          {
+            phase: 'Fase 1',
+            week: 'Semana 2',
+            semester: 1,
+            uac: 'Matemáticas I',
+            progression: 'Propósito 2',
+            activity: 'Gráficas',
+            strategy: 'ABPC',
+            responsibles: 'Docente',
+            evaluationInstrument: 'Rúbrica',
+            chainId: 'CAD-A1',
+            fromUac: 'UAC Errónea',
+            input: 'Otro insumo',
+            deliverable: 'Gráficas',
+            toUac: 'Cierre',
+          },
+        ],
+      })
+    );
+    expect(htmlEditBroken).toContain('Validación en vivo C24');
+    expect(htmlEditBroken).toContain('Recibe (Insumo)');
+    expect(htmlEditBroken).toContain('Entrega (Entregable)');
   });
 });
