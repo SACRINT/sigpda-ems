@@ -10,13 +10,17 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
 
 const DEFAULT_RENDER_URL = 'https://sigpda-editorial-worker.onrender.com';
 const baseUrl = (process.env.EDITORIAL_WORKER_URL || DEFAULT_RENDER_URL).replace(/\/+$/, '');
 const healthUrl = `${baseUrl}/health`;
 
 function computeLocalTemplateVersion() {
-  const templateDir = path.join(process.cwd(), 'templates', 'editorial');
+  const templateDir = path.join(REPO_ROOT, 'templates', 'editorial');
   const collect = (dir, base = dir) => {
     if (!fs.existsSync(dir)) return [];
     const out = [];

@@ -27,7 +27,7 @@ import { createDocumentRenderer, modelToTypstSource, type DocumentModel } from '
 
 // Importar el handler real del worker
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { handleRequest } = require('../../worker-editorial/server.js');
+const { handleRequest, compileWithTypstChildProcess } = require('../../worker-editorial/server.js');
 
 describe('Worker Container Typst — Integración Real sobre HTTP (P1-2)', () => {
   let testServer: http.Server;
@@ -296,5 +296,35 @@ describe('Worker Container Typst — Integración Real sobre HTTP (P1-2)', () =>
     const rendered = await createDocumentRenderer('pdf-typst').render(model);
     expect(rendered.executionSource).toBe('remote_worker');
     expect(rendered.sha256).toBe(compiled.sha256);
+  }, 25000);
+
+  it('debe terminar Typst con SIGKILL cuando excede timeoutMs y aceptar UTF-8 multibyte en /compile-source', async () => {
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'sigpda_timeout_test_'));
+    try {
+      const typPath = path.join(tmpDir, 'doc.typ');
+      const pdfPath = path.join(tmpDir, 'out.pdf');
+      await fs.promises.writeFile(typPath, '#set page(paper: "us-letter")\n= Prueba timeout\n', 'utf8');
+      await expect(
+        compileWithTypstChildProcess(typPath, pdfPath, { workDir: tmpDir, timeoutMs: 1 })
+      ).rejects.toThrow(/SIGKILL/i);
+    } finally {
+      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+
+    const multiByteRes = await fetch(`${workerBaseUrl}/compile-source`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_SECRET}`,
+      },
+      body: JSON.stringify({
+        typstSource: '#set page(paper: "us-letter")\n= Evaluación Diagnóstica Ññ üáéíóú — Símbolos ✓\n',
+        options: { sourceDateEpoch: 0 },
+      }),
+    });
+    expect(multiByteRes.status).toBe(200);
+    const json = (await multiByteRes.json()) as { success: boolean; pageCount: number };
+    expect(json.success).toBe(true);
+    expect(json.pageCount).toBeGreaterThanOrEqual(1);
   }, 25000);
 });

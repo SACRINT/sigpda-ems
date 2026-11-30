@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const WORKER_SECRET = process.env.EDITORIAL_WORKER_SECRET || '';
 const FONTS_DIR = process.env.FONTS_DIR || path.join(__dirname, 'fonts');
+const DEFAULT_COMPILE_TIMEOUT_MS = parseInt(process.env.EDITORIAL_COMPILE_TIMEOUT_MS || '60000', 10);
 
 /**
  * Logger estructurado para worker standalone (compatible con formato JSON en producción)
@@ -353,6 +354,10 @@ async function compileWithTypstChildProcess(inputPath, outputPath, options = {})
   const startTime = Date.now();
   const cgroupBefore = readCgroupMemoryPeakBytes();
   const memBeforeParent = process.memoryUsage();
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_COMPILE_TIMEOUT_MS;
 
   return new Promise((resolve, reject) => {
     const child = spawn(typstBinary, args, {
@@ -360,6 +365,7 @@ async function compileWithTypstChildProcess(inputPath, outputPath, options = {})
       cwd: options.workDir || path.dirname(inputPath),
     });
 
+    let settled = false;
     let peakVmHwmKb = 0;
     let stdoutData = '';
     let stderrData = '';
@@ -374,6 +380,26 @@ async function compileWithTypstChildProcess(inputPath, outputPath, options = {})
       }
     }, 10);
 
+    let killTimer = null;
+    const cleanup = () => {
+      clearInterval(sampler);
+      if (killTimer) clearTimeout(killTimer);
+    };
+
+    if (timeoutMs > 0) {
+      killTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // El proceso hijo ya finalizó
+        }
+        reject(new Error(`Typst excedió el límite de tiempo (${timeoutMs}ms) y fue terminado con SIGKILL.`));
+      }, timeoutMs);
+    }
+
     child.stdout.on('data', (d) => {
       stdoutData += d.toString();
     });
@@ -382,12 +408,16 @@ async function compileWithTypstChildProcess(inputPath, outputPath, options = {})
     });
 
     child.on('error', (err) => {
-      clearInterval(sampler);
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(err);
     });
 
     child.on('close', (code) => {
-      clearInterval(sampler);
+      if (settled) return;
+      settled = true;
+      cleanup();
       const durationMs = Date.now() - startTime;
       const memAfterParent = process.memoryUsage();
       const nodeHeapDeltaMb = Number(
@@ -499,30 +529,54 @@ function handleRequest(req, res) {
   }
 
 function withJsonRequestBody(req, res, maxBytes, onBody) {
-  let bodyRaw = '';
-  let aborted = false;
+  const chunks = [];
+  let receivedBytes = 0;
+  let stopped = false;
+
   req.on('data', (chunk) => {
-    if (aborted) return;
-    bodyRaw += chunk;
-    if (bodyRaw.length > maxBytes) {
-      aborted = true;
-      res.writeHead(413);
-      res.end(JSON.stringify({ error: 'Payload demasiado grande' }));
+    if (stopped) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    receivedBytes += buf.length;
+    if (receivedBytes > maxBytes) {
+      stopped = true;
+      if (!res.headersSent) {
+        res.writeHead(413);
+        res.end(JSON.stringify({ error: 'Payload demasiado grande' }));
+      }
       req.destroy();
+      return;
+    }
+    chunks.push(buf);
+  });
+
+  req.on('aborted', () => {
+    stopped = true;
+  });
+
+  req.on('error', (err) => {
+    if (stopped) return;
+    stopped = true;
+    logger.warn('Error leyendo stream de petición en worker', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    if (!res.headersSent) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ success: false, error: 'Error leyendo el cuerpo de la petición' }));
     }
   });
+
   req.on('end', () => {
-    if (!aborted) {
-      Promise.resolve(onBody(bodyRaw)).catch((err) => {
-        logger.error('Error inesperado manejando cuerpo de petición en worker', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-        if (!res.headersSent) {
-          res.writeHead(500);
-          res.end(JSON.stringify({ success: false, error: 'Error interno en worker' }));
-        }
+    if (stopped) return;
+    const bodyRaw = Buffer.concat(chunks).toString('utf8');
+    Promise.resolve(onBody(bodyRaw)).catch((err) => {
+      logger.error('Error inesperado manejando cuerpo de petición en worker', {
+        error: err instanceof Error ? err.message : String(err),
       });
-    }
+      if (!res.headersSent) {
+        res.writeHead(500);
+        res.end(JSON.stringify({ success: false, error: 'Error interno en worker' }));
+      }
+    });
   });
 }
 
