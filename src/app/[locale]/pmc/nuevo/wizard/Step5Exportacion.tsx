@@ -28,6 +28,12 @@ export function Step5Exportacion({ w }: { w: PmcWizardController }) {
     handleExportWithCoverageCheck,
   } = w;
 
+  React.useEffect(() => {
+    if (process.env.NODE_ENV !== 'test') {
+      fetch('/api/pdf/editorial-warmup?force=1', { method: 'GET', credentials: 'same-origin' }).catch(() => {});
+    }
+  }, []);
+
   return (
           <div>
             <h2 style={{ fontSize: '22px', fontWeight: 800, color: '#f0f4ff', marginBottom: '8px', letterSpacing: '-0.4px', fontFamily: "'Plus Jakarta Sans','Inter',sans-serif" }}>

@@ -14,6 +14,7 @@ import { SCHOOL_YEAR } from '@/lib/config';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export async function GET(
   request: NextRequest,

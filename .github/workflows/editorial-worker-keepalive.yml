@@ -1,0 +1,23 @@
+name: Editorial Worker Keep-Alive
+
+on:
+  schedule:
+    # Render free tier duerme contenedores tras 15 minutos de inactividad.
+    # Este ping ligero cada 10 minutos mantiene Typst 0.15.1 caliente para el piloto y producción.
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping worker /health
+        env:
+          WORKER_URL: ${{ vars.EDITORIAL_WORKER_URL }}
+        run: |
+          TARGET="${WORKER_URL:-https://sigpda-editorial-worker.onrender.com}"
+          TARGET="${TARGET%/}"
+          echo "Checking ${TARGET}/health ..."
+          curl -fsS --max-time 65 "${TARGET}/health"
+          echo ""

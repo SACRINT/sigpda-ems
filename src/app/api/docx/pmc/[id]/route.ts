@@ -19,6 +19,7 @@ import {
 } from '@/lib/document-render';
 import { logger } from '@/lib/logger';
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 type RouteContext = { params: Promise<{ id: string }> };
 

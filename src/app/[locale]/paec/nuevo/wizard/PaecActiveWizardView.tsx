@@ -89,6 +89,12 @@ export function PaecActiveWizardView({ w }: { w: PaecWizardController }) {
     saveStepEdits,
   } = w;
 
+  React.useEffect(() => {
+    if (project?.status === 'completed' && process.env.NODE_ENV !== 'test') {
+      fetch('/api/pdf/editorial-warmup?force=1', { method: 'GET', credentials: 'same-origin' }).catch(() => {});
+    }
+  }, [project?.status]);
+
   function isStepGenerated(s: number): boolean {
     if (!project) return false;
     // Un paso marcado como `incomplete` (checkpoint parcial) NUNCA debe figurar como completado

@@ -105,14 +105,14 @@ async function postToEditorialWorker(
  * remotamente está ejecutando, vía GET /health. Devuelve null si no hay worker
  * configurado o si /health no responde (timeout 5s).
  */
-export async function fetchEditorialWorkerTemplateVersion(): Promise<string | null> {
+export async function fetchEditorialWorkerTemplateVersion(timeoutMs = 5000): Promise<string | null> {
   const workerUrl = process.env.EDITORIAL_WORKER_URL;
   if (!workerUrl || workerUrl.trim().length === 0) {
     return null;
   }
   try {
     const healthUrl = `${workerUrl.replace(/\/+$/, '')}/health`;
-    const response = await fetch(healthUrl, { signal: AbortSignal.timeout(5000) });
+    const response = await fetch(healthUrl, { signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) {
       return null;
     }

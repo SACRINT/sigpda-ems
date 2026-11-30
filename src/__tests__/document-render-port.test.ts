@@ -12,6 +12,8 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import JSZip from 'jszip';
 import {
   PAEC_CONTENT_GUARDS,
@@ -665,5 +667,26 @@ describe('DocumentRenderPort — rollout opt-in y respuestas HTTP', () => {
     const second = await isTypstAvailable();
     expect(first).toBe(hasTypst);
     expect(second).toBe(first);
+  });
+
+  it('21. Contrato pre-piloto: todas las rutas DOCX/PDF/warmup declaran maxDuration=60 y check-editorial-worker es agnóstico de cwd', () => {
+    const root = process.cwd();
+    const routeFiles = [
+      'src/app/api/pdf/paec/[id]/route.ts',
+      'src/app/api/pdf/pmc/[id]/route.ts',
+      'src/app/api/pdf/pips/[id]/route.ts',
+      'src/app/api/docx/paec/[id]/route.ts',
+      'src/app/api/docx/pmc/[id]/route.ts',
+      'src/app/api/docx/pips/[id]/route.ts',
+      'src/app/api/pdf/editorial-warmup/route.ts',
+    ];
+    for (const rel of routeFiles) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      expect(src, `${rel} debe exportar maxDuration = 60`).toMatch(/export\s+const\s+maxDuration\s*=\s*60\s*;/);
+    }
+
+    const healthScript = fs.readFileSync(path.join(root, 'scripts/check-editorial-worker.mjs'), 'utf8');
+    expect(healthScript).toContain('import.meta.url');
+    expect(healthScript).not.toContain('process.cwd()');
   });
 });

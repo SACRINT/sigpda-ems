@@ -96,6 +96,12 @@ export default function PipsWizard({ locale }: { locale: string }) {
 
   // Estados de Previsualización y Modales (Paso 2, 3 y 5)
   const [showPreviewModal, setShowPreviewModal] = useState(false);
+
+  useEffect(() => {
+    if (pips.status === 'completed' && process.env.NODE_ENV !== 'test') {
+      fetch('/api/pdf/editorial-warmup?force=1', { method: 'GET', credentials: 'same-origin' }).catch(() => {});
+    }
+  }, [pips.status]);
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [showExcelUpload, setShowExcelUpload] = useState(false);
   const [csvText, setCsvText] = useState('');

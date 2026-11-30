@@ -12,6 +12,7 @@ import {
 import type { PipsProject } from '@/types/pips';
 import { logger } from '@/lib/logger';
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export async function GET(
   req: NextRequest,
