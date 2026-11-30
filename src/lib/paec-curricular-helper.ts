@@ -148,6 +148,10 @@ function extractSaberesStrings(rawSaberes: unknown): string[] {
   return [];
 }
 
+function cleanCatalogTopicText(raw: string, maxLen: number): string {
+  return raw.replace(/\s+/g, ' ').trim().slice(0, maxLen).trim();
+}
+
 /**
  * Extrae un tema/contenido concreto desde el catálogo oficial de la UAC cuando el LLM
  * devuelve vacío o un placeholder genérico ("Contenido formativo" / "Saberes contextualizados de ...").
@@ -164,12 +168,12 @@ export function extractCleanTopicFromCatalog(
         Array.isArray(entry?.temas) && entry.temas.length > 0 ? entry.temas : entry?.contenidos
       ).filter((t) => t && !isGenericPaecTopic(t));
       if (temas.length > 0) {
-        return temas.slice(0, 3).join(', ').slice(0, 180);
+        return cleanCatalogTopicText(temas.slice(0, 3).join(', '), 180);
       }
 
       const saberesList = extractSaberesStrings(entry?.saberes).filter((s) => !isGenericPaecTopic(s));
       if (saberesList.length > 0) {
-        return saberesList.slice(0, 3).join(', ').slice(0, 180);
+        return cleanCatalogTopicText(saberesList.slice(0, 3).join(', '), 180);
       }
 
       const direct = String(
@@ -178,7 +182,7 @@ export function extractCleanTopicFromCatalog(
         .replace(/\s+/g, ' ')
         .trim();
       if (direct.length > 5 && !isGenericPaecTopic(direct)) {
-        return direct.slice(0, 140);
+        return cleanCatalogTopicText(direct, 140);
       }
     }
   }

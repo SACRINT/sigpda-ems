@@ -72,6 +72,9 @@ const LEADING_OR_DELIM_BRACKET_SEQ_RE =
   /(^|[:;•*–-]\s*)(\[\d{1,2}\](?:\s*(?:,|\b[ye]\b|\bal\b|[-–])\s*(?:\[\d{1,2}\]|\d{1,2}))*)/gi;
 const COMPOUND_LIST_ORPHAN_BRACKET_RE =
   /(\d{1,2}\s*:?\s*(?:,\s*|\b[ye]\b\s*|\bal\b\s*|[-–]\s*))\[(\d{1,2})\](?=(?:\s*(?:,|\b[ye]\b|\bal\b|[-–]|[:.;]|$)))/gi;
+/** Etiquetas que anteceden a una cita bibliográfica legítima (`Fuente: [3]`) y NO a un índice de plantilla. */
+const CITATION_LABEL_BEFORE_DELIM_RE =
+  /(?:fuentes?|referencias?|cita|citas|ver|cfr|v[eé]ase|nota|norma|normativa|art[ií]culos?|anexo|tabla|figura|bibliograf[ií]a)\s*$/i;
 
 /**
  * Elimina corchetes de índice de plantilla (`[1]`, `[1], [2] y [3]`, `1: , [2] y [3]`)
@@ -92,10 +95,15 @@ export function stripCurriculumTemplateBrackets(raw: string | null | undefined):
     return `${head} ${cleanedSeq}`;
   });
 
-  text = text.replace(LEADING_OR_DELIM_BRACKET_SEQ_RE, (_, delim: string, seq: string) => {
-    const cleanedSeq = seq.replace(/\[(\d{1,2})\]/g, '$1').replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
-    return `${delim}${cleanedSeq}`;
-  });
+  text = text.replace(
+    LEADING_OR_DELIM_BRACKET_SEQ_RE,
+    (match: string, delim: string, seq: string, offset: number, whole: string) => {
+      // Preservar citas: "Fuente: [3]", "Referencia: [12]", "Ver: [2]", "Art. 5: [1]"...
+      if (delim && CITATION_LABEL_BEFORE_DELIM_RE.test(whole.slice(0, offset))) return match;
+      const cleanedSeq = seq.replace(/\[(\d{1,2})\]/g, '$1').replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
+      return `${delim}${cleanedSeq}`;
+    }
+  );
 
   // Limpiar cualquier remanente encadenado de lista numérica (`1: , [2] y [3]` -> `1, 2 y 3`)
   let prev: string;

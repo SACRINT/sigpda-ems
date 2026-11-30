@@ -95,6 +95,7 @@ import {
   stemSpanishArtifactToken,
 } from '@/lib/paec/transversality-and-coverage';
 import {
+  extractCleanTopicFromCatalog,
   formatUacCurricularContent,
   isGenericPaecTopic,
 } from '@/lib/paec-curricular-helper';
@@ -1509,5 +1510,33 @@ describe('PAEC Architectural Resilience (Pasos 1–7 & Schemas)', () => {
     expect(isGenericPaecTopic('Saberes contextualizados de Informática')).toBe(true);
     expect(isGenericPaecTopic('Contenidos contextualizados de Informática')).toBe(true);
     expect(isGenericPaecTopic('Dispone normas de seguridad e higiene alimentaria')).toBe(false);
+  });
+
+  // ── 15. NOTA OPENCODE: CITAS TRAS DELIMITADOR NO SE RECORTAN ────────────────
+  it('15. Citas "Fuente: [3]" / "Referencia: [12]" se preservan y los índices de plantilla tras ":" se limpian', () => {
+    for (const cited of [
+      'Fuente: [3] Lineamientos SEMS 2025.',
+      'Según el análisis. Referencia: [12] Programa de estudio.',
+      'Ver: [2] Anexo técnico.',
+    ]) {
+      expect(sanitizePaecMccemsText(cited, { ensurePrefix: false })).toBe(cited);
+      expect(hasCurriculumTemplateBracket(cited)).toBe(false);
+    }
+    // Índice de plantilla genuino tras delimitador sigue limpiándose
+    expect(sanitizePaecMccemsText('Vinculación: [2] Analiza el arroyo.', { ensurePrefix: false })).toBe(
+      'Vinculación: 2 Analiza el arroyo.'
+    );
+    // Espacios finales provenientes del catálogo se recortan
+    expect(
+      extractCleanTopicFromCatalog(
+        {
+          uac_name: 'X',
+          semester: 3,
+          component: 'laboral',
+          contenidos_formativos: [{ orden: 1, temas: ['Postura objetiva y humanista '] }],
+        },
+        'X'
+      )
+    ).toBe('Postura objetiva y humanista');
   });
 });
