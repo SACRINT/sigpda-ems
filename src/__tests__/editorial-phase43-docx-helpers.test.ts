@@ -274,7 +274,7 @@ describe('PR 4.3 — workbook-shared-helpers, sincronía visual DOCX y 17/17 por
       });
 
       if (blk.blockIndex === 0) {
-        expect(coverAlloc.id).toBe('tic-01-portada');
+        expect(coverAlloc.id).toBe('override:cultura-digital-i-portada');
       } else if (blk.blockIndex === 1) {
         expect(coverAlloc.id).toBe('tic-08-ciudadania-seguridad');
         expect(coverAlloc.visualTags ?? []).not.toContain('protoboard');
@@ -405,6 +405,16 @@ describe('PR 4.3 — workbook-shared-helpers, sincronía visual DOCX y 17/17 por
       coverHashToId.set(await hashCropped(file, 1080, 540), id);
       missionHashToId.set(await hashCropped(file, 1080, 304), id);
     }
+    const cd1OverrideBuf = await sharp(
+      path.join(process.cwd(), 'public', 'images', 'escenas', 'overrides', 'cultura-digital-i-portada.webp'),
+    )
+      .resize(1080, 540, { fit: 'cover', position: 'centre' })
+      .png()
+      .toBuffer();
+    coverHashToId.set(
+      crypto.createHash('sha1').update(cd1OverrideBuf).digest('hex'),
+      'override:cultura-digital-i-portada',
+    );
 
     // Reproducir fielmente los 3 bloques y 12 misiones reales de Cultura Digital I (incluyendo
     // el nombre del proyecto PAEC en sessionTopic de M3 y el sessionFocus multisesión de M2).
@@ -562,12 +572,12 @@ describe('PR 4.3 — workbook-shared-helpers, sincronía visual DOCX y 17/17 por
       else if (missionHashToId.has(h)) missionScenesInOrder.push(missionHashToId.get(h)!);
     }
 
-    // 4 portadas distintas en el 06 consolidado (1 semestral + 3 portadillas B1/B2/B3), 0 protoboard en Semestral/B2/B3
+    // 4 portadas distintas en el 06 consolidado (1 override semestral + 3 portadillas B1/B2/B3), 0 protoboard en Semestral/B2/B3
     expect(coverScenesInOrder).toEqual([
-      'tic-07-software-datos',       // Portada Semestral
-      'tic-01-portada',              // Portadilla Bloque I
-      'tic-08-ciudadania-seguridad', // Portadilla Bloque II
-      'tic-09-redes-flujos',         // Portadilla Bloque III
+      'override:cultura-digital-i-portada', // Portada Semestral (Lote 2 override)
+      'tic-01-portada',                     // Portadilla Bloque I (Hardware)
+      'tic-07-software-datos',              // Portadilla Bloque II (Hojas de cálculo / software)
+      'tic-09-redes-flujos',                // Portadilla Bloque III (Diagramas / algoritmos)
     ]);
     expect(new Set(coverScenesInOrder).size).toBe(4);
 

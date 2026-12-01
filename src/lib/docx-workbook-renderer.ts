@@ -516,12 +516,32 @@ export async function renderWorkbookToDocx(
           .map((m) => extractMissionPrimaryTopicForScene(m))
           .filter(Boolean)
           .join(' ');
+        const firstMissionTopic = blockMissions[0]
+          ? extractMissionPrimaryTopicForScene(blockMissions[0])
+          : '';
+        const reservedFirstMissionScene =
+          effectiveBlockIndex > 0 && blockMissions[0]
+            ? allocateEditorialScene({
+                uacName: uacLabelForTheme,
+                role: missionSceneRoles[0] ?? 'mission_1',
+                blockNumber: effectiveBlockIndex + 1,
+                topicText: firstMissionTopic,
+                avoidSceneIds: previousMissionSceneId ? [previousMissionSceneId] : undefined,
+                fileExists: docxSceneFileExists,
+              })
+            : null;
+        const avoidForDivider = [
+          ...usedBlockCoverSceneIds,
+          ...(reservedFirstMissionScene?.existsOnDisk && reservedFirstMissionScene.id
+            ? [reservedFirstMissionScene.id]
+            : []),
+        ];
         const blockCoverScene = await resolveDocxEditorialScenePng({
           subjectName: uacLabelForTheme,
           role: 'block_cover',
           blockIndex: effectiveBlockIndex,
           topicHint: blockPrimaryTopics || blockNameForDivider,
-          avoidSceneIds: usedBlockCoverSceneIds.length > 0 ? usedBlockCoverSceneIds : undefined,
+          avoidSceneIds: avoidForDivider.length > 0 ? avoidForDivider : undefined,
           preferPortadaV2: true,
           widthPx: 1080,
           heightPx: 540,

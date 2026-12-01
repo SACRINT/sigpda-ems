@@ -294,6 +294,7 @@ describe('Fase 3 — Paridad Total ActiveWorkTextbook → Typst (PUBLISHING_ENGI
       uacName: 'Pensamiento Matemático I',
       sessions: composed.sessions,
       missions: composed.missions,
+      guidedRootInquiryPilot: false,
     });
 
     expect(enrichedSessions[0].embeddedDiagram?.svg).toContain('<svg');
@@ -358,6 +359,20 @@ describe('Fase 3 — Paridad Total ActiveWorkTextbook → Typst (PUBLISHING_ENGI
       ...loader,
     });
     expect(deck.editorialScenes?.hero?.relativePath).toBe(
+      '/images/escenas/overrides/pensamiento-matematico-i-portada.webp',
+    );
+    const domainDeck = buildSacrintDeck(
+      {
+        ...MATH_DEMO_WORKBOOK,
+        coverData: { ...MATH_DEMO_WORKBOOK.coverData, subjectName: 'Pensamiento Matemático II' },
+      },
+      {
+        missionIndex: 0,
+        mode: 'full',
+        ...loader,
+      },
+    );
+    expect(domainDeck.editorialScenes?.hero?.relativePath).toBe(
       '/images/escenas/pensamiento_matematico/mat-01-portada.webp',
     );
     const coverSvg = renderDeckSvgs(deck).find((s) => s.kind === 'cover')?.svg ?? '';
@@ -408,6 +423,7 @@ describe('Fase 3 — Paridad Total ActiveWorkTextbook → Typst (PUBLISHING_ENGI
       uacName: 'Cultura Digital I',
       sessions: composed.sessions,
       missions: composed.missions,
+      guidedRootInquiryPilot: false,
     });
 
     for (const s of enriched) {

@@ -1,7 +1,7 @@
 # Inventario Visual V3 — Materiales y Escenas
 
-- **Generado:** 2026-11-30T18:10:21.322Z
-- **Commit:** `dadd28bb`
+- **Generado:** 2026-12-01T02:24:53.805Z
+- **Commit:** `e2017470`
 - **Comando:** `npx tsx scripts/audit-visual-catalog.ts --budget`
 - **Fuente de verdad:** `MATERIALES_CATALOG`, `listAllSceneAssets()` y disco bajo `public/images`.
 
@@ -11,8 +11,8 @@
 |---|---:|---:|---:|---:|---:|
 | Escenas tipadas | 105 | 105 en disco | 0 faltantes | 0 huérfanas | 12.98 MB |
 | Materiales | 316 | 316 en disco | 0 faltantes | 0 huérfanos | 11.82 MB |
-| Overrides | 0 | 0 archivos | — | — | 0.00 MB |
-| Producción total | 105 escenas + 316 materiales | — | — | — | 24.80 MB |
+| Overrides | 6 | 6 archivos | — | — | 0.99 MB |
+| Producción total | 105 escenas + 6 overrides + 316 materiales | — | — | — | 25.79 MB |
 
 ## 2. Integridad
 
@@ -22,7 +22,7 @@
 
 - Escenas: objetivo 250.0 KB, duro 500.0 KB.
 - Materiales: objetivo 120.0 KB, duro 512.0 KB.
-- Producción total: 24.80 MB / 30.00 MB.
+- Producción total: 25.79 MB / 30.00 MB.
 - ✅ Ningún asset excede el presupuesto duro.
 
 ## 3. Escenas por dominio
@@ -101,7 +101,14 @@
 
 ## 6. Overrides
 
-- Sin overrides por UAC (el allocator seguirá usando arquetipos de dominio).
+| Archivo | Dimensiones | Peso |
+|---|---|---:|
+| `/images/escenas/overrides/ciencias-naturales-experimentales-y-tecnologia-i-portada.webp` | 1600×900 | 109.5 KB |
+| `/images/escenas/overrides/ciencias-sociales-i-portada.webp` | 1600×900 | 160.6 KB |
+| `/images/escenas/overrides/cultura-digital-i-portada.webp` | 1600×900 | 150.7 KB |
+| `/images/escenas/overrides/humanidades-i-portada.webp` | 1600×900 | 342.9 KB |
+| `/images/escenas/overrides/lengua-y-comunicacion-i-portada.webp` | 1600×900 | 129.5 KB |
+| `/images/escenas/overrides/pensamiento-matematico-i-portada.webp` | 1600×900 | 122.7 KB |
 
 ## 7. `_extras` legado (no producción)
 

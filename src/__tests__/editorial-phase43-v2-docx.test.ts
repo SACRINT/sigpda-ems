@@ -303,6 +303,7 @@ describe('PR 4.3.3 — Motor Editorial V2 DOCX (Paridad 1:1 con Typst PDF) y Ras
       planning,
       workbooksMap,
       fallbackWorkbook: consolidatedBook,
+      guidedRootInquiryPilot: false,
     });
 
     expect(res.engine).toBe('editorial_v2_docx');
@@ -373,6 +374,16 @@ describe('PR 4.3.3 — Motor Editorial V2 DOCX (Paridad 1:1 con Typst PDF) y Ras
       coverHashToId.set(await hashScene(f, 1080, 540), id);
       missionHashToId.set(await hashScene(f, 1080, 304), id);
     }
+    const cd1OverrideCoverBuf = await sharp(
+      path.join(process.cwd(), 'public', 'images', 'escenas', 'overrides', 'cultura-digital-i-portada.webp'),
+    )
+      .resize(1080, 540, { fit: 'cover', position: 'centre' })
+      .png()
+      .toBuffer();
+    coverHashToId.set(
+      crypto.createHash('sha1').update(cd1OverrideCoverBuf).digest('hex'),
+      'override:cultura-digital-i-portada',
+    );
 
     const relMap = new Map<string, string>();
     for (const m of relsXml.matchAll(/Id="(rId\d+)"[^>]*Target="media\/([^"]+)"/g)) {
@@ -397,6 +408,7 @@ describe('PR 4.3.3 — Motor Editorial V2 DOCX (Paridad 1:1 con Typst PDF) y Ras
 
     expect(covers).toHaveLength(4);
     expect(new Set(covers).size).toBe(4);
+    expect(covers[0]).toBe('override:cultura-digital-i-portada');
     // Semestral, B2 y B3 sin protoboard
     expect(covers[0]).not.toBe('tic-01-portada');
     expect(covers[2]).not.toBe('tic-01-portada');

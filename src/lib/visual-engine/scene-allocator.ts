@@ -524,22 +524,46 @@ export function allocateEditorialScene(request: SceneAllocationRequest): Allocat
   const domainEntry: EditorialSceneEntry = selectedEntry;
 
   // 1. Prioridad máxima: `public/images/escenas/overrides/`
-  const overrideKeys = [
-    request.overrideSlug ? slugifyUacForOverride(request.overrideSlug) : '',
-    request.uacName ? slugifyUacForOverride(request.uacName) : '',
-  ].filter(Boolean);
+  const uacBaseName = request.uacName ? request.uacName.split(/[.:(—·]/)[0]?.trim() : '';
+  const overrideKeys = Array.from(
+    new Set(
+      [
+        request.overrideSlug ? slugifyUacForOverride(request.overrideSlug) : '',
+        request.uacName ? slugifyUacForOverride(request.uacName) : '',
+        uacBaseName ? slugifyUacForOverride(uacBaseName) : '',
+      ].filter(Boolean),
+    ),
+  );
 
-  const overrideHit = findOverrideScene(fileExists, overrideKeys, archetype);
+  // En portadas principales (`block_cover` B1), priorizar `<uac-slug>-portada.*` aunque un dominio
+  // temático (p. ej. Cultura Digital I) prefiera internamente otro arquetipo semántico en `selectedEntry`.
+  // En tarjetas de misión (`mission_*`) NO aplicamos archivos `*-portada.*` para que la portada del
+  // libro no sustituya escenas temáticas interiores de las misiones (ej. B1M1 Hardware → tic-01).
+  const isCoverRole = request.role === 'block_cover' || request.role === 'slides_hero';
+  const rawOverrideHit =
+    findOverrideScene(fileExists, overrideKeys, archetype) ??
+    (request.role === 'block_cover' && slot.archetype === 'portada' && archetype !== 'portada'
+      ? findOverrideScene(fileExists, overrideKeys, 'portada')
+      : null);
+  const overrideHit =
+    rawOverrideHit && !isCoverRole && /-portada\.(webp|png)$/i.test(rawOverrideHit.relativePath)
+      ? null
+      : rawOverrideHit;
+  const overrideArchetype: EditorialSceneArchetype =
+    overrideHit && request.role === 'block_cover' && slot.archetype === 'portada' && /-portada\.(webp|png)$/i.test(overrideHit.relativePath)
+      ? 'portada'
+      : archetype;
   if (overrideHit) {
     const usedInRole = request.tracker?.usedByRole.get(request.role);
-    if (!usedInRole || !usedInRole.has(overrideHit.id)) {
+    const avoidedByCaller = Boolean(request.avoidSceneIds?.includes(overrideHit.id));
+    if (!avoidedByCaller && (!usedInRole || !usedInRole.has(overrideHit.id))) {
       recordRoleAllocation(request.tracker, request.role, overrideHit.id);
       const dataUri = readDataUri?.(overrideHit.relativePath);
       return {
         id: overrideHit.id,
         domainId,
         resolvedDomainId: domainId,
-        archetype,
+        archetype: overrideArchetype,
         role: request.role,
         crop: slot.crop,
         relativePath: overrideHit.relativePath,

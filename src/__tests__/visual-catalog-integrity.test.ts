@@ -287,4 +287,53 @@ describe('Catálogo visual V3 — integridad, tipado 105/105 y presupuesto', () 
       );
     }
   });
+
+  it('10. resuelve las 6 portadas override Lote 2 para block_cover B1 sin repetirlas cuando se pasan en avoidSceneIds', () => {
+    const fileExists = createNodeSceneFileExists(PUBLIC_DIR);
+    const pilotCases: Array<[string, string]> = [
+      ['Cultura Digital I', '/images/escenas/overrides/cultura-digital-i-portada.webp'],
+      ['Cultura Digital I. Ciudadanía digital', '/images/escenas/overrides/cultura-digital-i-portada.webp'],
+      ['Pensamiento Matemático I', '/images/escenas/overrides/pensamiento-matematico-i-portada.webp'],
+      ['Lengua y Comunicación I', '/images/escenas/overrides/lengua-y-comunicacion-i-portada.webp'],
+      [
+        'Ciencias Naturales, Experimentales y Tecnología I',
+        '/images/escenas/overrides/ciencias-naturales-experimentales-y-tecnologia-i-portada.webp',
+      ],
+      ['Ciencias Sociales I', '/images/escenas/overrides/ciencias-sociales-i-portada.webp'],
+      ['Humanidades I', '/images/escenas/overrides/humanidades-i-portada.webp'],
+    ];
+
+    for (const [uacName, expectedPath] of pilotCases) {
+      const cover = allocateEditorialSceneOnDisk({
+        uacName,
+        blockNumber: 1,
+        role: 'block_cover',
+        topicText: 'software datos algoritmos redes ciudadanía',
+        preferPortadaV2: true,
+        fileExists,
+      });
+      expect(cover?.source, uacName).toBe('override');
+      expect(cover?.relativePath, uacName).toBe(expectedPath);
+
+      const divider = allocateEditorialSceneOnDisk({
+        uacName,
+        blockNumber: 1,
+        role: 'block_cover',
+        topicText: 'software datos algoritmos redes ciudadanía',
+        avoidSceneIds: cover?.id ? [cover.id] : undefined,
+        preferPortadaV2: true,
+        fileExists,
+      });
+      expect(divider?.id, `${uacName} divider`).not.toBe(cover?.id);
+
+      const interiorMission = allocateEditorialSceneOnDisk({
+        uacName,
+        blockNumber: 1,
+        missionIndex: 2,
+        role: 'mission_3',
+        fileExists,
+      });
+      expect(interiorMission?.id, `${uacName} M3 no debe duplicar portada override`).not.toBe(cover?.id);
+    }
+  });
 });

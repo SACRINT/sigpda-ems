@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-11-30T18:10:21.322Z",
-  "commit": "dadd28bb",
+  "generatedAt": "2026-12-01T02:24:53.805Z",
+  "commit": "e2017470",
   "budgetMode": true,
   "counts": {
     "scenesTyped": 105,
@@ -10,12 +10,13 @@
     "scenesVertical": 34,
     "materialsCatalog": 316,
     "materialsOnDisk": 316,
-    "overrides": 0
+    "overrides": 6
   },
   "bytes": {
     "scenes": 13608782,
+    "overrides": 1040262,
     "materials": 12396379,
-    "production": 26005161
+    "production": 27045423
   },
   "missingScenes": [],
   "orphanScenes": [],
@@ -159,6 +160,43 @@
       "bytes": 0
     }
   },
-  "overrides": [],
+  "overrides": [
+    {
+      "relativePath": "/images/escenas/overrides/ciencias-naturales-experimentales-y-tecnologia-i-portada.webp",
+      "width": 1600,
+      "height": 900,
+      "bytes": 112140
+    },
+    {
+      "relativePath": "/images/escenas/overrides/ciencias-sociales-i-portada.webp",
+      "width": 1600,
+      "height": 900,
+      "bytes": 164438
+    },
+    {
+      "relativePath": "/images/escenas/overrides/cultura-digital-i-portada.webp",
+      "width": 1600,
+      "height": 900,
+      "bytes": 154354
+    },
+    {
+      "relativePath": "/images/escenas/overrides/humanidades-i-portada.webp",
+      "width": 1600,
+      "height": 900,
+      "bytes": 351086
+    },
+    {
+      "relativePath": "/images/escenas/overrides/lengua-y-comunicacion-i-portada.webp",
+      "width": 1600,
+      "height": 900,
+      "bytes": 132584
+    },
+    {
+      "relativePath": "/images/escenas/overrides/pensamiento-matematico-i-portada.webp",
+      "width": 1600,
+      "height": 900,
+      "bytes": 125660
+    }
+  ],
   "integrityErrors": []
 }

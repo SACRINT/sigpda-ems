@@ -223,7 +223,8 @@ async function main(): Promise<void> {
 
   const sceneBytes = sceneReports.reduce((sum, report) => sum + (report.info?.bytes ?? 0), 0);
   const materialBytes = materialReports.reduce((sum, report) => sum + (report.info?.bytes ?? 0), 0);
-  const productionBytes = sceneBytes + materialBytes;
+  const overrideBytes = overrideReports.reduce((sum, report) => sum + report.info.bytes, 0);
+  const productionBytes = sceneBytes + overrideBytes + materialBytes;
 
   const hashOwners = new Map<string, string>();
   const duplicates: string[] = [];
@@ -233,10 +234,20 @@ async function main(): Promise<void> {
     if (previous) duplicates.push(`${report.relativePath} == ${previous}`);
     else hashOwners.set(report.info.sha256, report.relativePath);
   }
+  for (const report of overrideReports) {
+    const previous = hashOwners.get(report.info.sha256);
+    if (previous) duplicates.push(`${report.relativePath} == ${previous}`);
+    else hashOwners.set(report.info.sha256, report.relativePath);
+  }
 
   const budgetViolations: string[] = [];
   for (const report of sceneReports) {
     if (!report.info) continue;
+    if (report.info.bytes > SCENE_MAX_BYTES) {
+      budgetViolations.push(`${report.relativePath}: ${kb(report.info.bytes)} > ${kb(SCENE_MAX_BYTES)}`);
+    }
+  }
+  for (const report of overrideReports) {
     if (report.info.bytes > SCENE_MAX_BYTES) {
       budgetViolations.push(`${report.relativePath}: ${kb(report.info.bytes)} > ${kb(SCENE_MAX_BYTES)}`);
     }
@@ -290,8 +301,8 @@ async function main(): Promise<void> {
   const summaryRows = [
     ['Escenas tipadas', `${sceneAssets.length}`, `${diskScenePaths.length} en disco`, `${missingScenes.length} faltantes`, `${orphanScenes.length} huérfanas`, mb(sceneBytes)],
     ['Materiales', `${MATERIALES_CATALOG.length}`, `${materialDiskSlugs.length} en disco`, `${missingMaterials.length} faltantes`, `${orphanMaterials.length} huérfanos`, mb(materialBytes)],
-    ['Overrides', `${overrideReports.length}`, `${overrides.length} archivos`, '—', '—', mb(overrideReports.reduce((sum, report) => sum + report.info.bytes, 0))],
-    ['Producción total', '105 escenas + 316 materiales', '—', '—', '—', mb(productionBytes)],
+    ['Overrides', `${overrideReports.length}`, `${overrides.length} archivos`, '—', '—', mb(overrideBytes)],
+    ['Producción total', `${sceneAssets.length} escenas + ${overrideReports.length} overrides + ${MATERIALES_CATALOG.length} materiales`, '—', '—', '—', mb(productionBytes)],
   ];
 
   const md: string[] = [];
@@ -401,7 +412,12 @@ async function main(): Promise<void> {
       materialsOnDisk: materialDiskSlugs.length,
       overrides: overrideReports.length,
     },
-    bytes: { scenes: sceneBytes, materials: materialBytes, production: productionBytes },
+    bytes: {
+      scenes: sceneBytes,
+      overrides: overrideBytes,
+      materials: materialBytes,
+      production: productionBytes,
+    },
     missingScenes,
     orphanScenes,
     missingMaterials,
