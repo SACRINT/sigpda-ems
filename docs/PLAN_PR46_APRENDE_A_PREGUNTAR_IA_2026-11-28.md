@@ -1,7 +1,8 @@
 # Plan de Implementación PR 4.6 — «Para ir a la raíz · Aprende a Preguntar» (Enriquecimiento Opcional de Indagación Crítica)
 
 - **Fecha:** 2026-11-28 (revisión v2 — aprobado por OpenCode; piloto PR 4.6.1 implementado detrás de flag)
-- **Estado:** **PR 4.6.1 ejecutado detrás de `GUIDED_AI_INQUIRY_PILOT=false`** (apagado por defecto; acotado a 4 cápsulas en *Cultura Digital I · Bloque 1* con comparativa A/B verificada en DOCX V2 + Typst 0.15.1 y rollback instantáneo). Pendiente validación A/B en aula (**PR 4.6.2**) antes de extender.
+- **Estado (2026-11-30):** **cápsula encendida por defecto para los libros** (`GUIDED_AI_INQUIRY_PILOT` ya no requiere `true`; `false` es rollback instantáneo) y con alcance `all` por defecto. `GUIDED_AI_INQUIRY_PILOT_SCOPE=pilot_cd1_b1` conserva el piloto acotado a *Cultura Digital I · Bloque 1*. Colocación: 1 cápsula por misión/progresión al cierre (máx. 12 por libro semestral), validada con A/B en DOCX V2 + Typst 0.15.1.
+- **Nota operativa (2026-11-30):** al estar encendida por defecto, basta **volver a generar/descargar** el libro; el `contentHash` cambia e invalida el PDF anterior. Para el comportamiento previo, definir `GUIDED_AI_INQUIRY_PILOT=false` y redesplegar. En caso de fallback a los renderers legacy (`jspdf_fallback`/`legacy_docx_fallback`), la cápsula no se dibuja: el motor V2 es el que la implementa.
 - **Origen pedagógico:** Visión del docente/creador de SIGPDA-EMS:
   - El libro de texto cubre lo esencial del currículo MCCEMS, pero el formato impreso/semestral no tiene espacio ni gráficos para desmenuzar desde su origen cada tema complejo (p. ej., cómo el núcleo de un sistema operativo gestiona el hardware, o cómo surge y se estudia el ADN).
   - La tarea más transformadora de un maestro es **enseñar al estudiante a preguntar**: que aquel alumno al que le despierte genuina curiosidad un tema sepa **cómo indagar hasta la raíz**, en lugar de quedarse con una lectura superficial o confiar a ciegas en quien desarrolló o promueve una tecnología, producto o teoría.
@@ -115,7 +116,7 @@ export interface GuidedRootInquiry {
 - Funciona **retroactivamente** sobre planeaciones ya almacenadas en Neon sin consumir tokens de IA ni obligar a regenerar libros.
 
 ### 5.3 Bandera de despliegue y render unificado
-- **Feature flag:** `GUIDED_AI_INQUIRY_PILOT=false` por defecto (cero cambios en producción ni en goldens actuales).
+- **Feature flag:** encendida por defecto para los libros; **rollback** con `GUIDED_AI_INQUIRY_PILOT=false`. Alcance `all` por defecto; `GUIDED_AI_INQUIRY_PILOT_SCOPE=pilot_cd1_b1` conserva el piloto acotado.
 - **Render Typst (`workbook-template.typ` + espejo en `worker-editorial`) y Motor V2 DOCX (`unified-editorial-docx-renderer.ts`):** tarjeta compacta (`breakable: false`, tabla fija `10320 DXA` con `cantSplit` en DOCX), claramente diferenciada visualmente de `Aprende` y `Practica` mediante banda superior suave `OPCIONAL · PARA IR A LA RAÍZ`.
 
 ---

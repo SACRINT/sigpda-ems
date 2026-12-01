@@ -27,6 +27,7 @@ import {
   isGuidedRootInquiryPilotEnabled,
   MAX_ROOT_INQUIRY_CAPSULES_PER_BOOK,
   MAX_ROOT_INQUIRY_CAPSULES_PILOT_BLOCK,
+  resolveGuidedRootInquiryScope,
 } from './guided-root-inquiry-builder';
 import type {
   ActiveSpaceItem,
@@ -491,9 +492,9 @@ export async function enrichEditorialSessionsV2(params: {
   uacName: string;
   sessions: StudentSession[];
   missions?: StudentMissionFraming[];
-  /** Piloto PR 4.6.1 («Para ir a la raíz»): false por defecto; override explícito para A/B y tests. */
+  /** PR 4.6.1 («Para ir a la raíz»): encendido por defecto; rollback con `GUIDED_AI_INQUIRY_PILOT=false`. */
   guidedRootInquiryPilot?: boolean;
-  /** Alcance del piloto PR 4.6.1 (`'pilot_cd1_b1'` por defecto = 4 cápsulas en CD1 B1). */
+  /** Alcance de PR 4.6.1 (`'all'` por defecto = hasta 12 cápsulas; `'pilot_cd1_b1'` acotado a 4). */
   guidedRootInquiryScope?: 'pilot_cd1_b1' | 'all';
 }): Promise<StudentSession[]> {
   const {
@@ -592,8 +593,7 @@ export async function enrichEditorialSessionsV2(params: {
         scope: guidedRootInquiryScope,
       });
       const maxCap =
-        (guidedRootInquiryScope ??
-          (process.env.GUIDED_AI_INQUIRY_PILOT_SCOPE === 'all' ? 'all' : 'pilot_cd1_b1')) === 'all'
+        resolveGuidedRootInquiryScope(guidedRootInquiryScope) === 'all'
           ? MAX_ROOT_INQUIRY_CAPSULES_PER_BOOK
           : MAX_ROOT_INQUIRY_CAPSULES_PILOT_BLOCK;
 

@@ -324,6 +324,7 @@ describe('Fase 4 (PR 4.0 + PR 4.1 + PR 4.2.2) — Render Blueprint y Motor Edito
       blockIndex: 0,
       workbooksMap: { block_0: { current: wb } },
       fallbackWorkbook: wb,
+      guidedRootInquiryPilot: false,
     });
 
     expect(res.engine).toBe('jspdf_legacy');
@@ -352,6 +353,7 @@ describe('Fase 4 (PR 4.0 + PR 4.1 + PR 4.2.2) — Render Blueprint y Motor Edito
       blockIndex: 0,
       workbooksMap: { block_0: { current: wb } },
       fallbackWorkbook: wb,
+      guidedRootInquiryPilot: false,
     });
 
     expect(res.engine).toBe('typst_cached');
@@ -387,6 +389,7 @@ describe('Fase 4 (PR 4.0 + PR 4.1 + PR 4.2.2) — Render Blueprint y Motor Edito
       planning,
       workbooksMap: { block_0: { current: wb } },
       fallbackWorkbook: wb,
+      guidedRootInquiryPilot: false,
     });
 
     expect(res.engine).toBe('typst');
@@ -421,6 +424,7 @@ describe('Fase 4 (PR 4.0 + PR 4.1 + PR 4.2.2) — Render Blueprint y Motor Edito
       blockIndex: 0,
       workbooksMap: { block_0: { current: wb } },
       fallbackWorkbook: wb,
+      guidedRootInquiryPilot: false,
     });
 
     expect(res.engine).toBe('jspdf_fallback');
@@ -452,6 +456,7 @@ describe('Fase 4 (PR 4.0 + PR 4.1 + PR 4.2.2) — Render Blueprint y Motor Edito
       workbooksMap: { block_0: { current: wb } },
       fallbackWorkbook: wb,
       quotaContext: { teacherId: 'teacher-001', teacherEmail: 'docente@sep.gob.mx' },
+      guidedRootInquiryPilot: false,
     });
     expect(first.engine).toBe('typst_cached');
     expect(first.cached).toBe(true);
@@ -467,6 +472,7 @@ describe('Fase 4 (PR 4.0 + PR 4.1 + PR 4.2.2) — Render Blueprint y Motor Edito
       workbooksMap: { block_0: { current: wb } },
       fallbackWorkbook: wb,
       quotaContext: { teacherId: 'teacher-001', teacherEmail: 'docente@sep.gob.mx' },
+      guidedRootInquiryPilot: false,
     });
 
     expect(second.engine).toBe('typst_cached');
@@ -493,6 +499,7 @@ describe('Fase 4 (PR 4.0 + PR 4.1 + PR 4.2.2) — Render Blueprint y Motor Edito
       workbooksMap: { block_0: { current: wb } },
       fallbackWorkbook: wb,
       quotaContext: { teacherId: 'teacher-001', teacherEmail: 'docente@sep.gob.mx' },
+      guidedRootInquiryPilot: false,
     });
 
     expect(res.engine).toBe('jspdf_fallback');

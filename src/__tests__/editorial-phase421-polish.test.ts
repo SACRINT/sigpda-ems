@@ -313,6 +313,7 @@ describe('PR 4.2.1 — Pulido 06 + Integración real 08 (12 misiones PPTX) y 09 
       uacName: 'Cultura Digital I',
       sessions,
       missions,
+      guidedRootInquiryPilot: false,
     });
 
     expect(enriched).toHaveLength(3);
@@ -583,6 +584,7 @@ describe('PR 4.2.1 — Pulido 06 + Integración real 08 (12 misiones PPTX) y 09 
       uacName: 'Cultura Digital I',
       sessions,
       missions,
+      guidedRootInquiryPilot: false,
     });
 
     const captions = new Set<string>();

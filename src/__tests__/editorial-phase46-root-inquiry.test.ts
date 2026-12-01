@@ -3,9 +3,9 @@
  * Piloto «Para ir a la raíz · Aprende a Preguntar» (Plan v2 aprobado)
  *
  * Verifica:
- * 1. Apagado por defecto (`GUIDED_AI_INQUIRY_PILOT=false` / unset): 0 cápsulas (rollback instantáneo).
- * 2. Piloto 4.6.1 acotado estrictamente a Cultura Digital I · Bloque 1: exactamente 4 cápsulas (1/misión),
- *    0 en Bloques 2 y 3 bajo alcance piloto, y tope estricto de 12 bajo alcance `'all'`.
+ * 1. Encendido por defecto (`GUIDED_AI_INQUIRY_PILOT` sin definir): cápsulas activas; rollback con `false`.
+ * 2. Alcance por defecto `'all'` (todas las UAC/bloques); `pilot_cd1_b1` conserva el piloto acotado a
+ *    Cultura Digital I · Bloque 1: exactamente 4 cápsulas (1/misión), 0 en Bloques 2 y 3 bajo alcance piloto.
  * 3. Cumplimiento de los 8 criterios del Plan v2 en cada cápsula:
  *    - Enriquecimiento opcional y NO evaluable.
  *    - Rotación de los 7 ejes de origen/raíz (origen, problema inicial, supuestos/límites,
@@ -179,22 +179,39 @@ describe('PR 4.6.1 — Piloto «Para ir a la raíz · Aprende a Preguntar» (Pla
     else process.env.GUIDED_AI_INQUIRY_PILOT_SCOPE = prevScopeEnv;
   });
 
-  it('bandera apagada por defecto (rollback instantáneo) y acotación estricta a Cultura Digital I · Bloque 1', () => {
-    expect(
-      isGuidedRootInquiryPilotEnabled({
-        uacName: 'Cultura Digital I. Ciudadanía digital',
-        blockNumber: 1,
-      }),
-    ).toBe(false);
-
-    process.env.GUIDED_AI_INQUIRY_PILOT = 'true';
+  it('bandera encendida por defecto (scope all), rollback con false y piloto acotado opt-in', () => {
+    // Default: encendida y con alcance global (todas las UAC/bloques)
     expect(
       isGuidedRootInquiryPilotEnabled({
         uacName: 'Cultura Digital I. Ciudadanía digital',
         blockNumber: 1,
       }),
     ).toBe(true);
-    // Fuera de Bloque 1 o fuera de Cultura Digital permanece apagado bajo alcance piloto
+    expect(
+      isGuidedRootInquiryPilotEnabled({
+        uacName: 'Historia de México I',
+        blockNumber: 2,
+      }),
+    ).toBe(true);
+
+    // Rollback instantáneo
+    process.env.GUIDED_AI_INQUIRY_PILOT = 'false';
+    expect(
+      isGuidedRootInquiryPilotEnabled({
+        uacName: 'Cultura Digital I. Ciudadanía digital',
+        blockNumber: 1,
+      }),
+    ).toBe(false);
+    delete process.env.GUIDED_AI_INQUIRY_PILOT;
+
+    // El piloto acotado sigue disponible por env o por override explícito
+    process.env.GUIDED_AI_INQUIRY_PILOT_SCOPE = 'pilot_cd1_b1';
+    expect(
+      isGuidedRootInquiryPilotEnabled({
+        uacName: 'Cultura Digital I. Ciudadanía digital',
+        blockNumber: 1,
+      }),
+    ).toBe(true);
     expect(
       isGuidedRootInquiryPilotEnabled({
         uacName: 'Cultura Digital I. Ciudadanía digital',
@@ -207,15 +224,51 @@ describe('PR 4.6.1 — Piloto «Para ir a la raíz · Aprende a Preguntar» (Pla
         blockNumber: 1,
       }),
     ).toBe(false);
+    delete process.env.GUIDED_AI_INQUIRY_PILOT_SCOPE;
 
-    // Rollback instantáneo
-    process.env.GUIDED_AI_INQUIRY_PILOT = 'false';
     expect(
       isGuidedRootInquiryPilotEnabled({
         uacName: 'Cultura Digital I. Ciudadanía digital',
         blockNumber: 1,
+        forceEnabled: false,
       }),
     ).toBe(false);
+    expect(
+      isGuidedRootInquiryPilotEnabled({
+        uacName: 'Cultura Digital I. Ciudadanía digital',
+        blockNumber: 2,
+        forceEnabled: true,
+        scope: 'pilot_cd1_b1',
+      }),
+    ).toBe(false);
+    expect(
+      isGuidedRootInquiryPilotEnabled({
+        uacName: 'Cultura Digital I. Ciudadanía digital',
+        blockNumber: 1,
+        forceEnabled: true,
+        scope: 'pilot_cd1_b1',
+      }),
+    ).toBe(true);
+  });
+
+  it('sin variables de entorno, enrichEditorialSessionsV2 inyecta hasta 12 cápsulas en un libro completo de 3 bloques', async () => {
+    const { planning, block1 } = makeCd1Block1Fixture();
+    const multiWorkbooks = {
+      block_0: { current: block1 },
+      block_1: { current: { ...block1, id: 'wb-pr461-b1', blockIndex: 1, blockName: 'Bloque 2' } },
+      block_2: { current: { ...block1, id: 'wb-pr461-b2', blockIndex: 2, blockName: 'Bloque 3' } },
+    };
+    const composed = composeStudentSessionsFromWorkbooks({
+      uac_name: planning.uacName,
+      workbooks_json: multiWorkbooks,
+    });
+    const enriched = await enrichEditorialSessionsV2({
+      uacName: planning.uacName,
+      sessions: composed.sessions,
+      missions: composed.missions,
+    });
+    expect(composed.missions).toHaveLength(12);
+    expect(enriched.filter((s) => s.guidedRootInquiry)).toHaveLength(12);
   });
 
   it('las 4 cápsulas del piloto cubren los 7 ejes de origen/raíz, advertencia epistémica, ruta sin IA, 0 tareas y 0 voz docente', () => {
@@ -263,6 +316,140 @@ describe('PR 4.6.1 — Piloto «Para ir a la raíz · Aprende a Preguntar» (Pla
     expect(coveredAxes.size).toBe(7);
   });
 
+  it('no reutiliza el tema como foco ni introduce focos ajenos en las 12 cápsulas de CD1', () => {
+    const topics = [
+      'Introducción al hardware y software',
+      'Historia crítica del desarrollo de tecnología digital',
+      'Sistemas operativos',
+      'Corporaciones de innovación',
+      'Las 4 libertades',
+      'Hojas de cálculo',
+      'Privacidad',
+      'Ciudadanía digital',
+      'Pasos para solucionar un problema',
+      'Modelado Metodológico y Procedimientos Clave — Diagramas',
+      'Exploración Diagnóstica y Problematización Situada — Datos',
+      'Contraste de Métodos y Verificación de Resultados — Operadores',
+    ];
+    const badFocusContext: Record<string, string> = {
+      'Las 4 libertades': '**Metodología operativa**',
+      Privacidad: '**Contaminación digital**',
+      'Ciudadanía digital': '**Huella de carbono** y **Contaminación digital**',
+      'Pasos para solucionar un problema': '**Ahora**',
+    };
+    const redundantFocuses: Record<string, string> = {
+      'Introducción al hardware y software': 'Introducción al hardware',
+      'Historia crítica del desarrollo de tecnología digital': 'Historia crítica',
+      'Sistemas operativos': 'Sistemas operativos',
+      'Corporaciones de innovación': 'Corporaciones',
+      'Hojas de cálculo': 'Hojas de cálculo',
+      'Modelado Metodológico y Procedimientos Clave — Diagramas': 'Procedimientos Clave',
+      'Exploración Diagnóstica y Problematización Situada — Datos': 'Problematización Situada',
+      'Contraste de Métodos y Verificación de Resultados — Operadores': 'Operadores',
+    };
+    const forbiddenFocuses = [
+      'Metodología operativa',
+      'Contaminación digital',
+      'Huella de carbono',
+      'Ahora',
+    ];
+
+    for (const [idx, topic] of topics.entries()) {
+      const cap = buildGuidedRootInquiryForMission({
+        uacName: 'Cultura Digital I. Ciudadanía digital',
+        missionIndex: idx + 1,
+        blockNumber: Math.floor(idx / 4) + 1,
+        topic,
+        contextText: badFocusContext[topic] ?? `Definición: ${topic} articula conceptos verificables.`,
+      });
+
+      for (const bad of forbiddenFocuses) {
+        expect(cap.guidedPrompt).not.toContain(bad);
+        expect(cap.offlineAlternative).not.toContain(bad);
+      }
+
+      // Nunca repetir el tema completo como foco entre paréntesis.
+      expect(cap.guidedPrompt).not.toContain(`(${topic})`);
+      expect(cap.guidedPrompt).not.toContain(`(en particular ${topic})`);
+
+      const redundant = redundantFocuses[topic];
+      if (redundant) {
+        expect(cap.guidedPrompt).not.toContain(`(${redundant})`);
+        expect(cap.guidedPrompt).not.toContain(`(en particular ${redundant})`);
+        expect(cap.offlineAlternative).not.toContain(`(${redundant})`);
+      }
+    }
+  });
+
+  it('selecciona ejes y lenguaje pertinentes por tipo de tema', () => {
+    const build = (topic: string, missionIndex: number) =>
+      buildGuidedRootInquiryForMission({
+        uacName: 'Cultura Digital I. Ciudadanía digital',
+        missionIndex,
+        blockNumber: 1,
+        topic,
+      });
+
+    const privacy = build('Privacidad', 7);
+    expect(privacy.inquiryAxes).toEqual([
+      'evidencia_huecos',
+      'intereses_sesgos',
+      'consecuencias_criticas',
+    ]);
+    expect(privacy.guidedPrompt).toMatch(/derechos|riesgos/i);
+    expect(privacy.guidedPrompt).not.toMatch(/arquitectura o método/i);
+
+    const citizenship = build('Ciudadanía digital', 8);
+    expect(citizenship.inquiryAxes).toEqual([
+      'evidencia_huecos',
+      'intereses_sesgos',
+      'consecuencias_criticas',
+    ]);
+    expect(citizenship.guidedPrompt).toMatch(/derechos|riesgos/i);
+
+    const proceduralTopics: Array<[string, number]> = [
+      ['Pasos para solucionar un problema', 9],
+      ['Modelado Metodológico y Procedimientos Clave — Diagramas', 10],
+      ['Exploración Diagnóstica y Problematización Situada — Datos', 11],
+      ['Contraste de Métodos y Verificación de Resultados — Operadores', 12],
+    ];
+    for (const [topic, missionIndex] of proceduralTopics) {
+      const cap = build(topic, missionIndex);
+      expect(cap.inquiryAxes).toEqual([
+        'problema_inicial',
+        'supuestos_limites',
+        'alternativas',
+      ]);
+      expect(cap.guidedPrompt).toMatch(/método|procedimiento/i);
+      expect(cap.guidedPrompt).not.toMatch(/arquitectura o método/i);
+    }
+
+    const technical = build('Sistemas operativos', 3);
+    expect(technical.inquiryAxes).toEqual([
+      'problema_inicial',
+      'supuestos_limites',
+      'alternativas',
+    ]);
+    expect(technical.guidedPrompt).toMatch(/arquitectura o método/i);
+
+    const historical = build('Historia crítica del desarrollo de tecnología digital', 2);
+    expect(historical.inquiryAxes).toEqual([
+      'origen',
+      'intereses_sesgos',
+      'consecuencias_criticas',
+    ]);
+
+    const origin = build('Las 4 libertades', 5);
+    expect(origin.inquiryAxes).toEqual(['origen', 'problema_inicial', 'alternativas']);
+
+    const evidence = build('Corporaciones de innovación', 4);
+    expect(evidence.inquiryAxes).toEqual([
+      'evidencia_huecos',
+      'intereses_sesgos',
+      'consecuencias_criticas',
+    ]);
+  });
+
   it('templates/editorial/workbook-template.typ y su espejo en worker-editorial permanecen idénticos byte a byte', () => {
     const rootTpl = fs.readFileSync(
       path.join(process.cwd(), 'templates', 'editorial', 'workbook-template.typ'),
@@ -293,7 +480,7 @@ describe('PR 4.6.1 — Piloto «Para ir a la raíz · Aprende a Preguntar» (Pla
       blockIndex: 0,
       workbooksMap,
       fallbackWorkbook: block1,
-      guidedRootInquiryPilot: true,
+      // Sin override: valida el default encendido para libros.
     });
 
     expect(docxOff.engine).toBe('editorial_v2_docx');
