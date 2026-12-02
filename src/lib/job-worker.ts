@@ -34,6 +34,12 @@ import {
   SessionDensityDeficiencyError,
 } from './guide-engine/writers/session-shard';
 import { GenericContentError } from './guide-engine/quality/no-generic-content';
+import {
+  judgeWorkbookSemanticQuality,
+  SemanticQualityJudgeError,
+} from './guide-engine/quality/semantic-quality-judge';
+import { resolveWorkbookContractVersion } from './editorial/student-content-model';
+import { featureFlags } from '@/lib/platform/feature-flags';
 import type { WriterOutput } from './guide-engine/writers/writer-contract';
 import type { SessionPlan } from '@/types/work-textbook';
 import { logger } from '@/lib/logger';
@@ -107,6 +113,19 @@ function buildEvictionRetryDirective(error: unknown, errorMsg: string): string |
     return (
       'CORRECCIÓN ANTI-PLACEHOLDERS: El intento anterior fue rechazado por contener texto incompleto, ' +
       'marcadores ([completar], [placeholder], [...]) o frases genéricas. Redacta todos los campos íntegros y específicos.'
+    );
+  }
+  if (error instanceof SemanticQualityJudgeError) {
+    const summary = error.failedDetails
+      .slice(0, 4)
+      .map((d) => `S${d.sessionNumber} (${d.layer}): ${d.issues.join('; ')}`)
+      .join(' | ')
+      .slice(0, 360);
+    return (
+      `CORRECCIÓN DE GATE SEMÁNTICO V3: La auditoría semántica rechazó el intento anterior (${summary}). ` +
+      'Asegura contenido ≥300 palabras, ejemploResuelto ≥220 palabras con pasos explícitos Paso 1..Paso 4 y cierre, ' +
+      '2 prácticas de 45–75 palabras con pista útil sin revelar solución, aplicacion ≥45 palabras, ' +
+      'aplicacionResuelta de 100–140 palabras en 3 pasos sobre un caso distinto al ejemplo (Jaccard < 0.5) y total 1,160–1,400 palabras.'
     );
   }
   if (error instanceof SessionDensityDeficiencyError) {
@@ -320,6 +339,12 @@ export function resolvePostRedactionRecoveryPlan(
   writers: WriterOutput[],
   alreadyExpandOnly: boolean
 ): PostRedactionRecoveryPlan {
+  if (error instanceof SemanticQualityJudgeError) {
+    const owners = resolveOwnersBySessionNumbers(error.failedSessions, writers);
+    return owners.length > 0
+      ? { mode: 'evict', evictedTypes: owners }
+      : { mode: 'none', evictedTypes: [] };
+  }
   if (error instanceof SessionDensityDeficiencyError) {
     return { mode: 'evict', evictedTypes: [error.missionType] };
   }
@@ -620,6 +645,33 @@ export async function processGenerationJob(
     workbook.generationAttempts =
       workbook.generationAttempts ?? checkpointState.attempts + 1;
 
+    // 0. Gate Semántico v3 (PR 4.7.2): Capa 1 determinista + Capa 2 Juez IA en modo `sampled`
+    //    Desacoplado de HTTP: corre solo aquí en job-worker (y en CLI --judge-all) bajo QUALITY_GATE_V3_ENABLED.
+    const hasSessionPlans = (workbook.missions ?? []).some(
+      (m) => Array.isArray(m?.sessionPlans) && m.sessionPlans.length > 0
+    );
+    if (
+      featureFlags.isEnabled('QUALITY_GATE_V3_ENABLED') &&
+      resolveWorkbookContractVersion(workbook) === 'v3' &&
+      hasSessionPlans
+    ) {
+      const elapsedJobMs = Number.isFinite(jobStartedAtMs) ? Math.max(0, Date.now() - jobStartedAtMs) : 0;
+      const remainingForJudgeMs = Math.max(0, (JOB_MAX_DURATION_SECONDS - 20) * 1000 - elapsedJobMs);
+      const judgeResult = await judgeWorkbookSemanticQuality(workbook, {
+        mode: 'sampled',
+        teacherId: job.teacher_id,
+        uacName: workbook.coverData?.subjectName || '',
+        signal: abortController.signal,
+        remainingBudgetMs: remainingForJudgeMs,
+        failClosed: true,
+      });
+      logger.info(
+        `[job-worker] Gate Semántico v3 (${judgeResult.summary.judgeStatus}) en bloque ${job.block_index}: ` +
+          `score=${judgeResult.summary.score}, juzgadas=${judgeResult.judgedCount}/${judgeResult.totalSessions}, ` +
+          `caché=${judgeResult.cachedJudgedCount}, omitidasPorPresupuesto=${judgeResult.skippedDueToBudgetCount}.`
+      );
+    }
+
     // 1. Persistir el workbook en la planeación (idempotente por jobId y protegido por leaseId)
     const saveResult = await saveBlockWorkbook(job.planning_id, job.block_index, workbook, jobId, leaseId);
     if (!saveResult.success) {
@@ -685,6 +737,7 @@ export async function processGenerationJob(
       const shouldResolveRecovery =
         !transientError &&
         (writersToKeep.length >= 4 ||
+          error instanceof SemanticQualityJudgeError ||
           error instanceof SessionDensityDeficiencyError ||
           error instanceof GenericContentError ||
           hasAnyPartialSessionPlans(nextPartials) ||

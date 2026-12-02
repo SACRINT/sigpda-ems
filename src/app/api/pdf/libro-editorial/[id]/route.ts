@@ -41,6 +41,7 @@ import { isEditorialPdfStorageAvailable, uploadEditorialPdfToBlob } from '@/lib/
 import {
   StudentChapter,
   StudentChapterSchema,
+  isWorkbooksScopeV3,
 } from '@/lib/editorial/student-content-model';
 import { composeStudentSessionsFromWorkbooks } from '@/lib/editorial/compose-student-sessions';
 import { resolveEditorialDisciplinaryUi } from '@/lib/editorial/disciplinary-ui';
@@ -272,6 +273,34 @@ export async function POST(
 
       const sceneFileExists = createNodeSceneFileExists();
       const composed = composeStudentSessionsFromWorkbooks(rawPlanning, { sceneFileExists });
+      const scopeIsV3 = isWorkbooksScopeV3(
+        rawPlanning.workbooks_json as Record<string, { current?: { contractVersion?: string; missions?: Array<{ sessionPlans?: Array<{ contractVersion?: string; aplicacionResuelta?: unknown }> }> } } | undefined>,
+      );
+
+      // Nunca se publica un libro parcial ni se oculta un fallo v3 como NO_SESSIONS:
+      // si hay sesiones o fases descartadas, se aborta siempre con HTTP 422.
+      if (composed.dropped.length > 0) {
+        const hasV3Issue =
+          scopeIsV3 ||
+          composed.dropped.some((d) =>
+            d.issues.some((issue) => issue.includes('V3_QUALITY_INCOMPLETE')),
+          );
+        logger.error('[api/pdf/libro-editorial] EXPORT_ABORTED: sesiones con contenido duramente inválido', {
+          planningId,
+          code: hasV3Issue ? 'V3_QUALITY_INCOMPLETE' : 'EDITORIAL_SESSION_INVALID',
+          dropped: composed.dropped,
+        });
+        return NextResponse.json(
+          {
+            error: `El libro editorial no se pudo generar: ${composed.dropped.length} sesión(es) tienen contenido inválido en workbooks_json. Regenera los libros de bloque afectados (botón Regenerar) y vuelve a exportar. Sesiones: ${composed.dropped
+              .map((d) => `${d.blockKey}#${d.sessionNumber}`)
+              .join(', ')}`,
+            code: hasV3Issue ? 'V3_QUALITY_INCOMPLETE' : 'EDITORIAL_SESSION_INVALID',
+            dropped: composed.dropped,
+          },
+          { status: 422 },
+        );
+      }
 
       if (composed.sessions.length === 0) {
         logger.warn('[api/pdf/libro-editorial] NO_SESSIONS: la planeación no tiene libros de bloque con sesiones de estudiante', {
@@ -281,28 +310,9 @@ export async function POST(
           {
             error:
               'Esta planeación aún no tiene libros de bloque generados (PC1–PC3). Genera primero los libros de bloque desde la pestaña Documento y vuelve a exportar el Libro Editorial.',
-            code: 'NO_SESSIONS',
+            code: scopeIsV3 ? 'V3_QUALITY_INCOMPLETE' : 'NO_SESSIONS',
           },
-          { status: 400 },
-        );
-      }
-
-      // Nunca se publica un libro parcial en silencio: si un plan falla por reglas
-      // DURAS (contenido corrupto), se aborta con el detalle exacto de la sesión.
-      if (composed.dropped.length > 0) {
-        logger.error('[api/pdf/libro-editorial] EXPORT_ABORTED: sesiones con contenido duramente inválido', {
-          planningId,
-          dropped: composed.dropped,
-        });
-        return NextResponse.json(
-          {
-            error: `El libro editorial no se pudo generar: ${composed.dropped.length} sesión(es) tienen contenido inválido en workbooks_json. Regenera los libros de bloque afectados (botón Regenerar) y vuelve a exportar. Sesiones: ${composed.dropped
-              .map((d) => `${d.blockKey}#${d.sessionNumber}`)
-              .join(', ')}`,
-            code: 'EDITORIAL_SESSION_INVALID',
-            dropped: composed.dropped,
-          },
-          { status: 422 },
+          { status: scopeIsV3 ? 422 : 400 },
         );
       }
 

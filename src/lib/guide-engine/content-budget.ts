@@ -351,45 +351,59 @@ export function countSessionPlanWords(plan: {
   if (!plan) return 0;
 
   const visual = plan.sintesisVisual;
-  const aplicacionResueltaParts = plan.aplicacionResuelta
+  const toStr = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' : String(v));
+  const rawAppRes =
+    plan.aplicacionResuelta && typeof plan.aplicacionResuelta === 'object'
+      ? plan.aplicacionResuelta
+      : null;
+  const aplicacionResueltaParts = rawAppRes
     ? [
-        plan.aplicacionResuelta.planteamiento || '',
-        ...(plan.aplicacionResuelta.pasos || []),
-        plan.aplicacionResuelta.resultado || '',
-        plan.aplicacionResuelta.verificacion || '',
+        toStr(rawAppRes.planteamiento),
+        ...(Array.isArray(rawAppRes.pasos) ? rawAppRes.pasos.map(toStr) : []),
+        toStr(rawAppRes.resultado),
+        toStr(rawAppRes.verificacion),
       ]
     : [];
-  const practicaParts = (plan.practica || []).flatMap((p) => [
-    p.enunciado || '',
-    p.pista || '',
-    ...(Array.isArray(p.solucion) ? p.solucion : p.solucion ? [p.solucion] : []),
-  ]);
-  const visualParts = visual
-    ? [
-        visual.conceptoBreve || '',
-        visual.formulaOReglaClave || '',
-        visual.ejemploBreve?.planteamiento || '',
-        ...(visual.ejemploBreve?.pasos || []),
-        visual.ejemploBreve?.conclusion || '',
-        visual.mapaConceptual?.definicionClave || '',
-        visual.mapaConceptual?.criterioDesarrollo || '',
-        visual.mapaConceptual?.errorComun || '',
-        visual.mapaConceptual?.correccionBreve || '',
-      ]
+  const practicaParts = Array.isArray(plan.practica)
+    ? plan.practica.flatMap((p) =>
+        p && typeof p === 'object'
+          ? [
+              toStr(p.enunciado),
+              toStr(p.pista),
+              ...(Array.isArray(p.solucion) ? p.solucion.map(toStr) : p.solucion ? [toStr(p.solucion)] : []),
+            ]
+          : []
+      )
     : [];
+  const visualParts =
+    visual && typeof visual === 'object'
+      ? [
+          toStr(visual.conceptoBreve),
+          toStr(visual.formulaOReglaClave),
+          toStr(visual.ejemploBreve?.planteamiento),
+          ...(Array.isArray(visual.ejemploBreve?.pasos) ? visual.ejemploBreve.pasos.map(toStr) : []),
+          toStr(visual.ejemploBreve?.conclusion),
+          toStr(visual.mapaConceptual?.definicionClave),
+          toStr(visual.mapaConceptual?.criterioDesarrollo),
+          toStr(visual.mapaConceptual?.errorComun),
+          toStr(visual.mapaConceptual?.correccionBreve),
+        ]
+      : [];
 
   const parts: string[] = [
-    plan.objetivo || '',
-    plan.motivacion || '',
-    plan.saberesPrevios || '',
-    plan.contenido || '',
-    plan.ejemploResuelto || '',
+    toStr(plan.objetivo),
+    toStr(plan.motivacion),
+    toStr(plan.saberesPrevios),
+    toStr(plan.contenido),
+    toStr(plan.ejemploResuelto),
     ...aplicacionResueltaParts,
     ...practicaParts,
-    plan.aplicacion || '',
-    ...(plan.autoevaluacion || []),
-    ...(plan.recursos || []).map((r) => r.titulo || ''),
-    plan.productoIntegrador || '',
+    toStr(plan.aplicacion),
+    ...(Array.isArray(plan.autoevaluacion) ? plan.autoevaluacion.map(toStr) : []),
+    ...(Array.isArray(plan.recursos)
+      ? plan.recursos.map((r) => (r && typeof r === 'object' ? toStr(r.titulo) : ''))
+      : []),
+    toStr(plan.productoIntegrador),
     ...visualParts,
   ];
 

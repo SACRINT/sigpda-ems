@@ -16,6 +16,7 @@
  */
 
 import { logger } from '@/lib/logger';
+import { featureFlags } from '@/lib/platform/feature-flags';
 import {
   LegacyV2StudentSessionSchema,
   StudentSessionSchema,
@@ -29,6 +30,7 @@ import {
   type StudentProjectSection,
   type StudentSession,
 } from './student-content-model';
+import { evaluateSessionSemanticQualityV3 } from './semantic-quality-contract';
 import { enforceEditorialSoftMinimums } from './session-plan-minimums';
 import { findGenericContent } from '@/lib/guide-engine/quality/no-generic-content';
 import { stripMaterialTokensDeep } from '@/lib/materials/material-tokens';
@@ -264,8 +266,12 @@ export function composeStudentSessionsFromWorkbooks(
   },
   options?: {
     sceneFileExists?: SceneFileExistsFn;
+    /** Override opcional del flag `QUALITY_GATE_V3_ENABLED` para pruebas unitarias. */
+    enforceSemanticGateV3?: boolean;
   },
 ): ComposedStudentSessions {
+  const semanticGateV3Enabled =
+    options?.enforceSemanticGateV3 ?? featureFlags.isEnabled('QUALITY_GATE_V3_ENABLED');
   const workbooks = rawPlanning.workbooks_json;
   if (!workbooks || typeof workbooks !== 'object') {
     return {
@@ -348,21 +354,38 @@ export function composeStudentSessionsFromWorkbooks(
     }
 
     // Anti-downgrade v3 → v2: si el bloque es v3 O la sesión declara v3 / incluye
-    // `aplicacionResuelta` (aunque falte `contractVersion`), se exige contrato v3 completo
-    // (esquema + 100–140 palabras + Jaccard < 0.5). Las sesiones v2 puras siguen pasando.
+    // `aplicacionResuelta` (aunque falte `contractVersion`), se exige contrato v3 completo.
+    // Cuando `QUALITY_GATE_V3_ENABLED` está activo (default), se aplica la Capa 1 determinista
+    // completa (contenido 300+, ejemplo 220+ con Paso N y cierre, práctica 2×45–75, aplicación 45+,
+    // aplicacionResuelta 100–140 con Jaccard < 0.5, total 1,160–1,400 y veredicto previo de juez
+    // sin ejecutar LLM en HTTP). Las sesiones v2 puras siguen pasando sin bloqueo.
     const effectiveContractVersion =
       blockContractVersion === 'v3' ? 'v3' : resolveSessionContractVersion(prepared);
     if (effectiveContractVersion === 'v3') {
-      const appResolvedIssues = validateAplicacionResueltaContract(prepared);
-      if (appResolvedIssues.length > 0) {
-        dropped.push({
-          blockKey,
-          sessionNumber: plan?.sessionNumber ?? -1,
-          issues: [
-            `V3_QUALITY_INCOMPLETE: aplicacionResuelta ausente o inválida (${appResolvedIssues.join('; ')})`,
-          ],
-        });
-        continue;
+      if (semanticGateV3Enabled) {
+        const semanticEval = evaluateSessionSemanticQualityV3(prepared);
+        if (!semanticEval.passed) {
+          dropped.push({
+            blockKey,
+            sessionNumber: plan?.sessionNumber ?? -1,
+            issues: [
+              `V3_QUALITY_INCOMPLETE: ${semanticEval.issues.join('; ')}`,
+            ],
+          });
+          continue;
+        }
+      } else {
+        const appResolvedIssues = validateAplicacionResueltaContract(prepared);
+        if (appResolvedIssues.length > 0) {
+          dropped.push({
+            blockKey,
+            sessionNumber: plan?.sessionNumber ?? -1,
+            issues: [
+              `V3_QUALITY_INCOMPLETE: aplicacionResuelta ausente o inválida (${appResolvedIssues.join('; ')})`,
+            ],
+          });
+          continue;
+        }
       }
     }
 

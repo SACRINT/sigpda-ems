@@ -6,25 +6,32 @@
  * Uso:
  *   npx tsx scripts/audit-editorial-quality.ts --planning-id 72c2df6d-0d4b-4acc-b829-a8fe03418aa9 --format md
  *   npx tsx scripts/audit-editorial-quality.ts --planning-id 72c2df6d-0d4b-4acc-b829-a8fe03418aa9 --format json
+ *   npx tsx scripts/audit-editorial-quality.ts --planning-id 72c2df6d-0d4b-4acc-b829-a8fe03418aa9 --judge-all --format json
+ *   npx tsx scripts/audit-editorial-quality.ts --planning-id 72c2df6d-0d4b-4acc-b829-a8fe03418aa9 --judge-all --force-rejudge --format json
  *   npx tsx scripts/audit-editorial-quality.ts --write-docs
  *
  * Reglas estrictas:
  * - 100 % SOLO LECTURA contra Neon (solo SELECT; nunca modifica BD).
  * - Audita las 24+ planeaciones existentes con workbooks_json para certificar 0 bloqueos v2.
  * - Vuelca métricas completas y detalle sesión por sesión (54 filas en CD1) del planning indicado.
+ * - `--judge-all` requiere bloques bajo contrato `v3`: ejecuta Capa 1 determinista + Capa 2 juez IA
+ *   en 100 % de las sesiones de bloques `v3` (solo lectura) y omite explícitamente los bloques `v2`
+ *   heredados como `skippedV2Blocks` para no reportar falsas regresiones de calidad.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { neon } from '@neondatabase/serverless';
 import { findGenericContent } from '../src/lib/guide-engine/quality/no-generic-content';
+import { auditWorkbooksMapWithSemanticGate } from '../src/lib/guide-engine/quality/semantic-quality-judge';
 import { composeStudentSessionsFromWorkbooks } from '../src/lib/editorial/compose-student-sessions';
+import { evaluateSessionSemanticQualityV3 } from '../src/lib/editorial/semantic-quality-contract';
 import {
   isWorkbooksScopeV3,
   resolveSessionContractVersion,
 } from '../src/lib/editorial/student-content-model';
 import { countSessionPlanWords } from '../src/lib/guide-engine/content-budget';
-import type { ActiveWorkTextbook, SessionPlan } from '../src/types/work-textbook';
+import type { ActiveWorkTextbook, QualityJudgeStatus, SessionPlan } from '../src/types/work-textbook';
 
 const DEFAULT_PLANNING_ID = '72c2df6d-0d4b-4acc-b829-a8fe03418aa9';
 const ROOT = path.resolve(process.cwd());
@@ -54,6 +61,9 @@ interface CliArgs {
   format: 'md' | 'json';
   outPath?: string;
   writeDocs: boolean;
+  judgeMode: 'none' | 'sampled' | 'all';
+  forceRejudge: boolean;
+  teacherId: string;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -61,6 +71,9 @@ function parseCliArgs(argv: string[]): CliArgs {
   let format: 'md' | 'json' = 'md';
   let outPath: string | undefined;
   let writeDocs = false;
+  let judgeMode: 'none' | 'sampled' | 'all' = 'none';
+  let forceRejudge = false;
+  let teacherId = 'cli-audit';
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -78,10 +91,20 @@ function parseCliArgs(argv: string[]): CliArgs {
       outPath = arg.slice('--out='.length);
     } else if (arg === '--write-docs') {
       writeDocs = true;
+    } else if (arg === '--judge-all') {
+      judgeMode = 'all';
+    } else if (arg === '--judge-sample') {
+      judgeMode = 'sampled';
+    } else if (arg === '--force-rejudge') {
+      forceRejudge = true;
+    } else if (arg === '--teacher-id' && argv[i + 1]) {
+      teacherId = argv[++i]!;
+    } else if (arg.startsWith('--teacher-id=')) {
+      teacherId = arg.slice('--teacher-id='.length);
     }
   }
 
-  return { planningId, format, outPath, writeDocs };
+  return { planningId, format, outPath, writeDocs, judgeMode, forceRejudge, teacherId };
 }
 
 function wc(text: string | undefined | null): number {
@@ -151,6 +174,25 @@ interface SessionBaselineRow {
   genericIssues: string[];
   ejemploExcerpt: string;
   aplicacionText: string;
+  deterministicV3Passed?: boolean;
+  deterministicV3Issues?: string[];
+  judgeStatus?: QualityJudgeStatus;
+  judgeScore?: number;
+  judgeIssues?: string[];
+}
+
+interface SemanticGateAuditSummary {
+  mode: 'none' | 'sampled' | 'all';
+  v3BlocksAudited: number;
+  skippedV2Blocks: string[];
+  skippedV2Sessions: number;
+  totalSessions: number;
+  deterministicPassedCount: number;
+  judgedCount: number;
+  failedCount: number;
+  judgeStatus: QualityJudgeStatus;
+  verified100Percent: boolean;
+  note?: string;
 }
 
 interface NumericStats {
@@ -240,6 +282,7 @@ function formatMarkdown(report: {
     aplicacionWords: NumericStats;
     totalSessionWords: NumericStats;
   };
+  semanticGateAudit?: SemanticGateAuditSummary;
   sessions: SessionBaselineRow[];
 }): string {
   const lines: string[] = [];
@@ -293,6 +336,19 @@ function formatMarkdown(report: {
   lines.push(`| Palabras \`ejemploResuelto\` (mín / media / máx) | ${s.ejemploWords.min} / ${s.ejemploWords.avg} / ${s.ejemploWords.max} |`);
   lines.push(`| Palabras \`aplicacion\` (mín / media / máx) | ${s.aplicacionWords.min} / ${s.aplicacionWords.avg} / ${s.aplicacionWords.max} |`);
   lines.push(`| Palabras totales por sesión (incl. síntesis y solucionario) | ${s.totalSessionWords.min} / ${s.totalSessionWords.avg} / ${s.totalSessionWords.max} |`);
+  if (report.semanticGateAudit && report.semanticGateAudit.mode !== 'none') {
+    const g = report.semanticGateAudit;
+    lines.push('');
+    lines.push(`### 2.1 Auditoría Gate Semántico v3 (modo \`${g.mode}\` — requiere contrato \`v3\`)`);
+    lines.push('');
+    lines.push(`- Bloques \`v3\` auditados: **${g.v3BlocksAudited}** · Bloques \`v2\` omitidos (skipped): **${g.skippedV2Blocks.length}** (${g.skippedV2Sessions} sesiones heredadas)`);
+    lines.push(`- Capa 1 determinista aprobada (v3): **${g.deterministicPassedCount}/${g.totalSessions}**`);
+    lines.push(`- Capa 2 juez IA juzgadas (v3): **${g.judgedCount}/${g.totalSessions}** · fallidas: **${g.failedCount}**`);
+    lines.push(`- Estado honesto: \`${g.judgeStatus}\` · **100 % verificado:** ${g.verified100Percent ? '✅ SÍ' : '❌ NO'}`);
+    if (g.note) {
+      lines.push(`- Nota: ${g.note}`);
+    }
+  }
   lines.push('');
   lines.push(`## 3. Detalle por Sesión (${report.sessions.length} filas)`);
   lines.push('');
@@ -386,7 +442,46 @@ async function main(): Promise<void> {
     workbooks_json: targetRow.workbooks_json,
   });
 
-  const sessions: SessionBaselineRow[] = orderedTarget.map(({ blockKey, plan }, idx) => {
+  // Modo CLI `--judge-all` o `--judge-sample` (100 % solo lectura sobre copia en memoria;
+  // requiere bloques `v3`; los bloques `v2` heredados se omiten explícitamente como skipped).
+  let semanticGateAudit: SemanticGateAuditSummary | undefined;
+  let judgedSessionMap = new Map<string, SessionPlan>();
+  if (args.judgeMode !== 'none') {
+    const auditRes = await auditWorkbooksMapWithSemanticGate(targetRow.workbooks_json, {
+      mode: args.judgeMode,
+      teacherId: args.teacherId,
+      uacName: targetRow.uac_name || undefined,
+      forceRejudge: args.forceRejudge,
+    });
+    judgedSessionMap = auditRes.judgedSessionsByKey;
+
+    const note =
+      auditRes.v3BlocksAudited === 0 && auditRes.skippedV2Blocks.length > 0
+        ? `--judge-${args.judgeMode} requiere contrato v3; se omitieron ${auditRes.skippedV2Blocks.length} bloque(s) v2 (${auditRes.skippedV2Sessions} sesiones) sin marcarlos como regresión.`
+        : auditRes.skippedV2Blocks.length > 0
+          ? `Se omitieron ${auditRes.skippedV2Blocks.length} bloque(s) v2 (${auditRes.skippedV2Blocks.join(', ')}) porque el gate semántico aplica solo a contrato v3.`
+          : undefined;
+
+    semanticGateAudit = {
+      mode: args.judgeMode,
+      v3BlocksAudited: auditRes.v3BlocksAudited,
+      skippedV2Blocks: auditRes.skippedV2Blocks,
+      skippedV2Sessions: auditRes.skippedV2Sessions,
+      totalSessions: auditRes.totalV3Sessions,
+      deterministicPassedCount: auditRes.deterministicPassedCount,
+      judgedCount: auditRes.judgedCount,
+      failedCount: auditRes.failedCount,
+      judgeStatus: auditRes.judgeStatus,
+      verified100Percent: auditRes.verified100Percent,
+      ...(note ? { note } : {}),
+    };
+
+    if (args.judgeMode === 'all' && auditRes.v3BlocksAudited > 0 && !auditRes.verified100Percent) {
+      process.exitCode = 1;
+    }
+  }
+
+  const sessions: SessionBaselineRow[] = orderedTarget.map(({ blockKey, workbook, plan }, idx) => {
     const genericIssues = findGenericContent(plan, `${blockKey}.s${plan.sessionNumber}`).map(
       (i) => `${i.path}: ${i.label}`,
     );
@@ -394,6 +489,14 @@ async function main(): Promise<void> {
     const practicasConSolucion3Pasos = practicas.filter(
       (pr) => Array.isArray(pr.solucion) && pr.solucion.filter((x) => typeof x === 'string' && x.trim().length > 0).length >= 3,
     ).length;
+    const isV3Session =
+      isWorkbooksScopeV3({ [blockKey]: { current: workbook } }) ||
+      resolveSessionContractVersion(plan) === 'v3';
+    const detEval =
+      args.judgeMode !== 'none' && isV3Session
+        ? evaluateSessionSemanticQualityV3(plan)
+        : undefined;
+    const judgedPlan = judgedSessionMap.get(`${blockKey}:${plan.sessionNumber}`);
 
     return {
       globalIndex: idx + 1,
@@ -415,6 +518,21 @@ async function main(): Promise<void> {
       genericIssues,
       ejemploExcerpt: snippet(plan.ejemploResuelto, 220),
       aplicacionText: (plan.aplicacion || '').trim(),
+      ...(detEval
+        ? {
+            deterministicV3Passed: detEval.passed,
+            deterministicV3Issues: detEval.issues,
+          }
+        : {}),
+      ...(judgedPlan?.qualityAudit
+        ? {
+            judgeStatus: judgedPlan.qualityAudit.judgeStatus,
+            ...(typeof judgedPlan.qualityAudit.judgeScore === 'number'
+              ? { judgeScore: judgedPlan.qualityAudit.judgeScore }
+              : {}),
+            judgeIssues: judgedPlan.qualityAudit.issues,
+          }
+        : {}),
     };
   });
 
@@ -446,6 +564,7 @@ async function main(): Promise<void> {
       aplicacionWords: statsOf(sessions.map((r) => r.aplicacionWords)),
       totalSessionWords: statsOf(sessions.map((r) => r.totalWords)),
     },
+    ...(semanticGateAudit ? { semanticGateAudit } : {}),
     sessions,
   };
 
