@@ -1,9 +1,15 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import toast from 'react-hot-toast';
-import { X, Save, Loader2, Sparkles, AlertCircle, Building2, User, Users, Clock, ShieldCheck, BookOpen } from 'lucide-react';
-import type { GeneratedPlanningContent } from '@/types/planning';
+import { X, Save, Loader2, Sparkles, AlertCircle, Building2, User, Users, Clock, ShieldCheck, BookOpen, Calendar } from 'lucide-react';
+import type { FechasCortes, GeneratedPlanningContent } from '@/types/planning';
+import {
+  getCicloSemestreLabel,
+  getDefaultApplicationPeriod,
+  getDefaultFechasCortes,
+  resolveFechasCortes,
+} from '@/lib/fechas-cortes';
 
 interface QuickEditPlanningModalProps {
   isOpen: boolean;
@@ -33,6 +39,9 @@ export default function QuickEditPlanningModal({
   const [municipality, setMunicipality] = useState('');
   const [totalHours, setTotalHours] = useState<string | number>('');
   const [applicationPeriod, setApplicationPeriod] = useState('');
+  const [fechasCortes, setFechasCortes] = useState<FechasCortes>(() =>
+    getDefaultFechasCortes({ semester: content?.sectionI?.semester })
+  );
   const [directorName, setDirectorName] = useState('');
   const [supervisorName, setSupervisorName] = useState('');
 
@@ -40,8 +49,13 @@ export default function QuickEditPlanningModal({
   const [purpose, setPurpose] = useState('');
   const [paecConnection, setPaecConnection] = useState('');
 
-  // Populate form with current content when opening
-  useEffect(() => {
+  // Populate form with current content when opening or switching content
+  const [prevSync, setPrevSync] = useState<{ isOpen: boolean; content: GeneratedPlanningContent | null }>({
+    isOpen: false,
+    content: null,
+  });
+  if (isOpen && (prevSync.isOpen !== isOpen || prevSync.content !== content)) {
+    setPrevSync({ isOpen, content });
     if (content) {
       const s1 = content.sectionI || ({} as GeneratedPlanningContent['sectionI']);
       const s2 = content.sectionII || ({} as GeneratedPlanningContent['sectionII']);
@@ -53,7 +67,16 @@ export default function QuickEditPlanningModal({
       setSchoolZone(s1.schoolZone || '');
       setMunicipality(s1.municipality || '');
       setTotalHours(s1.totalHours !== undefined ? s1.totalHours : '');
-      setApplicationPeriod(s1.applicationPeriod || '');
+      setApplicationPeriod(s1.applicationPeriod || getDefaultApplicationPeriod({ semester: s1.semester }));
+      setFechasCortes(
+        s1.fechasCortes
+          ? {
+              corte1: s1.fechasCortes.corte1 || '',
+              corte2: s1.fechasCortes.corte2 || '',
+              corte3: s1.fechasCortes.corte3 || '',
+            }
+          : getDefaultFechasCortes({ semester: s1.semester, applicationPeriod: s1.applicationPeriod })
+      );
       setDirectorName(s1.directorName || '');
       setSupervisorName(s1.supervisorName || '');
 
@@ -61,9 +84,21 @@ export default function QuickEditPlanningModal({
       setPaecConnection(s2.paecConnection || '');
       setErrorMsg(null);
     }
-  }, [content, isOpen]);
+  } else if (!isOpen && prevSync.isOpen) {
+    setPrevSync({ isOpen: false, content: prevSync.content });
+  }
 
   if (!isOpen) return null;
+
+  const semesterNumber = content?.sectionI?.semester;
+  const officialPeriod = getDefaultApplicationPeriod({ semester: semesterNumber });
+  const officialFechas = getDefaultFechasCortes({ semester: semesterNumber });
+  const cicloLabel = getCicloSemestreLabel({ semester: semesterNumber });
+
+  const handleApplyOfficialDates = () => {
+    setApplicationPeriod(officialPeriod);
+    setFechasCortes({ ...officialFechas });
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,6 +106,10 @@ export default function QuickEditPlanningModal({
     setErrorMsg(null);
 
     try {
+      const normalizedFechas = resolveFechasCortes(fechasCortes, {
+        semester: semesterNumber,
+        applicationPeriod: applicationPeriod.trim(),
+      });
       const updatedContent: GeneratedPlanningContent = {
         ...content,
         sectionI: {
@@ -83,6 +122,7 @@ export default function QuickEditPlanningModal({
           municipality: municipality.trim(),
           totalHours: typeof totalHours === 'number' ? totalHours : (Number(totalHours) || content.sectionI.totalHours),
           applicationPeriod: applicationPeriod.trim(),
+          fechasCortes: normalizedFechas,
           directorName: directorName.trim(),
           supervisorName: supervisorName.trim(),
         },
@@ -463,6 +503,117 @@ export default function QuickEditPlanningModal({
                         outline: 'none',
                       }}
                     />
+                  </div>
+                </div>
+
+                {/* Período y Fechas Oficiales de Cortes */}
+                <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.1)', paddingTop: '14px', marginTop: '4px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                    <span style={{ fontSize: '13px', fontWeight: 700, color: '#e2e8f0', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Calendar size={15} color="#60a5fa" /> Período y Fechas de Cortes ({cicloLabel}):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleApplyOfficialDates}
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        color: '#93c5fd',
+                        backgroundColor: 'rgba(59, 130, 246, 0.15)',
+                        border: '1px solid rgba(59, 130, 246, 0.35)',
+                        borderRadius: '6px',
+                        padding: '4px 10px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Usar fechas oficiales 2026–2027
+                    </button>
+                  </div>
+                  <div style={{ marginBottom: '12px' }}>
+                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#94a3b8' }}>
+                      Período de Aplicación:
+                    </label>
+                    <input
+                      type="text"
+                      value={applicationPeriod}
+                      onChange={(e) => setApplicationPeriod(e.target.value)}
+                      placeholder={officialPeriod}
+                      style={{
+                        width: '100%',
+                        padding: '8px 12px',
+                        backgroundColor: '#1e293b',
+                        border: '1px solid rgba(255, 255, 255, 0.15)',
+                        borderRadius: '8px',
+                        color: '#f8fafc',
+                        fontSize: '13px',
+                        outline: 'none',
+                      }}
+                    />
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#94a3b8' }}>
+                        1.ᵉʳ Corte:
+                      </label>
+                      <input
+                        type="text"
+                        value={fechasCortes.corte1}
+                        onChange={(e) => setFechasCortes((prev) => ({ ...prev, corte1: e.target.value }))}
+                        placeholder={officialFechas.corte1}
+                        style={{
+                          width: '100%',
+                          padding: '8px 10px',
+                          backgroundColor: '#1e293b',
+                          border: '1px solid rgba(255, 255, 255, 0.15)',
+                          borderRadius: '8px',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                          outline: 'none',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#94a3b8' }}>
+                        2.º Corte:
+                      </label>
+                      <input
+                        type="text"
+                        value={fechasCortes.corte2}
+                        onChange={(e) => setFechasCortes((prev) => ({ ...prev, corte2: e.target.value }))}
+                        placeholder={officialFechas.corte2}
+                        style={{
+                          width: '100%',
+                          padding: '8px 10px',
+                          backgroundColor: '#1e293b',
+                          border: '1px solid rgba(255, 255, 255, 0.15)',
+                          borderRadius: '8px',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                          outline: 'none',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#94a3b8' }}>
+                        3.ᵉʳ Corte:
+                      </label>
+                      <input
+                        type="text"
+                        value={fechasCortes.corte3}
+                        onChange={(e) => setFechasCortes((prev) => ({ ...prev, corte3: e.target.value }))}
+                        placeholder={officialFechas.corte3}
+                        style={{
+                          width: '100%',
+                          padding: '8px 10px',
+                          backgroundColor: '#1e293b',
+                          border: '1px solid rgba(255, 255, 255, 0.15)',
+                          borderRadius: '8px',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                          outline: 'none',
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
 

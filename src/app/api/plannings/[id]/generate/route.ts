@@ -25,7 +25,10 @@ import {
   enforceMinimumSecuenciaActivities,
 } from '@/lib/planning/progresiones-enforcer';
 import { resolverIdentidadEscolar } from '@/lib/school-identity';
-import { resolveFechasCortes } from '@/lib/fechas-cortes';
+import {
+  reconcileApplicationPeriodForSemester,
+  resolveFechasCortes,
+} from '@/lib/fechas-cortes';
 import { diversificarInstrumentosEvaluacion } from '@/lib/catalogo-instrumentos';
 import { resolveSemesterWeeks, resolveSessionsPerBlock, resolveWeeklyHours } from '@/lib/guide-engine/content-budget';
 import { enforceCanonicalCortesOnActivities } from '@/lib/curricular-blocks';
@@ -277,13 +280,27 @@ export async function POST(
               parsedContent.sectionI.paecOperationalActivity = existingSectionI.paecOperationalActivity;
             }
 
-            // Fechas oficiales de cortes: persistencia determinista (no dependen de la IA)
-            const fechasCortesPersistidas = context.fechasCortes
-              ? resolveFechasCortes(context.fechasCortes)
-              : (existingSectionI?.fechasCortes as FechasCortes | undefined);
-            if (fechasCortesPersistidas) {
-              parsedContent.sectionI.fechasCortes = fechasCortesPersistidas;
-            }
+            const resolvedSemester =
+              Number(planning.semester || existingSectionI?.semester || parsedContent.sectionI.semester) || 1;
+
+            // Período y fechas oficiales de cortes: persistencia determinista por semestre (A: 1°/3°/5°, B: 2°/4°/6°)
+            const effectiveApplicationPeriod = reconcileApplicationPeriodForSemester(
+              (context.applicationPeriod && context.applicationPeriod.trim()) ||
+                (typeof parsedContent.sectionI.applicationPeriod === 'string' && parsedContent.sectionI.applicationPeriod.trim()) ||
+                (typeof existingSectionI?.applicationPeriod === 'string' && existingSectionI.applicationPeriod.trim()) ||
+                '',
+              { semester: resolvedSemester }
+            );
+            parsedContent.sectionI.applicationPeriod = effectiveApplicationPeriod;
+
+            const fechasCortesPersistidas = resolveFechasCortes(
+              context.fechasCortes ?? (existingSectionI?.fechasCortes as FechasCortes | undefined),
+              {
+                semester: resolvedSemester,
+                applicationPeriod: effectiveApplicationPeriod,
+              }
+            );
+            parsedContent.sectionI.fechasCortes = fechasCortesPersistidas;
             if (!parsedContent.sectionI.teacherName) {
               if (context.teacherName) {
                 parsedContent.sectionI.teacherName = context.teacherName;
@@ -330,8 +347,6 @@ export async function POST(
               effectiveExtractedData.uacName ||
               officialProgram?.uac_name ||
               '';
-            const resolvedSemester =
-              Number(planning.semester || existingSectionI?.semester || parsedContent.sectionI.semester) || 1;
             const resolvedComponent =
               (typeof parsedContent.sectionI.component === 'string' && parsedContent.sectionI.component.trim()) ||
               (planning.component as string) ||
@@ -394,10 +409,7 @@ export async function POST(
                 'Grupo Único';
             }
             if (!parsedContent.sectionI.applicationPeriod) {
-              parsedContent.sectionI.applicationPeriod =
-                (context.applicationPeriod && context.applicationPeriod.trim()) ||
-                (typeof existingSectionI?.applicationPeriod === 'string' && existingSectionI.applicationPeriod.trim()) ||
-                'Semestre 2026-2027';
+              parsedContent.sectionI.applicationPeriod = effectiveApplicationPeriod;
             }
             if (!parsedContent.sectionI.schoolYear) {
               parsedContent.sectionI.schoolYear = '2026-2027';

@@ -7,7 +7,14 @@ import { buscarPlantelPorCct, buscarPlantelPorNombre } from '@/lib/catalogo-escu
 import { recomendarMetodologiaConDetalle } from '@/lib/recomendador-metodologia';
 import { selectPaecOperationalActivity } from '@/lib/paec-subject-matching';
 import { logger } from '@/lib/logger';
-import { resolveFechasCortes } from '@/lib/fechas-cortes';
+import {
+  getCicloSemestreLabel,
+  getDefaultApplicationPeriod,
+  getDefaultFechasCortes,
+  reconcileApplicationPeriodForSemester,
+  reconcileFechasCortesForSemester,
+  resolveFechasCortes,
+} from '@/lib/fechas-cortes';
 import { useLocalDraft } from '@/hooks/useLocalDraft';
 import {
   componerProductoIntegrador,
@@ -50,32 +57,61 @@ export default function StepContext({
   isSubmitting = false,
   submissionError = null,
 }: Props) {
-  const [form, setForm] = useState<TeacherContext>(() => ({
-    teacherName: initialContext?.teacherName || '',
-    directorName: initialContext?.directorName || '',
-    supervisorName: initialContext?.supervisorName || '',
-    schoolName: initialContext?.schoolName || '',
-    cct: initialContext?.cct || '',
-    schoolZone: initialContext?.schoolZone || '',
-    municipality: initialContext?.municipality || '',
-    state: initialContext?.state || 'Puebla',
-    region: initialContext?.region || '',
-    subsystem: initialContext?.subsystem || 'bge',
-    groupInfo: initialContext?.groupInfo || '',
-    applicationPeriod: initialContext?.applicationPeriod || '',
-    fechasCortes: resolveFechasCortes(initialContext?.fechasCortes),
-    paecProjectName: initialContext?.paecProjectName || '',
-    paecObjective: initialContext?.paecObjective || '',
-    paecProblem: initialContext?.paecProblem || '',
-    paecOperationalActivity: initialContext?.paecOperationalActivity || null,
-    paecOperationalActivities: initialContext?.paecOperationalActivities || undefined,
-    usePaecActivity: initialContext?.usePaecActivity !== false,
-    schoolResources: initialContext?.schoolResources || '',
-    studentContext: initialContext?.studentContext || '',
-    metodologiaActiva: initialContext?.metodologiaActiva,
-  }));
-
   const resolvedSemester = selectedSemester ?? (extractedData as { semester?: number }).semester;
+
+  const [form, setForm] = useState<TeacherContext>(() => {
+    const initialPeriod = reconcileApplicationPeriodForSemester(
+      initialContext?.applicationPeriod,
+      { semester: resolvedSemester }
+    );
+    return {
+      teacherName: initialContext?.teacherName || '',
+      directorName: initialContext?.directorName || '',
+      supervisorName: initialContext?.supervisorName || '',
+      schoolName: initialContext?.schoolName || '',
+      cct: initialContext?.cct || '',
+      schoolZone: initialContext?.schoolZone || '',
+      municipality: initialContext?.municipality || '',
+      state: initialContext?.state || 'Puebla',
+      region: initialContext?.region || '',
+      subsystem: initialContext?.subsystem || 'bge',
+      groupInfo: initialContext?.groupInfo || '',
+      applicationPeriod: initialPeriod,
+      fechasCortes: reconcileFechasCortesForSemester(initialContext?.fechasCortes, {
+        semester: resolvedSemester,
+        applicationPeriod: initialPeriod,
+      }),
+      paecProjectName: initialContext?.paecProjectName || '',
+      paecObjective: initialContext?.paecObjective || '',
+      paecProblem: initialContext?.paecProblem || '',
+      paecOperationalActivity: initialContext?.paecOperationalActivity || null,
+      paecOperationalActivities: initialContext?.paecOperationalActivities || undefined,
+      usePaecActivity: initialContext?.usePaecActivity !== false,
+      schoolResources: initialContext?.schoolResources || '',
+      studentContext: initialContext?.studentContext || '',
+      metodologiaActiva: initialContext?.metodologiaActiva,
+    };
+  });
+
+  const [syncedSemester, setSyncedSemester] = useState(resolvedSemester);
+  if (resolvedSemester !== syncedSemester) {
+    setSyncedSemester(resolvedSemester);
+    setForm((prev) => {
+      const nextPeriod = reconcileApplicationPeriodForSemester(prev.applicationPeriod, {
+        semester: resolvedSemester,
+      });
+      const nextFechas = reconcileFechasCortesForSemester(prev.fechasCortes, {
+        semester: resolvedSemester,
+        applicationPeriod: nextPeriod,
+      });
+      return {
+        ...prev,
+        applicationPeriod: nextPeriod,
+        fechasCortes: nextFechas,
+      };
+    });
+  }
+
   const draftKey = `planeacion-context-${(extractedData.uacName || 'sin-uac')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -83,8 +119,32 @@ export default function StepContext({
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')}-${resolvedSemester ?? 'sin-semestre'}`;
   const { restored: localDraftRestored, dismissRestore } = useLocalDraft<TeacherContext>(draftKey, form, {
-    onRestore: (draft) => setForm((prev) => ({ ...prev, ...draft })),
+    onRestore: (draft) =>
+      setForm((prev) => {
+        const nextPeriod = reconcileApplicationPeriodForSemester(
+          draft.applicationPeriod ?? prev.applicationPeriod,
+          { semester: resolvedSemester }
+        );
+        const nextFechas = reconcileFechasCortesForSemester(
+          draft.fechasCortes ?? prev.fechasCortes,
+          { semester: resolvedSemester, applicationPeriod: nextPeriod }
+        );
+        return {
+          ...prev,
+          ...draft,
+          applicationPeriod: nextPeriod,
+          fechasCortes: nextFechas,
+        };
+      }),
   });
+
+  const calendarOptions = {
+    semester: resolvedSemester,
+    applicationPeriod: form.applicationPeriod,
+  };
+  const officialPeriod = getDefaultApplicationPeriod(calendarOptions);
+  const officialFechasCortes = getDefaultFechasCortes(calendarOptions);
+  const cicloSemestreLabel = getCicloSemestreLabel(calendarOptions);
 
   const [paecLoading, setPaecLoading] = useState(false);
   const [, setPaecSuccess] = useState<boolean>(() => Boolean(initialContext?.paecProblem || initialContext?.paecProjectName));
@@ -315,7 +375,33 @@ export default function StepContext({
   const setFechaCorte = (corte: 'corte1' | 'corte2' | 'corte3', value: string) => {
     setForm(f => ({
       ...f,
-      fechasCortes: { ...(f.fechasCortes ?? resolveFechasCortes(null)), [corte]: value },
+      fechasCortes: {
+        ...(f.fechasCortes ?? resolveFechasCortes(null, { semester: resolvedSemester, applicationPeriod: f.applicationPeriod })),
+        [corte]: value,
+      },
+    }));
+  };
+
+  const handleApplicationPeriodChange = (value: string) => {
+    setForm(prev => {
+      if (resolvedSemester !== undefined && resolvedSemester !== null) {
+        return { ...prev, applicationPeriod: value };
+      }
+      return {
+        ...prev,
+        applicationPeriod: value,
+        fechasCortes: reconcileFechasCortesForSemester(prev.fechasCortes, {
+          applicationPeriod: value,
+        }),
+      };
+    });
+  };
+
+  const handleRestoreOfficialCalendar = () => {
+    setForm(prev => ({
+      ...prev,
+      applicationPeriod: officialPeriod,
+      fechasCortes: { ...officialFechasCortes },
     }));
   };
 
@@ -518,15 +604,60 @@ export default function StepContext({
                     <input
                       className="form-input"
                       autoComplete="off"
-                      placeholder="Ej: Agosto – Diciembre 2026"
+                      placeholder={`Ej: ${officialPeriod}`}
                       value={form.applicationPeriod || ''}
-                      onChange={e => set({ applicationPeriod: e.target.value })}
+                      onChange={e => handleApplicationPeriodChange(e.target.value)}
                     />
                   </div>
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Fechas oficiales de los cortes de evaluación</label>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                      marginBottom: '6px',
+                    }}
+                  >
+                    <label className="form-label" style={{ marginBottom: 0 }}>
+                      Fechas oficiales de los cortes de evaluación
+                    </label>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                      <span
+                        data-testid="ciclo-semestre-badge"
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          color: 'var(--c-text-muted)',
+                          background: 'rgba(59, 130, 246, 0.12)',
+                          border: '1px solid rgba(59, 130, 246, 0.28)',
+                          borderRadius: '999px',
+                          padding: '2px 10px',
+                        }}
+                      >
+                        Calendario 2026–2027 · {cicloSemestreLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleRestoreOfficialCalendar}
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          color: '#60a5fa',
+                          background: 'transparent',
+                          border: 'none',
+                          cursor: 'pointer',
+                          padding: 0,
+                          textDecoration: 'underline',
+                        }}
+                      >
+                        Restaurar oficiales
+                      </button>
+                    </div>
+                  </div>
                   <div className="form-row-3">
                     <div>
                       <label
@@ -548,7 +679,7 @@ export default function StepContext({
                         className="form-input"
                         autoComplete="off"
                         aria-label="Fechas del Corte 1"
-                        placeholder="Del 12 al 16 de octubre de 2026"
+                        placeholder={officialFechasCortes.corte1}
                         value={form.fechasCortes?.corte1 ?? ''}
                         onChange={e => setFechaCorte('corte1', e.target.value)}
                       />
@@ -573,7 +704,7 @@ export default function StepContext({
                         className="form-input"
                         autoComplete="off"
                         aria-label="Fechas del Corte 2"
-                        placeholder="Del 23 al 27 de noviembre de 2026"
+                        placeholder={officialFechasCortes.corte2}
                         value={form.fechasCortes?.corte2 ?? ''}
                         onChange={e => setFechaCorte('corte2', e.target.value)}
                       />
@@ -598,14 +729,14 @@ export default function StepContext({
                         className="form-input"
                         autoComplete="off"
                         aria-label="Fechas del Corte 3"
-                        placeholder="Del 25 al 29 de enero de 2027"
+                        placeholder={officialFechasCortes.corte3}
                         value={form.fechasCortes?.corte3 ?? ''}
                         onChange={e => setFechaCorte('corte3', e.target.value)}
                       />
                     </div>
                   </div>
                   <span className="form-hint">
-                    Se imprimen en la Sección II del documento y guían la dosificación de cada corte.
+                    Se asignan automáticamente según el semestre (A: 1.°, 3.°, 5.° · B: 2.°, 4.°, 6.°), se imprimen en la Sección II y guían la dosificación de cada corte.
                   </span>
                 </div>
 
