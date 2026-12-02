@@ -185,8 +185,52 @@ export interface SessionVisualSynthesis {
   };
 }
 
+/** Versión del contrato editorial de calidad semántica (`v2` legado vs `v3` con aplicación resuelta). */
+export type EditorialQualityContractVersion = 'v2' | 'v3';
+
+/** Estado de auditoría del juez IA adversarial (PR 4.7). */
+export type QualityJudgeStatus = 'not_required' | 'sampled' | 'judged' | 'failed';
+
+/** Caso real/situado resuelto (distinto al ejemplo resuelto) para Conexión con tu Comunidad (PAEC). */
+export interface AplicacionResuelta {
+  /** Caso contextualizado: actor, necesidad, datos/fuente y restricción concreta. */
+  planteamiento: string;
+  /** 3 pasos explícitos con desarrollo operativo, técnico o argumentativo. */
+  pasos: string[];
+  /** Decisión, respuesta o producto concreto obtenido. */
+  resultado: string;
+  /** Cómo se comprueba que el resultado es correcto y atiende la restricción. */
+  verificacion: string;
+}
+
+/** Auditoría de calidad persistida por sesión y cacheada por hash de contenido (PR 4.7). */
+export interface SessionQualityAudit {
+  contractVersion: EditorialQualityContractVersion;
+  contentHash: string;
+  passed: boolean;
+  score: number;
+  issues: string[];
+  judgeStatus: QualityJudgeStatus;
+  judgeModel?: string;
+  judgeScore?: number;
+  checkedAt: string;
+}
+
+/** Resumen de calidad persistido a nivel bloque en `ActiveWorkTextbook`. */
+export interface WorkbookQualitySummary {
+  contractVersion: EditorialQualityContractVersion;
+  passed: boolean;
+  score: number;
+  judgeStatus: QualityJudgeStatus;
+  auditedAt: string;
+  totalSessions: number;
+  sessionsWithAplicacionResuelta: number;
+}
+
 export interface SessionPlan {
   sessionNumber: number;
+  /** Versión del contrato de calidad (`'v2'` implícito si no existe; `'v3'` en generación nueva). */
+  contractVersion?: EditorialQualityContractVersion;
   /** "Lo que vas a aprender" — objetivo de aprendizaje del estudiante (1-2 frases). */
   objetivo: string;
   /** Motivación: caso real / historia detonadora contada AL estudiante. */
@@ -195,11 +239,13 @@ export interface SessionPlan {
   saberesPrevios: string;
   /** TEORÍA REAL: definiciones, fórmulas, explicación conceptual (varios párrafos). */
   contenido: string;
-  /** Ejemplo resuelto paso a paso CON NÚMEROS. */
+  /** Ejemplo resuelto paso a paso CON NÚMEROS o evidencia disciplinar. */
   ejemploResuelto: string;
-  /** Práctica: ejercicios concretos con datos y pista. */
+  /** Práctica: ejercicios concretos con datos y pista (solución solo docente). */
   practica: PracticaItem[];
-  /** Aplicación a la vida real del estudiante / avance del producto. */
+  /** Caso aplicado real resuelto (contrato v3; distinto al ejemplo resuelto). */
+  aplicacionResuelta?: AplicacionResuelta;
+  /** Aplicación "Tu turno": tarea breve con evidencia concreta para el estudiante. */
   aplicacion: string;
   /** Autoevaluación: preguntas o checklist de autorevisión. */
   autoevaluacion: string[];
@@ -209,6 +255,8 @@ export interface SessionPlan {
   productoIntegrador: string;
   /** Síntesis visual nativa generada por el LLM para 08_Presentaciones y 09_Infografías. */
   sintesisVisual?: SessionVisualSynthesis;
+  /** Resultado de auditoría de calidad semántica (gate determinista + juez si aplica). */
+  qualityAudit?: SessionQualityAudit;
   /** Marca interna: indica si el plan proviene de fallback/stub sintético en lugar de IA directa. */
   isFallback?: boolean;
 }
@@ -291,6 +339,10 @@ export interface ActiveWorkTextbook {
   blockIndex: number;
   blockName: string;
   version: number;
+  /** Versión del contrato de calidad editorial del bloque (`v2` si no está definido). */
+  contractVersion?: EditorialQualityContractVersion;
+  /** Resumen consolidado de auditoría semántica del bloque (PR 4.7). */
+  qualitySummary?: WorkbookQualitySummary;
   subsystem: 'bge' | 'bt' | string;
   methodology?: string;
   targetPages: number;

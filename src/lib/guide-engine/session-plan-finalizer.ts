@@ -1,9 +1,13 @@
 import {
-  fitPedagogicalText,
   hasDanglingEnding,
   repairDanglingEnding,
 } from '@/lib/editorial/pedagogical-text-fitter';
+import {
+  resolveSessionContractVersion,
+  validateAplicacionResueltaContract,
+} from '@/lib/editorial/student-content-model';
 import { countSessionPlanWords, type MissionBudget } from './content-budget';
+import { SESSION_PLAN_WORD_CONTRACT } from './writers/session-prompt-contract';
 import {
   evaluateQuality,
   hasCompleteWorkedExampleClosure,
@@ -16,7 +20,8 @@ type WriterType = WriterOutput['type'];
 
 /**
  * Error fail-closed cuando el cierre editorial detecta que el bloque permanece
- * debajo del mínimo de palabras objetivo (o sin práctica requerida).
+ * debajo del mínimo de palabras objetivo, sin las 2 prácticas requeridas o sin
+ * `aplicacionResuelta` válida en sesiones `v3`.
  */
 export class SessionFinalizationDeficitError extends Error {
   readonly totalWords: number;
@@ -24,14 +29,17 @@ export class SessionFinalizationDeficitError extends Error {
   readonly shortfallWords: number;
   readonly underTargetMissions: WriterType[];
   readonly sessionsWithoutPractice: number[];
+  readonly sessionsWithoutAplicacionResuelta: number[];
 
   constructor(params: {
     totalWords: number;
     targetMinWords: number;
     underTargetMissions: WriterType[];
     sessionsWithoutPractice: number[];
+    sessionsWithoutAplicacionResuelta?: number[];
   }) {
     const shortfallWords = Math.max(0, params.targetMinWords - params.totalWords);
+    const sessionsWithoutAplicacionResuelta = params.sessionsWithoutAplicacionResuelta ?? [];
     const details: string[] = [
       `[BlockIntegrity][SessionPlanFinalizer] Bloque por debajo del mínimo tras cierre editorial (${params.totalWords}/${params.targetMinWords} palabras; déficit: ${shortfallWords}).`,
     ];
@@ -39,7 +47,12 @@ export class SessionFinalizationDeficitError extends Error {
       details.push(`Misiones deficientes: ${params.underTargetMissions.join(', ')}.`);
     }
     if (params.sessionsWithoutPractice.length > 0) {
-      details.push(`Sesiones sin práctica: ${params.sessionsWithoutPractice.join(', ')}.`);
+      details.push(`Sesiones con práctica incompleta (< 2 ítems): ${params.sessionsWithoutPractice.join(', ')}.`);
+    }
+    if (sessionsWithoutAplicacionResuelta.length > 0) {
+      details.push(
+        `Sesiones v3 sin aplicacionResuelta válida: ${sessionsWithoutAplicacionResuelta.join(', ')}.`
+      );
     }
     super(details.join(' '));
     this.name = 'SessionFinalizationDeficitError';
@@ -48,6 +61,7 @@ export class SessionFinalizationDeficitError extends Error {
     this.shortfallWords = shortfallWords;
     this.underTargetMissions = params.underTargetMissions;
     this.sessionsWithoutPractice = params.sessionsWithoutPractice;
+    this.sessionsWithoutAplicacionResuelta = sessionsWithoutAplicacionResuelta;
   }
 }
 
@@ -60,23 +74,24 @@ function repairText(value: string | undefined | null): { value: string; repaired
     : { value: text, repaired: false };
 }
 
-function ensurePractice(plan: SessionPlan): boolean {
-  if (Array.isArray(plan.practica) && plan.practica.length > 0) return false;
-  const base = plan.aplicacion || plan.objetivo || plan.productoIntegrador;
-  if (!base || base.trim().length < 24) return false;
+/**
+ * Política anti-fallback (PR 4.7.1): JAMÁS sintetiza ejercicios ni pistas genéricas
+ * cuando falta `practica`. El contrato exige al menos 2 ejercicios completos por sesión;
+ * cualquier sesión con `< 2` prácticas se registra en `sessionsWithoutPractice`
+ * y bloquea el cierre cuando `failOnMissingPractice` está activo.
+ */
+function hasInsufficientPractice(plan: SessionPlan): boolean {
+  return !Array.isArray(plan.practica) || plan.practica.length < 2;
+}
 
-  const compactBase =
-    fitPedagogicalText(base, { maxChars: 220, maxWords: 34, role: 'problem', ensurePeriod: false }) ||
-    base;
-  const enunciado = `Resuelve una situación de tu entorno: ${compactBase.replace(/[.!?]+$/, '')}.`;
-  plan.practica = [
-    {
-      enunciado,
-      pista:
-        'Identifica los elementos clave de la situación, aplica el procedimiento o criterio pertinente y justifica tu resultado paso a paso.',
-    },
-  ];
-  return true;
+function hasInvalidAplicacionResuelta(plan: SessionPlan): boolean {
+  const { min, max } = SESSION_PLAN_WORD_CONTRACT.fields.aplicacionResuelta;
+  return (
+    validateAplicacionResueltaContract(plan, {
+      minWords: min,
+      maxWords: max,
+    }).length > 0
+  );
 }
 
 function finalizePlanText(plan: SessionPlan): number {
@@ -108,7 +123,7 @@ function finalizePlanText(plan: SessionPlan): number {
     (next) => {
       plan.contenido = next;
     },
-    (next) => !(wc(plan.contenido) >= 320 && wc(next) < 320)
+    (next) => !(wc(plan.contenido) >= 300 && wc(next) < 300)
   );
   repairField(
     plan.ejemploResuelto,
@@ -120,6 +135,24 @@ function finalizePlanText(plan: SessionPlan): number {
       (!hasCompleteWorkedExampleClosure(plan.ejemploResuelto || '') ||
         hasCompleteWorkedExampleClosure(next))
   );
+  if (plan.aplicacionResuelta) {
+    repairField(plan.aplicacionResuelta.planteamiento, (next) => {
+      if (plan.aplicacionResuelta) plan.aplicacionResuelta.planteamiento = next;
+    });
+    if (Array.isArray(plan.aplicacionResuelta.pasos)) {
+      plan.aplicacionResuelta.pasos = plan.aplicacionResuelta.pasos.map((step) => {
+        const res = repairText(step);
+        if (res.repaired) repaired++;
+        return res.value;
+      });
+    }
+    repairField(plan.aplicacionResuelta.resultado, (next) => {
+      if (plan.aplicacionResuelta) plan.aplicacionResuelta.resultado = next;
+    });
+    repairField(plan.aplicacionResuelta.verificacion, (next) => {
+      if (plan.aplicacionResuelta) plan.aplicacionResuelta.verificacion = next;
+    });
+  }
   repairField(plan.aplicacion, (next) => {
     plan.aplicacion = next;
   });
@@ -183,12 +216,14 @@ export interface FinalizeSessionPlansResult {
   withinTargetMin: boolean;
   underTargetMissions: WriterType[];
   sessionsWithoutPractice: number[];
+  sessionsWithoutAplicacionResuelta: number[];
 }
 
 /**
- * SSoT de cierre editorial: repara colas truncadas y garantiza que toda sesión
- * tenga práctica antes del gate. Emite telemetría explícita de déficit y lanza
- * `SessionFinalizationDeficitError` cuando `failOnDeficit` está activo.
+ * SSoT de cierre editorial: repara colas truncadas y verifica que toda sesión
+ * tenga >= 2 prácticas reales y (en contrato v3) `aplicacionResuelta` válida
+ * (sin rellenos sintéticos). Emite telemetría explícita de déficit y lanza
+ * `SessionFinalizationDeficitError` cuando el gate fail-closed está activo.
  */
 export function finalizeSessionPlans(params: {
   writerOutputs: WriterOutput[];
@@ -197,10 +232,13 @@ export function finalizeSessionPlans(params: {
   blockTargetMinWords?: number;
   failOnDeficit?: boolean;
   failOnMissingPractice?: boolean;
+  failOnMissingAplicacionResuelta?: boolean;
+  requireAplicacionResuelta?: boolean;
 }): FinalizeSessionPlansResult {
   let repairedFields = 0;
-  let addedPractices = 0;
+  const addedPractices = 0;
   const sessionsWithoutPractice: number[] = [];
+  const sessionsWithoutAplicacionResuelta: number[] = [];
 
   for (const output of params.writerOutputs) {
     const plans = output.section?.sessionPlans ?? [];
@@ -211,13 +249,17 @@ export function finalizeSessionPlans(params: {
     for (const plan of plans) {
       const beforeWords = countSessionPlanWords(plan);
       const repaired = finalizePlanText(plan);
-      const added = ensurePractice(plan);
-      if (!Array.isArray(plan.practica) || plan.practica.length === 0) {
+      if (hasInsufficientPractice(plan)) {
         sessionsWithoutPractice.push(plan.sessionNumber);
       }
-      if (repaired > 0 || added) {
+      const needsAppRes =
+        params.requireAplicacionResuelta === true ||
+        resolveSessionContractVersion(plan) === 'v3';
+      if (needsAppRes && hasInvalidAplicacionResuelta(plan)) {
+        sessionsWithoutAplicacionResuelta.push(plan.sessionNumber);
+      }
+      if (repaired > 0) {
         repairedFields += repaired;
-        addedPractices += added ? 1 : 0;
         outputChanged = true;
       }
       if (countSessionPlanWords(plan) !== beforeWords) outputChanged = true;
@@ -247,13 +289,16 @@ export function finalizeSessionPlans(params: {
 
   if (
     (params.failOnDeficit && !withinTargetMin) ||
-    (params.failOnMissingPractice && sessionsWithoutPractice.length > 0)
+    (params.failOnMissingPractice && sessionsWithoutPractice.length > 0) ||
+    ((params.failOnMissingAplicacionResuelta || params.failOnDeficit) &&
+      sessionsWithoutAplicacionResuelta.length > 0)
   ) {
     throw new SessionFinalizationDeficitError({
       totalWords,
       targetMinWords,
       underTargetMissions,
       sessionsWithoutPractice,
+      sessionsWithoutAplicacionResuelta,
     });
   }
 
@@ -265,5 +310,6 @@ export function finalizeSessionPlans(params: {
     withinTargetMin,
     underTargetMissions,
     sessionsWithoutPractice,
+    sessionsWithoutAplicacionResuelta,
   };
 }

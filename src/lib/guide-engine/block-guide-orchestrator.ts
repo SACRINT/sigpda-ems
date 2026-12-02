@@ -632,7 +632,7 @@ export async function generateBlockWorkTextbook(
         try {
           const deficit = Math.max(0, targetMin - currentWords);
           const expansionDirective = hasPlaceholderFailure
-            ? `[REQUISITO CRÍTICO ANTI-PLACEHOLDERS]: El borrador previo contenía marcadores incompletos o placeholders ([completar], [placeholder], [...], etc.). Redacta todos los campos íntegros y completos en español sin abreviaturas truncadas ni corchetes vacíos, respetando el Contrato Canónico V2 y al menos ${targetMin} palabras.`
+            ? `[REQUISITO CRÍTICO ANTI-PLACEHOLDERS]: El borrador previo contenía marcadores incompletos o placeholders ([completar], [placeholder], [...], etc.). Redacta todos los campos íntegros y completos en español sin abreviaturas truncadas ni corchetes vacíos, respetando el Contrato Canónico V3 y al menos ${targetMin} palabras.`
             : deficit > 0
               ? `[REQUISITO CRÍTICO DE EXPANSIÓN EDITORIAL]: El borrador previo tuvo ${currentWords} palabras y fue insuficiente para el presupuesto formal (faltan al menos ${deficit} palabras para el mínimo de ${targetMin}). Conserva la estructura del contrato canónico V2 y expande cada sesión con contenido teórico real, ejemplo resuelto completo, prácticas con solución y síntesis visual. Desarrolla las operaciones, fórmulas y criterios de verificación sin omitir pasos; prohíbe el relleno genérico, la repetición y las frases de transición vacías.`
               : undefined;
@@ -820,11 +820,13 @@ export async function generateBlockWorkTextbook(
     subsystem: curriculumContext.subsystem,
     blockTargetMinWords: budget.targetWords.min,
     failOnDeficit: true,
+    failOnMissingPractice: true,
+    failOnMissingAplicacionResuelta: true,
+    requireAplicacionResuelta: true,
   });
-  if (finalization.repairedFields > 0 || finalization.addedPractices > 0) {
+  if (finalization.repairedFields > 0) {
     logger.warn(
-      `[orchestrator] Cierre editorial determinista: ${finalization.repairedFields} campos reparados, ` +
-        `${finalization.addedPractices} prácticas completadas.`
+      `[orchestrator] Cierre editorial determinista: ${finalization.repairedFields} campos reparados.`
     );
     validation = validateBlockGuideQuality({
       writerOutputs,
@@ -863,6 +865,31 @@ export async function generateBlockWorkTextbook(
     throw new Error(
       `[BlockIntegrity] ProjectWriter no entregó projectSection para el bloque ${blockIndex} de "${planning.uacName}". ` +
         'No se persiste una plantilla genérica; reintente el bloque.'
+    );
+  }
+  const rawProjectPhases = projectOut.projectSection.phases;
+  if (!Array.isArray(rawProjectPhases) || rawProjectPhases.length === 0) {
+    throw new Error(
+      `[BlockIntegrity] ProjectWriter entregó phases ausente o vacío para el bloque ${blockIndex} de "${planning.uacName}". ` +
+        'No se persiste un proyecto sin fases; reintente el bloque.'
+    );
+  }
+  const invalidProjectPhases = rawProjectPhases
+    .map((ph, idx) => {
+      const hasTitle = Boolean(ph && typeof ph.title === 'string' && ph.title.trim().length >= 2);
+      const hasInstructions = Boolean(
+        ph && typeof ph.instructions === 'string' && ph.instructions.trim().length >= 3
+      );
+      if (hasTitle && hasInstructions) return null;
+      const label = hasTitle ? ph.title.trim() : `Fase #${(ph && ph.phaseNum) || idx + 1}`;
+      if (!hasTitle && !hasInstructions) return `${label} (sin title ni instructions)`;
+      return !hasTitle ? `${label} (sin title)` : `${label} (sin instructions)`;
+    })
+    .filter((entry): entry is string => entry !== null);
+  if (invalidProjectPhases.length > 0) {
+    throw new Error(
+      `[BlockIntegrity] ProjectWriter entregó fase(s) incompletas para el bloque ${blockIndex} de "${planning.uacName}" ` +
+        `(${invalidProjectPhases.join(', ')}). No se persiste un proyecto incompleto; reintente el bloque.`
     );
   }
   if (!evalOut.evaluationSection) {
@@ -1001,12 +1028,19 @@ export async function generateBlockWorkTextbook(
     );
   }
 
+  const blockContractVersion: ActiveWorkTextbook['contractVersion'] =
+    allSessionPlans.length > 0 &&
+    allSessionPlans.every((sp) => sp.contractVersion === 'v3' || Boolean(sp.aplicacionResuelta))
+      ? 'v3'
+      : 'v2';
+
   const activeWorkTextbook: ActiveWorkTextbook = {
     id: `wtb-${planningId}-b${blockIndex}`,
     planningId,
     blockIndex,
     blockName,
     version: 1, // saveBlockWorkbook se encargará de asignar la versión correlativa
+    contractVersion: blockContractVersion,
     subsystem: curriculumContext.subsystem,
     methodology: planningActivities?.methodology || planning.metodologiaActiva || undefined,
     targetPages: budget.targetPages.ideal,

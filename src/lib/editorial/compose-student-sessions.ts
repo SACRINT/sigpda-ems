@@ -17,9 +17,13 @@
 
 import { logger } from '@/lib/logger';
 import {
+  LegacyV2StudentSessionSchema,
   StudentSessionSchema,
   adaptSessionPlanToStudentSession,
   remapSessionReferencesDeep,
+  resolveSessionContractVersion,
+  resolveWorkbookContractVersion,
+  validateAplicacionResueltaContract,
   type StudentEvaluationSection,
   type StudentMissionFraming,
   type StudentProjectSection,
@@ -45,6 +49,52 @@ export interface DroppedSession {
   blockKey: string;
   sessionNumber: number;
   issues: string[];
+}
+
+/**
+ * Error fail-closed cuando el Proyecto Integrador carece de fases válidas o alguna fase
+ * omite `title` (≥2) o `instructions` (≥3). Prohíbe tanto inyectar texto genérico como
+ * filtrar/perder fases silenciosamente.
+ */
+export class InvalidProjectPhaseError extends Error {
+  readonly blockNumber: number;
+  readonly invalidPhaseTitles: string[];
+
+  constructor(blockNumber: number, invalidPhaseTitles: string[]) {
+    super(
+      `PROJECT_PHASE_INSTRUCTIONS_MISSING: Bloque ${blockNumber} contiene ${invalidPhaseTitles.length} fase(s) de proyecto inválidas o ausentes (${invalidPhaseTitles.join(', ')}).`,
+    );
+    this.name = 'InvalidProjectPhaseError';
+    this.blockNumber = blockNumber;
+    this.invalidPhaseTitles = invalidPhaseTitles;
+  }
+}
+
+/**
+ * Error tipado fail-closed (HTTP 422) cuando una exportación de un libro bajo contrato `v3`
+ * falla composición o presenta sesiones/fases descartadas. Los compiladores unificados PDF/DOCX
+ * JAMÁS deben tragar este error ni hacer fallback a renderizadores legados.
+ */
+export class V3ExportBlockedError extends Error {
+  readonly code = 'V3_QUALITY_INCOMPLETE' as const;
+  readonly statusCode = 422 as const;
+  readonly reason: string;
+  readonly dropped: DroppedSession[];
+
+  constructor(params: { reason: string; dropped: DroppedSession[]; message?: string }) {
+    const flatIssues = params.dropped.flatMap((d) =>
+      d.issues.map((issue) => `${d.blockKey} S${d.sessionNumber}: ${issue}`),
+    );
+    super(
+      params.message ||
+        `V3_QUALITY_INCOMPLETE: Exportación bloqueada (${params.reason}). ${
+          flatIssues.length > 0 ? flatIssues.slice(0, 5).join(' | ') : 'Sin sesiones válidas para exportar.'
+        }`,
+    );
+    this.name = 'V3ExportBlockedError';
+    this.reason = params.reason;
+    this.dropped = params.dropped;
+  }
 }
 
 export interface ComposedStudentSessions {
@@ -73,12 +123,13 @@ const MISSION_STAGE_LABELS = [
 
 interface RawWorkbookLike {
   blockName?: string;
+  contractVersion?: string;
   missions?: Array<Partial<MissionSection> & { sessionPlans?: SessionPlan[] }>;
   projectSection?: ProjectSection;
   evaluationSection?: EvaluationSection;
 }
 
-function adaptProjectSection(
+export function adaptProjectSection(
   raw: ProjectSection,
   blockNumber: number,
   blockName: string,
@@ -89,6 +140,34 @@ function adaptProjectSection(
   const communityUtility = (clean.communityUtility || '').trim();
   if (artifactName.length < 3 || communityUtility.length < 5) return null;
 
+  // Fail-closed (PR 4.7.1): validar TODAS las fases antes de mapear; jamás filtrar
+  // silenciosamente fases sin título ni aceptar `phases` ausente o vacío.
+  if (!Array.isArray(clean.phases) || clean.phases.length === 0) {
+    throw new InvalidProjectPhaseError(blockNumber, ['phases ausente o vacío']);
+  }
+
+  const invalidPhaseDetails: string[] = [];
+  for (let idx = 0; idx < clean.phases.length; idx++) {
+    const ph = clean.phases[idx];
+    const hasTitle = Boolean(ph && typeof ph.title === 'string' && ph.title.trim().length >= 2);
+    const hasInstructions = Boolean(
+      ph && typeof ph.instructions === 'string' && ph.instructions.trim().length >= 3,
+    );
+    const label = hasTitle
+      ? ph.title.trim()
+      : `Fase #${(ph && Number(ph.phaseNum)) || idx + 1}`;
+    if (!hasTitle && !hasInstructions) {
+      invalidPhaseDetails.push(`${label} (sin title ni instructions)`);
+    } else if (!hasTitle) {
+      invalidPhaseDetails.push(`${label} (sin title)`);
+    } else if (!hasInstructions) {
+      invalidPhaseDetails.push(`${label} (sin instructions)`);
+    }
+  }
+  if (invalidPhaseDetails.length > 0) {
+    throw new InvalidProjectPhaseError(blockNumber, invalidPhaseDetails);
+  }
+
   return {
     blockNumber,
     blockName: blockName || `Bloque ${blockNumber}`,
@@ -98,17 +177,13 @@ function adaptProjectSection(
     requiredMaterials: Array.isArray(clean.requiredMaterials)
       ? clean.requiredMaterials.filter((m) => typeof m === 'string' && m.trim().length > 0)
       : [],
-    phases: Array.isArray(clean.phases)
-      ? clean.phases
-          .filter((ph) => ph && typeof ph.title === 'string' && ph.title.trim().length >= 2)
-          .map((ph, idx) => ({
-            phaseNum: ph.phaseNum || idx + 1,
-            title: ph.title.trim(),
-            allocatedHours: Number(ph.allocatedHours) || 0,
-            deliverables: Array.isArray(ph.deliverables) ? ph.deliverables.filter(Boolean) : [],
-            instructions: (ph.instructions || 'Ejecuta esta fase registrando evidencias en tu bitácora.').trim(),
-          }))
-      : [],
+    phases: clean.phases.map((ph, idx) => ({
+      phaseNum: ph.phaseNum || idx + 1,
+      title: ph.title.trim(),
+      allocatedHours: Number(ph.allocatedHours) || 0,
+      deliverables: Array.isArray(ph.deliverables) ? ph.deliverables.filter(Boolean) : [],
+      instructions: ph.instructions.trim(),
+    })),
     technicalSpecs: Array.isArray(clean.technicalSpecs) ? clean.technicalSpecs.filter(Boolean) : [],
     acceptanceCriteria: Array.isArray(clean.acceptanceCriteria) ? clean.acceptanceCriteria.filter(Boolean) : [],
     ...(clean.registrationFormat ? { registrationFormat: clean.registrationFormat } : {}),
@@ -213,6 +288,7 @@ export function composeStudentSessionsFromWorkbooks(
     blockKey: string;
     blockIndex: number;
     missionPos: number;
+    blockContractVersion: 'v2' | 'v3';
     plan: SessionPlan;
   }> = [];
   const blocksPresent: number[] = [];
@@ -222,6 +298,7 @@ export function composeStudentSessionsFromWorkbooks(
     const current = workbooks[key]?.current;
     const rawMissions = Array.isArray(current?.missions) ? current!.missions : [];
     const blockIndex = Number(key.slice('block_'.length));
+    const blockContractVersion = resolveWorkbookContractVersion(current);
 
     const blockPlans: Array<{ missionPos: number; plan: SessionPlan }> = [];
     rawMissions.forEach((mission, mIdx) => {
@@ -238,7 +315,13 @@ export function composeStudentSessionsFromWorkbooks(
 
     blockPlans.sort((a, b) => (a.plan?.sessionNumber || 0) - (b.plan?.sessionNumber || 0));
     for (const item of blockPlans) {
-      plans.push({ blockKey: key, blockIndex, missionPos: item.missionPos, plan: item.plan });
+      plans.push({
+        blockKey: key,
+        blockIndex,
+        missionPos: item.missionPos,
+        blockContractVersion,
+        plan: item.plan,
+      });
     }
   }
 
@@ -250,7 +333,7 @@ export function composeStudentSessionsFromWorkbooks(
   const dropped: DroppedSession[] = [];
   let padded = 0;
 
-  for (const { blockKey, blockIndex, missionPos, plan } of plans) {
+  for (const { blockKey, blockIndex, missionPos, blockContractVersion, plan } of plans) {
     const prepared = enforceEditorialSoftMinimums(plan);
     if (prepared !== plan) padded++;
 
@@ -264,15 +347,65 @@ export function composeStudentSessionsFromWorkbooks(
       continue;
     }
 
+    // Anti-downgrade v3 → v2: si el bloque es v3 O la sesión declara v3 / incluye
+    // `aplicacionResuelta` (aunque falte `contractVersion`), se exige contrato v3 completo
+    // (esquema + 100–140 palabras + Jaccard < 0.5). Las sesiones v2 puras siguen pasando.
+    const effectiveContractVersion =
+      blockContractVersion === 'v3' ? 'v3' : resolveSessionContractVersion(prepared);
+    if (effectiveContractVersion === 'v3') {
+      const appResolvedIssues = validateAplicacionResueltaContract(prepared);
+      if (appResolvedIssues.length > 0) {
+        dropped.push({
+          blockKey,
+          sessionNumber: plan?.sessionNumber ?? -1,
+          issues: [
+            `V3_QUALITY_INCOMPLETE: aplicacionResuelta ausente o inválida (${appResolvedIssues.join('; ')})`,
+          ],
+        });
+        continue;
+      }
+    }
+
+    const planForAdapt =
+      effectiveContractVersion === 'v3' && prepared.contractVersion !== 'v3'
+        ? { ...prepared, contractVersion: 'v3' as const }
+        : prepared;
+
     try {
-      const parsed = StudentSessionSchema.safeParse(
-        adaptSessionPlanToStudentSession(prepared, undefined, {
-          uacName: rawPlanning.uac_name || undefined,
-        }),
-      );
+      const adapted = adaptSessionPlanToStudentSession(planForAdapt, undefined, {
+        uacName: rawPlanning.uac_name || undefined,
+      });
+      const parsed = StudentSessionSchema.safeParse(adapted);
       if (parsed.success) {
         validEntries.push({ blockIndex, missionPos, session: parsed.data });
       } else {
+        // Excepción explícita y auditable SOLO para libros legacy v2 ya persistidos
+        // cuyo único defecto es `ejemploResuelto.pasos` con < 2 pasos reales (sin relleno sintético).
+        const onlyLegacyExampleStepCount =
+          effectiveContractVersion === 'v2' &&
+          parsed.error.issues.length > 0 &&
+          parsed.error.issues.every(
+            (issue) =>
+              issue.path.length === 2 &&
+              issue.path[0] === 'ejemploResuelto' &&
+              issue.path[1] === 'pasos' &&
+              issue.code === 'too_small',
+          );
+        if (onlyLegacyExampleStepCount) {
+          const legacyParsed = LegacyV2StudentSessionSchema.safeParse(adapted);
+          if (legacyParsed.success) {
+            logger.warn(
+              '[editorial/compose] Excepción explícita legacy v2 aplicada en ejemploResuelto (< 2 pasos reales, sin relleno sintético):',
+              {
+                blockKey,
+                sessionNumber: plan?.sessionNumber ?? -1,
+                pasosCount: legacyParsed.data.ejemploResuelto.pasos.length,
+              },
+            );
+            validEntries.push({ blockIndex, missionPos, session: legacyParsed.data });
+            continue;
+          }
+        }
         dropped.push({
           blockKey,
           sessionNumber: plan?.sessionNumber ?? -1,
@@ -292,12 +425,6 @@ export function composeStudentSessionsFromWorkbooks(
     }
   }
 
-  if (dropped.length > 0) {
-    logger.error('[editorial/compose] Sesiones con contenido DURAMENTE inválido (la exportación se abortará con 422):', {
-      dropped: dropped.map((d) => `${d.blockKey} sesión local ${d.sessionNumber}`),
-      issues: dropped.map((d) => ({ session: d.sessionNumber, issues: d.issues })),
-    });
-  }
   if (padded > 0) {
     logger.warn('[editorial/compose] Red de seguridad determinista aplicada (campos blandos reparados):', {
       padded,
@@ -397,13 +524,31 @@ export function composeStudentSessionsFromWorkbooks(
     const blockName = wb.blockName || `Bloque ${blockNumber}`;
 
     if (wb.projectSection) {
-      const adaptedProj = adaptProjectSection(wb.projectSection, blockNumber, blockName, afterSession);
-      if (adaptedProj) projectSections.push(adaptedProj);
+      try {
+        const adaptedProj = adaptProjectSection(wb.projectSection, blockNumber, blockName, afterSession);
+        if (adaptedProj) projectSections.push(adaptedProj);
+      } catch (error) {
+        dropped.push({
+          blockKey: `block_${blockIndex}`,
+          sessionNumber: afterSession,
+          issues: [error instanceof Error ? error.message : String(error)],
+        });
+      }
     }
     if (wb.evaluationSection) {
       const adaptedEval = adaptEvaluationSection(wb.evaluationSection, blockNumber, blockName, afterSession);
       if (adaptedEval) evaluationSections.push(adaptedEval);
     }
+  }
+
+  if (dropped.length > 0) {
+    logger.error(
+      '[editorial/compose] Sesiones o fases de proyecto con contenido DURAMENTE inválido (la exportación se abortará con 422):',
+      {
+        dropped: dropped.map((d) => `${d.blockKey} sesión local ${d.sessionNumber}`),
+        issues: dropped.map((d) => ({ session: d.sessionNumber, issues: d.issues })),
+      },
+    );
   }
 
   return {

@@ -113,7 +113,7 @@ Sesiones faltantes: ${missingSessions.join(', ')}.
 Genera EXACTAMENTE un plan por cada sesión faltante (${missingSessions.join(', ')}), sin omitir ninguna y sin duplicar las ya cubiertas. Cada plan debe conservar la misma estructura, campos y profundidad que este plan de ejemplo:
 ${examplePlan}
 
-Requisitos por plan (${SESSION_PLAN_WORD_CONTRACT.targetMin} a ${SESSION_PLAN_WORD_CONTRACT.targetMax} palabras): contenido teórico real de ${SESSION_PLAN_WORD_CONTRACT.fields.contenido.min} a ${SESSION_PLAN_WORD_CONTRACT.fields.contenido.max} palabras en 3 párrafos; ejemplo resuelto de ${SESSION_PLAN_WORD_CONTRACT.fields.ejemploResuelto.min} a ${SESSION_PLAN_WORD_CONTRACT.fields.ejemploResuelto.max} palabras con 4 pasos separados por salto de línea; 2 prácticas autocontenidas con datos o caso verificable, consigna, pista y solución; aplicación, autoevaluación, recursos y sintesisVisual completo. No uses marcadores ni puntos suspensivos.
+Requisitos por plan (${SESSION_PLAN_WORD_CONTRACT.targetMin} a ${SESSION_PLAN_WORD_CONTRACT.targetMax} palabras, contrato v3): contenido teórico real de ${SESSION_PLAN_WORD_CONTRACT.fields.contenido.min} a ${SESSION_PLAN_WORD_CONTRACT.fields.contenido.max} palabras en 3 párrafos densos; ejemplo resuelto de ${SESSION_PLAN_WORD_CONTRACT.fields.ejemploResuelto.min} a ${SESSION_PLAN_WORD_CONTRACT.fields.ejemploResuelto.max} palabras con 4 pasos separados por salto de línea; aplicacionResuelta de ${SESSION_PLAN_WORD_CONTRACT.fields.aplicacionResuelta.min} a ${SESSION_PLAN_WORD_CONTRACT.fields.aplicacionResuelta.max} palabras sobre un CASO DISTINTO al ejemplo resuelto (planteamiento, 3 pasos, resultado, verificacion); 2 prácticas progresivas (Ejercicio 1 100% autocontenido y resoluble en cuaderno; Ejercicio 2 de transferencia/análisis/evaluación/creación con criterio verificable), con pista y solución docente de 3 a 5 pasos; aplicación ("Tu turno") con entregable observable, autoevaluación, recursos y sintesisVisual completo. No uses marcadores ni puntos suspensivos.
 Devuelve EXCLUSIVAMENTE un objeto JSON válido con la forma {"sessionPlans": [ ... ]} que contenga únicamente las sesiones faltantes.`;
 
   const raw = await generateWithRotation(
@@ -123,7 +123,7 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con la forma {"sessionPlans": [ .
     false,
     {
       jsonMode: true,
-      maxTokens: 16384,
+      maxTokens: 20480,
       timeoutMs: 85000,
       remainingBudgetMs: params.remainingBudgetMs,
       signal: params.signal,

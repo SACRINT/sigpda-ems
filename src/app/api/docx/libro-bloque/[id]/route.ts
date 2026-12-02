@@ -3,6 +3,7 @@ import { shortSubjectCode } from '@/lib/short-filename';
 import { auth } from '@/lib/auth';
 import { getPlanningById, getBlockWorkbook, getTeacherByEmail } from '@/lib/db';
 import { compileUnifiedEditorialDocx } from '@/lib/editorial/unified-editorial-docx-renderer';
+import { V3ExportBlockedError } from '@/lib/editorial/compose-student-sessions';
 import type { Planning } from '@/types/planning';
 
 import { logger } from '@/lib/logger';
@@ -92,6 +93,17 @@ export async function GET(
       },
     });
   } catch (error: unknown) {
+    if (error instanceof V3ExportBlockedError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          reason: error.reason,
+          dropped: error.dropped,
+        },
+        { status: 422 }
+      );
+    }
     logger.error('[GET /api/docx/libro-bloque/[id]] Error:', error);
     const message = error instanceof Error ? error.message : 'Error al descargar el libro DOCX';
     return NextResponse.json(

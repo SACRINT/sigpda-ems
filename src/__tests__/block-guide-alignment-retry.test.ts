@@ -138,13 +138,27 @@ const validationOk: QualityValidatorOutput = {
 function makeSection(content: string, sessions: number[] = [1], wordCount = 1800): MissionSection {
   const sessionPlans = sessions.map((s) => ({
     sessionNumber: s,
+    contractVersion: 'v3' as const,
     objetivo: `Objetivo sesión ${s}: ${content}`,
     motivacion: `Motivación sesión ${s}: ${content}`,
     saberesPrevios: `Saberes previos: ${content}`,
     contenido: `Contenido desarrollado: ${content} `.repeat(5),
     ejemploResuelto: `Ejemplo resuelto: ${content}`,
-    practica: [{ enunciado: `Práctica guiada: ${content}`, pista: 'Pista' }],
+    practica: [
+      { enunciado: `Práctica guiada 1: ${content}`, pista: 'Pista 1' },
+      { enunciado: `Práctica guiada 2: ${content}`, pista: 'Pista 2' },
+    ],
     aplicacion: `Aplicación situada: ${content}`,
+    aplicacionResuelta: {
+      planteamiento: `En el laboratorio escolar, el equipo de la sesión ${s} aplica lo estudiado en una medición real vinculada con el proyecto comunitario.`,
+      pasos: [
+        'Selecciona las variables clave, prepara el instrumento correspondiente y captura tres registros ordenados en la bitácora de campo.',
+        'Organiza los registros en una tabla comparativa, calcula la variación observada y contrasta cada dato con el criterio técnico.',
+        'Documenta el ajuste recomendado en el cuaderno del producto integrador para mejorar el prototipo en la siguiente prueba.',
+      ],
+      resultado: `Se incorpora al portafolio comunitario la evidencia validada de la sesión ${s} con datos medibles y conclusiones claras.`,
+      verificacion: 'Comprueba que las unidades sean consistentes, que el cálculo no omita pasos y que la conclusión derive del registro.',
+    },
     autoevaluacion: ['¿Autoevaluación 1?', '¿Autoevaluación 2?'],
     recursos: [{ titulo: 'Recurso didáctico', url: 'https://ejemplo.edu.mx', tipo: 'web' as const }],
     productoIntegrador: `Evidencia de sesión ${s}`,

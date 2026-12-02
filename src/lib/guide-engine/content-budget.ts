@@ -5,8 +5,9 @@
  * Motor de calibración de presupuesto editorial por sesiones de aprendizaje.
  * Reemplaza metas arbitrarias o fijas por un modelo pedagógico proporcional:
  * - sessionsPerBlock = weeklyHours × 6 (semanas por bloque curricular)
- * - targetPagesPerSession = 2.5 a 2.78 páginas (~45–50 págs / 18 sesiones)
- * - targetWordsPerSession = 1,125 a 1,250 palabras (a razón de 450 palabras/página)
+ * - targetPagesPerSession = 2.5 a 3.11 páginas (~45–56 págs / 18 sesiones)
+ * - targetWordsPerSession = 1,125 a 1,400 palabras (a razón de 450 palabras/página;
+ *   techo ampliado en Contrato Editorial v3 para incluir aplicacionResuelta sin recortar profundidad)
  */
 
 import { logger } from '@/lib/logger';
@@ -53,11 +54,11 @@ export function resolveSessionsPerBlock(weeklyHoursInput: number): number {
   return SESSIONS_PER_BLOCK_BY_WEEKLY_HOURS[weeklyHours] ?? weeklyHours * WEEKS_PER_BLOCK;
 }
 
-export const MIN_PAGES_PER_SESSION = 2.5;
-export const MAX_PAGES_PER_SESSION = 50 / 18; // ~2.7777778 (18 sesiones = 50 páginas)
-
 export const MIN_WORDS_PER_SESSION = 1125; // 2.5 * 450
-export const MAX_WORDS_PER_SESSION = 1250; // (50 / 18) * 450 = 1250
+export const MAX_WORDS_PER_SESSION = 1400; // Techo v3 (PR 4.7.1): admite aplicacionResuelta sin recortar profundidad
+
+export const MIN_PAGES_PER_SESSION = 2.5;
+export const MAX_PAGES_PER_SESSION = MAX_WORDS_PER_SESSION / WORDS_PER_PAGE; // ~3.1111 (18 sesiones = 56 páginas)
 
 export interface MissionBudget {
   targetWords: {
@@ -209,10 +210,10 @@ export function resolveWeeklyHours(
 
 /**
  * Calcula el presupuesto formal de una misión didáctica individual a partir de sus sesiones reales.
- * Fórmula unificada de la Fase P3.1:
+ * Fórmula unificada (actualizada en PR 4.7.1 para Contrato Editorial v3):
  * - minWords = S * 1,125
- * - idealWords = S * 1,188
- * - maxWords = S * 1,250
+ * - idealWords = S * 1,263 (promedio de [min, max])
+ * - maxWords = S * 1,400
  */
 export function computeMissionBudget(sessionCountInput: number): MissionBudget {
   const sessionsCount = Math.max(1, Math.round(sessionCountInput));
@@ -324,6 +325,12 @@ export function countSessionPlanWords(plan: {
   saberesPrevios?: string;
   contenido?: string;
   ejemploResuelto?: string;
+  aplicacionResuelta?: {
+    planteamiento?: string;
+    pasos?: string[];
+    resultado?: string;
+    verificacion?: string;
+  };
   practica?: Array<{ enunciado?: string; pista?: string; solucion?: string[] | string }>;
   aplicacion?: string;
   autoevaluacion?: string[];
@@ -344,6 +351,14 @@ export function countSessionPlanWords(plan: {
   if (!plan) return 0;
 
   const visual = plan.sintesisVisual;
+  const aplicacionResueltaParts = plan.aplicacionResuelta
+    ? [
+        plan.aplicacionResuelta.planteamiento || '',
+        ...(plan.aplicacionResuelta.pasos || []),
+        plan.aplicacionResuelta.resultado || '',
+        plan.aplicacionResuelta.verificacion || '',
+      ]
+    : [];
   const practicaParts = (plan.practica || []).flatMap((p) => [
     p.enunciado || '',
     p.pista || '',
@@ -369,6 +384,7 @@ export function countSessionPlanWords(plan: {
     plan.saberesPrevios || '',
     plan.contenido || '',
     plan.ejemploResuelto || '',
+    ...aplicacionResueltaParts,
     ...practicaParts,
     plan.aplicacion || '',
     ...(plan.autoevaluacion || []),

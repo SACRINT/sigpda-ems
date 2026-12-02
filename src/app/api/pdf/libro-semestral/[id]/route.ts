@@ -3,6 +3,7 @@ import { shortSubjectCode } from '@/lib/short-filename';
 import { auth } from '@/lib/auth';
 import { getPlanningById, getTeacherByEmail } from '@/lib/db';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
+import { V3ExportBlockedError } from '@/lib/editorial/compose-student-sessions';
 import { QuotaExceededError } from '@/lib/platform/usage-quota-guard';
 import type { Planning } from '@/types/planning';
 
@@ -83,6 +84,17 @@ export async function GET(
       },
     });
   } catch (error: unknown) {
+    if (error instanceof V3ExportBlockedError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          reason: error.reason,
+          dropped: error.dropped,
+        },
+        { status: 422 }
+      );
+    }
     if (error instanceof QuotaExceededError) {
       return NextResponse.json(
         { error: error.message, code: error.code },

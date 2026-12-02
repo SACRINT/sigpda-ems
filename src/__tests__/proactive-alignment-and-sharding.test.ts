@@ -23,16 +23,27 @@ const para = (n: number) => `${words(n)}.`;
 function makeDensePlan(n: number, extraText = '') {
   return {
     sessionNumber: n,
+    contractVersion: 'v3' as const,
     objetivo: `Lo que vas a aprender en la sesión ${n} ${extraText}`,
     motivacion: words(90),
     saberesPrevios: words(60),
     contenido: [para(160), para(160), `${words(160)} ${extraText}.`].join('\n\n'),
     ejemploResuelto: `Planteamiento: ${words(60)}\nPaso 1: ${words(70)}\nPaso 2: ${words(70)}\nPaso 3: ${words(70)}\nPaso 4: ${words(70)}\nConclusión: x = 7.`,
     practica: [
-      { enunciado: `${words(70)} Calcula el valor de x.`, pista: words(35), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
-      { enunciado: `${words(70)} Determina el resultado del caso.`, pista: words(35), solucion: ['Paso 1: x', 'Respuesta final: z'] },
+      { enunciado: `${words(55)} Calcula el valor de x.`, pista: words(35), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
+      { enunciado: `${words(55)} Determina el resultado del caso.`, pista: words(35), solucion: ['Paso 1: x', 'Respuesta final: z'] },
     ],
     aplicacion: words(90),
+    aplicacionResuelta: {
+      planteamiento: `En el invernadero escolar, un equipo de la sesión ${n} evalúa la pérdida nocturna de calor para proponer un recubrimiento térmico sostenible.`,
+      pasos: [
+        'Mide la temperatura interior y exterior durante tres horas consecutivas usando el sensor digital y anota cada lectura en grados Celsius.',
+        'Calcula el gradiente térmico medio y aplica la ley de Fourier para estimar el flujo energético a través de la cubierta actual.',
+        'Compara dos materiales aislantes disponibles en la comunidad y elige la alternativa que reduce pérdidas sin elevar el costo escolar.',
+      ],
+      resultado: `La cubierta propuesta disminuye la pérdida térmica nocturna en el invernadero y fortalece el producto integrador del bloque.`,
+      verificacion: 'Revisa que las conversiones de unidades en el Sistema Internacional sean consistentes y que el flujo calculado coincida con la tendencia medida.',
+    },
     autoevaluacion: ['¿Puedo explicar el concepto central?', '¿Logré la práctica sin mirar?'],
     recursos: [{ titulo: 'Video educativo', url: 'https://www.youtube.com/results?search_query=x', tipo: 'video' }],
     productoIntegrador: words(70),

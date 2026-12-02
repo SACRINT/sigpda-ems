@@ -19,9 +19,11 @@ import type { SessionPlan } from '@/types/work-textbook';
 import { countSessionPlanWords } from '../content-budget';
 import { buildPlanningAlignmentPrompt } from './planning-alignment-prompt';
 import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
+import { validateAplicacionResueltaContract } from '@/lib/editorial/student-content-model';
 import {
   buildCanonicalSessionPlanInstructions,
   buildCanonicalSessionPlanJsonExample,
+  computeSessionPlanContractMinWords,
   SESSION_PLAN_WORD_CONTRACT,
 } from './session-prompt-contract';
 import { isTransientCapacityError, runScheduled } from '../writer-scheduler';
@@ -47,8 +49,8 @@ export function resolvePackSize(): number {
   return 3;
 }
 
-/** ~3 sesiones × ~1,150 palabras en JSON + sintesisVisual: holgura amplia para evitar compresión de salida. */
-export const SESSION_PACK_MAX_TOKENS = 16384;
+/** ~3 sesiones × ~1,280 palabras en JSON + aplicacionResuelta + sintesisVisual: holgura v3 para evitar truncamiento. */
+export const SESSION_PACK_MAX_TOKENS = 20480;
 export const SESSION_PACK_TIMEOUT_MS = 75_000;
 const PACK_ATTEMPTS = 2;
 
@@ -82,12 +84,18 @@ export interface DensityThresholds {
   minEjemploSteps: number;
   minPractica: number;
   minPracticaEnunciadoWords: number;
-  /** Palabras totales mínimas del plan (ver `sessionPlanWordTarget`). */
+  maxPracticaEnunciadoWords?: number;
+  minAplicacionWords: number;
+  /** Palabras totales mínimas del plan (siempre >= suma de mínimos del contrato: 1,151). */
   minTotalWords: number;
   /** Exigir dígito o '=' en el cierre del ejemplo (familias cuantitativas). */
   requireNumericExample?: boolean;
-  /** Exigir objeto `sintesisVisual` completo (V2) para alimentar 08_Presentaciones y 09_Infografías. */
+  /** Exigir objeto `sintesisVisual` completo (V2/V3) para alimentar 08_Presentaciones y 09_Infografías. */
   requireVisualSynthesis?: boolean;
+  /** Exigir objeto `aplicacionResuelta` válido (contrato V3: 3 pasos, 100–140 palabras, caso distinto). */
+  requireAplicacionResuelta?: boolean;
+  minAplicacionResueltaWords?: number;
+  maxAplicacionResueltaWords?: number;
 }
 
 export interface DensityReport {
@@ -100,7 +108,7 @@ const wordCount = (s: string | undefined): number => (s ? s.split(/\s+/).filter(
 
 /**
  * Objetivo de palabras por plan derivado del presupuesto de la misión (SSoT: `SESSION_PLAN_WORD_CONTRACT`).
- * Alinea el objetivo de los writers con el contrato canónico V2 (1,120–1,250 palabras/sesión)
+ * Alinea el objetivo de los writers con el contrato canónico V3 (1,160–1,400 palabras/sesión)
  * reservando ~6% para narrativa de la misión y escalando con el presupuesto si éste supera el estándar.
  */
 export function sessionPlanWordTarget(idealWordsForMission: number, sessionCount: number): number {
@@ -109,28 +117,60 @@ export function sessionPlanWordTarget(idealWordsForMission: number, sessionCount
 }
 
 /**
- * Umbrales de densidad alineados con `SESSION_PLAN_WORD_CONTRACT` (sin tope artificial en 720):
- * - `minTotalWords`: ~89.5% del objetivo por sesión (≈1,002 palabras cuando target = 1,120).
- * - `minContenidoWords`: 320 (exacto al piso del contrato).
- * - `minEjemploWords`: 220 (exacto al piso del contrato).
+ * Umbrales de densidad alineados 1:1 con `SESSION_PLAN_WORD_CONTRACT` (Contrato Editorial V3):
+ * - `minTotalWords`: >= suma exacta de mínimos del contrato (1,151 palabras) y escala monotónicamente con `targetWordsPerPlan`.
+ * - `minContenidoWords`: 300 (piso duro v3).
+ * - `minEjemploWords`: 220 (piso duro v3).
+ * - `minPractica`: 2 ejercicios con enunciado de 45–75 palabras.
+ * - `minAplicacionWords`: 45 palabras.
+ * - `requireAplicacionResuelta`: true por defecto (3 pasos, 100–140 palabras, caso distinto al ejemplo).
  */
 export function densityThresholdsFor(
   targetWordsPerPlan: number,
   requireNumericExample = false,
-  requireVisualSynthesis = false
+  requireVisualSynthesis = false,
+  requireAplicacionResuelta = true
 ): DensityThresholds {
   const safeTarget = Math.max(900, Math.round(targetWordsPerPlan));
+  const contractMinSum = computeSessionPlanContractMinWords();
   return {
     minContenidoWords: SESSION_PLAN_WORD_CONTRACT.fields.contenido.min,
     minContenidoParagraphs: 3,
     minEjemploWords: SESSION_PLAN_WORD_CONTRACT.fields.ejemploResuelto.min,
     minEjemploSteps: 3,
-    minPractica: 2,
-    minPracticaEnunciadoWords: 28,
-    minTotalWords: Math.max(790, Math.round(safeTarget * 0.895)),
+    minPractica: SESSION_PLAN_WORD_CONTRACT.fields.practicaEnunciadoPerItem.count,
+    minPracticaEnunciadoWords: SESSION_PLAN_WORD_CONTRACT.fields.practicaEnunciadoPerItem.min,
+    maxPracticaEnunciadoWords: SESSION_PLAN_WORD_CONTRACT.fields.practicaEnunciadoPerItem.max,
+    minAplicacionWords: SESSION_PLAN_WORD_CONTRACT.fields.aplicacion.min,
+    minTotalWords: Math.max(contractMinSum, Math.round(safeTarget * 0.992)),
     requireNumericExample,
     requireVisualSynthesis,
+    requireAplicacionResuelta,
+    minAplicacionResueltaWords: SESSION_PLAN_WORD_CONTRACT.fields.aplicacionResuelta.min,
+    maxAplicacionResueltaWords: SESSION_PLAN_WORD_CONTRACT.fields.aplicacionResuelta.max,
   };
+}
+
+function aplicacionResueltaWordCount(plan: SessionPlan): number {
+  const ar = plan.aplicacionResuelta;
+  if (!ar) return 0;
+  return wordCount(
+    [ar.planteamiento || '', ...(ar.pasos || []), ar.resultado || '', ar.verificacion || ''].join(' ')
+  );
+}
+
+/**
+ * Valida presencia, esquema (3+ pasos), rango exacto [100, 140] palabras y no-duplicación
+ * de `aplicacionResuelta` respecto a `ejemploResuelto` (Contrato Editorial V3).
+ */
+export function validateAplicacionResueltaDeficits(
+  plan: SessionPlan,
+  t?: Pick<DensityThresholds, 'minAplicacionResueltaWords' | 'maxAplicacionResueltaWords'>
+): string[] {
+  return validateAplicacionResueltaContract(plan, {
+    minWords: t?.minAplicacionResueltaWords ?? SESSION_PLAN_WORD_CONTRACT.fields.aplicacionResuelta.min,
+    maxWords: t?.maxAplicacionResueltaWords ?? SESSION_PLAN_WORD_CONTRACT.fields.aplicacionResuelta.max,
+  });
 }
 
 /**
@@ -182,10 +222,29 @@ function effectiveMinEjemploWords(
   hasClosure: boolean,
   totalWords: number
 ): number {
+  // En contrato v3 (requireAplicacionResuelta activo) el piso duro de 220 palabras no se relaja.
+  if (t.requireAplicacionResuelta) {
+    return t.minEjemploWords;
+  }
   if (steps >= t.minEjemploSteps && hasClosure && totalWords >= t.minTotalWords) {
     return Math.round(t.minEjemploWords * EJEMPLO_EDITORIAL_TOLERANCE_RATIO);
   }
   return t.minEjemploWords;
+}
+
+function isValidPracticaForDensity(
+  p: SessionPlan['practica'][number],
+  t: DensityThresholds
+): boolean {
+  const w = wordCount(p.enunciado);
+  const maxW = t.maxPracticaEnunciadoWords ?? SESSION_PLAN_WORD_CONTRACT.fields.practicaEnunciadoPerItem.max;
+  return (
+    w >= t.minPracticaEnunciadoWords &&
+    w <= maxW &&
+    hasExplicitPracticeTask(p.enunciado) &&
+    Boolean(p.pista) &&
+    !isGenericText(p.pista)
+  );
 }
 
 export function evaluateSessionPlanDensity(plan: SessionPlan, t: DensityThresholds): DensityReport {
@@ -222,16 +281,20 @@ export function evaluateSessionPlanDensity(plan: SessionPlan, t: DensityThreshol
   if (!hasClosure) {
     deficits.push('ejemploResuelto no cierra con resultado, ecuación o conclusión verificable');
   }
+  if (t.requireAplicacionResuelta) {
+    deficits.push(...validateAplicacionResueltaDeficits(plan, t));
+  }
   const practica = plan.practica || [];
-  const goodPractica = practica.filter(
-    (p) =>
-      wordCount(p.enunciado) >= t.minPracticaEnunciadoWords &&
-      hasExplicitPracticeTask(p.enunciado) &&
-      p.pista &&
-      !isGenericText(p.pista)
-  ).length;
+  const goodPractica = practica.filter((p) => isValidPracticaForDensity(p, t)).length;
   if (goodPractica < t.minPractica) {
-    deficits.push(`solo ${goodPractica} ejercicios completos con enunciado y pista propia (mínimo ${t.minPractica})`);
+    const maxW = t.maxPracticaEnunciadoWords ?? SESSION_PLAN_WORD_CONTRACT.fields.practicaEnunciadoPerItem.max;
+    deficits.push(
+      `solo ${goodPractica} ejercicios completos con enunciado (${t.minPracticaEnunciadoWords}–${maxW} palabras) y pista propia (mínimo ${t.minPractica})`
+    );
+  }
+  const aplicacionWords = wordCount(plan.aplicacion);
+  if (aplicacionWords < t.minAplicacionWords) {
+    deficits.push(`aplicacion tiene ${aplicacionWords} palabras (mínimo ${t.minAplicacionWords})`);
   }
   if (t.requireVisualSynthesis) {
     deficits.push(...validateVisualSynthesisDeficits(plan));
@@ -326,17 +389,18 @@ REGLAS DE VOZ (CRÍTICO — el libro es del ESTUDIANTE):
 - El contenido debe ser REAL y AUTODIDACTA: definiciones, explicaciones, ejemplos resueltos con datos concretos y ejercicios con datos concretos. Un estudiante que lee el libro aprende el tema.
 
 
-Devuelve EXCLUSIVAMENTE un objeto JSON válido con el Contrato Canónico V2 de abajo:
+Devuelve EXCLUSIVAMENTE un objeto JSON válido con el Contrato Canónico V3 de abajo:
 
 ${canonicalSessionContract}
 
 EJEMPLO JSON CANÓNICO DE REFERENCIA:
 ${canonicalSessionJson}
 
-PRECEDENCIA: este Contrato Canónico V2 sustituye cualquier cuota, estructura o ejemplo de sessionPlans indicado antes en este prompt.`;
+PRECEDENCIA: este Contrato Canónico V3 sustituye cualquier cuota, estructura o ejemplo de sessionPlans indicado antes en este prompt.`;
 
   const siblings = ctx.coveredSessions.filter((n) => !packSessions.includes(n));
   const siblingLines = siblings.map((n) => `- ${sessionLine(input, n)}`).join('\n');
+  const f = SESSION_PLAN_WORD_CONTRACT.fields;
   const user = `UAC: ${input.uacName}
 Subsistema: ${input.subsystem.toUpperCase()}
 Semestre: ${input.planning.semester}
@@ -348,15 +412,17 @@ Problemática PAEC: ${input.paecContext}
 SESIONES QUE DEBES REDACTAR AHORA (exactamente ${packSessions.length}: ${packSessions.join(', ')}):
 ${packSessions.map((n) => `- ${sessionLine(input, n)}`).join('\n')}
 ${siblingLines ? `\nOTRAS SESIONES DE LA MISIÓN (las redactan otros autores; NO repitas su enfoque, solo mantén coherencia progresiva):\n${siblingLines}\n` : ''}${directiveBlock}
-GATE FINAL DE LONGITUD Y ESTRUCTURA (PROHIBIDO RESPONDER SI ALGUNA SESIÓN INCUMPLE):
-- No abrevies ninguna sesión del paquete (${packSessions.join(', ')}): cada sesión debe tener la misma extensión completa que la primera.
-- "contenido": 345 a 435 palabras en EXACTAMENTE 3 párrafos separados por \\n\\n (115 a 145 palabras cada párrafo).
-- "ejemploResuelto": 250 a 300 palabras en 5 líneas separadas por \\n: "Planteamiento:" (50–70 palabras), "Paso 1:", "Paso 2:", "Paso 3:" (40–55 palabras cada uno) y cierre LITERAL "Paso 4: Conclusión:" o "Paso 4: Resultado:" (30–45 palabras).
-- "practica": 2 ejercicios completos; cada "enunciado" de 45 a 75 palabras con datos y consigna explícita, cada "pista" de 18 a 30 palabras, y "solucion" de 20 a 40 palabras.
+GATE FINAL DE LONGITUD Y ESTRUCTURA V3 (PROHIBIDO RESPONDER SI ALGUNA SESIÓN INCUMPLE):
+- No abrevies ninguna sesión del paquete (${packSessions.join(', ')}): cada sesión debe incluir "contractVersion": "v3" y la misma extensión completa que la primera.
+- "contenido": ${f.contenido.min} a ${f.contenido.max} palabras en EXACTAMENTE 3 párrafos separados por \\n\\n (100 a 120 palabras cada párrafo).
+- "ejemploResuelto": ${f.ejemploResuelto.min} a ${f.ejemploResuelto.max} palabras en 5 líneas separadas por \\n: "Planteamiento:" (50–60 palabras), "Paso 1:", "Paso 2:", "Paso 3:" (45–52 palabras cada uno) y cierre LITERAL "Paso 4: Conclusión:" o "Paso 4: Resultado:" (35–44 palabras).
+- "aplicacionResuelta": ${f.aplicacionResuelta.min} a ${f.aplicacionResuelta.max} palabras totales sobre un CASO DISTINTO al ejemploResuelto ("planteamiento" 25–35 palabras, "pasos": 3 cadenas de 15–22 palabras c/u, "resultado" 15–20 palabras, "verificacion" 15–19 palabras).
+- "practica": 2 ejercicios completos (Ejercicio 1 autocontenido en cuaderno; Ejercicio 2 análisis/evaluación/creación Bloom alto); cada "enunciado" de ${f.practicaEnunciadoPerItem.min} a ${f.practicaEnunciadoPerItem.max} palabras con datos y consigna explícita, cada "pista" de ${f.practicaPistaPerItem.min} a ${f.practicaPistaPerItem.max} palabras, y "solucion" de 3 a 5 pasos (${f.practicaSolucionPerItem.min} a ${f.practicaSolucionPerItem.max} palabras).
+- "aplicacion": ${f.aplicacion.min} a ${f.aplicacion.max} palabras con entregable observable y criterio de verificación.
 - "sintesisVisual": objeto completo (conceptoBreve 25–38 palabras, formulaOReglaClave, ejemploBreve con planteamiento/pasos/conclusion y mapaConceptual con sus 4 campos).
-- Total por sesión: 1,150 a 1,250 palabras. Si algún campo queda corto en tu borrador, EXPÁNDELO antes de emitir el JSON.
+- Total por sesión: ${SESSION_PLAN_WORD_CONTRACT.targetMin} a ${SESSION_PLAN_WORD_CONTRACT.targetMax} palabras. Si algún campo queda corto en tu borrador, EXPÁNDELO antes de emitir el JSON.
 
-Redacta los ${packSessions.length} planes de sesión completos con máxima profundidad y rigor, cada uno con su "sessionNumber" correcto:`;
+Redacta los ${packSessions.length} planes de sesión completos con máxima profundidad y rigor, cada uno con su "sessionNumber" correcto y "contractVersion": "v3":`;
 
   return { system, user };
 }
@@ -536,7 +602,9 @@ const FIELD_REPAIR_TIMEOUT_MS = 50_000;
 export type RepairableSessionField =
   | 'contenido'
   | 'ejemploResuelto'
+  | 'aplicacionResuelta'
   | 'practica'
+  | 'aplicacion'
   | 'sintesisVisual';
 
 export interface DeficientTarget {
@@ -584,13 +652,7 @@ function evaluateEjemploFieldDeficits(plan: SessionPlan, t: DensityThresholds): 
 
 function countValidPracticaItems(plan: SessionPlan, t: DensityThresholds): number {
   const practica = plan.practica || [];
-  return practica.filter(
-    (p) =>
-      wordCount(p.enunciado) >= t.minPracticaEnunciadoWords &&
-      hasExplicitPracticeTask(p.enunciado) &&
-      p.pista &&
-      !isGenericText(p.pista)
-  ).length;
+  return practica.filter((p) => isValidPracticaForDensity(p, t)).length;
 }
 
 function countPracticaWords(plan: SessionPlan): number {
@@ -606,7 +668,7 @@ function countPracticaWords(plan: SessionPlan): number {
 
 /**
  * Identifica quirúrgicamente qué campos de la sesión causan el déficit de densidad,
- * evitando regenerar ni sobrescribir campos que ya cumplen el contrato V2.
+ * evitando regenerar ni sobrescribir campos que ya cumplen el contrato V3.
  */
 export function classifyDeficientFields(
   plan: SessionPlan,
@@ -619,8 +681,14 @@ export function classifyDeficientFields(
   if (evaluateEjemploFieldDeficits(plan, t) > 0) {
     fields.push('ejemploResuelto');
   }
+  if (t.requireAplicacionResuelta && validateAplicacionResueltaDeficits(plan, t).length > 0) {
+    fields.push('aplicacionResuelta');
+  }
   if (countValidPracticaItems(plan, t) < t.minPractica) {
     fields.push('practica');
+  }
+  if (wordCount(plan.aplicacion) < t.minAplicacionWords) {
+    fields.push('aplicacion');
   }
   if (t.requireVisualSynthesis && validateVisualSynthesisDeficits(plan).length > 0) {
     fields.push('sintesisVisual');
@@ -674,12 +742,27 @@ export function mergeRepairedSessionFields(params: {
         current = { ...current, ejemploResuelto: sanitizedCandidate.ejemploResuelto };
         updatedFields.push('ejemploResuelto');
       }
+    } else if (field === 'aplicacionResuelta') {
+      if (!sanitizedCandidate.aplicacionResuelta) continue;
+      const beforeDef = validateAplicacionResueltaDeficits(current, thresholds).length;
+      const afterDef = validateAplicacionResueltaDeficits(sanitizedCandidate, thresholds).length;
+      const mid =
+        ((thresholds.minAplicacionResueltaWords ?? 100) +
+          (thresholds.maxAplicacionResueltaWords ?? 140)) /
+        2;
+      const beforeDist = Math.abs(aplicacionResueltaWordCount(current) - mid);
+      const afterDist = Math.abs(aplicacionResueltaWordCount(sanitizedCandidate) - mid);
+      if (afterDef < beforeDef || (afterDef === beforeDef && afterDist < beforeDist)) {
+        current = {
+          ...current,
+          contractVersion: 'v3',
+          aplicacionResuelta: sanitizedCandidate.aplicacionResuelta,
+        };
+        updatedFields.push('aplicacionResuelta');
+      }
     } else if (field === 'practica') {
       const isValidPracticaItem = (p: SessionPlan['practica'][number]): boolean =>
-        wordCount(p.enunciado) >= thresholds.minPracticaEnunciadoWords &&
-        hasExplicitPracticeTask(p.enunciado) &&
-        Boolean(p.pista) &&
-        !isGenericText(p.pista);
+        isValidPracticaForDensity(p, thresholds);
       const beforeValid = countValidPracticaItems(current, thresholds);
       const afterValid = countValidPracticaItems(sanitizedCandidate, thresholds);
       const beforeWords = countPracticaWords(current);
@@ -696,6 +779,14 @@ export function mergeRepairedSessionFields(params: {
           current = { ...current, practica: [goodOld, goodNew] };
           updatedFields.push('practica');
         }
+      }
+    } else if (field === 'aplicacion') {
+      const beforeWords = wordCount(current.aplicacion);
+      const afterWords = wordCount(sanitizedCandidate.aplicacion);
+      const minApp = thresholds.minAplicacionWords;
+      if ((beforeWords < minApp && afterWords > beforeWords) || (afterWords >= minApp && beforeWords < minApp)) {
+        current = { ...current, aplicacion: sanitizedCandidate.aplicacion };
+        updatedFields.push('aplicacion');
       }
     } else if (field === 'sintesisVisual') {
       const beforeDef = validateVisualSynthesisDeficits(current).length;
@@ -737,7 +828,9 @@ function extractFieldRepairPatches(
       allowed.size === 1 &&
       ('contenido' in obj ||
         'ejemploResuelto' in obj ||
+        'aplicacionResuelta' in obj ||
         'practica' in obj ||
+        'aplicacion' in obj ||
         'sintesisVisual' in obj)
     ) {
       return [{ ...obj, sessionNumber: Array.from(allowed)[0] }];
@@ -759,6 +852,7 @@ function buildFieldRepairPrompts(
   );
   const batchSessions = targets.map((t) => t.plan.sessionNumber);
   const sessionList = batchSessions.join(', ');
+  const f = SESSION_PLAN_WORD_CONTRACT.fields;
 
   const perSessionSpecs = targets
     .map(({ plan, report }) => {
@@ -767,7 +861,7 @@ function buildFieldRepairPrompts(
       for (const field of fields) {
         if (field === 'contenido') {
           fieldInstructions.push(
-            `  * Campo a reparar "contenido" (actual: ${wordCount(plan.contenido)} palabras; objetivo obligatorio: 345 a 435 palabras en EXACTAMENTE 3 párrafos separados por "\\n\\n", de 115 a 145 palabras CADA párrafo):\n` +
+            `  * Campo a reparar "contenido" (actual: ${wordCount(plan.contenido)} palabras; objetivo obligatorio: ${f.contenido.min} a ${f.contenido.max} palabras en EXACTAMENTE 3 párrafos separados por "\\n\\n", de 100 a 120 palabras CADA párrafo):\n` +
               `    Texto actual de "contenido": ${JSON.stringify(plan.contenido ?? '')}`
           );
         } else if (field === 'ejemploResuelto') {
@@ -780,14 +874,24 @@ function buildFieldRepairPrompts(
               }.`
             : '';
           fieldInstructions.push(
-            `  * Campo a reparar "ejemploResuelto" (actual: ${wordCount(plan.ejemploResuelto)} palabras; objetivo obligatorio: 250 a 300 palabras en 5 bloques separados por "\\n": "Planteamiento:" 50–70 palabras, "Paso 1:" 40–55 palabras, "Paso 2:" 40–55 palabras, "Paso 3:" 40–55 palabras, y cierre LITERAL con "Paso 4: Conclusión:" o "Paso 4: Resultado:" de 30–45 palabras):${closureExtra}\n` +
+            `  * Campo a reparar "ejemploResuelto" (actual: ${wordCount(plan.ejemploResuelto)} palabras; objetivo obligatorio: ${f.ejemploResuelto.min} a ${f.ejemploResuelto.max} palabras en 5 bloques separados por "\\n": "Planteamiento:" 50–60 palabras, "Paso 1:" 45–52 palabras, "Paso 2:" 45–52 palabras, "Paso 3:" 45–52 palabras, y cierre LITERAL con "Paso 4: Conclusión:" o "Paso 4: Resultado:" de 35–44 palabras):${closureExtra}\n` +
               `    Directiva disciplinar: ${adapter.workedExampleDirective}\n` +
               `    Texto actual de "ejemploResuelto": ${JSON.stringify(plan.ejemploResuelto ?? '')}`
           );
+        } else if (field === 'aplicacionResuelta') {
+          fieldInstructions.push(
+            `  * Campo a reparar "aplicacionResuelta" (actual: ${aplicacionResueltaWordCount(plan)} palabras; objetivo obligatorio: objeto JSON de ${f.aplicacionResuelta.min} a ${f.aplicacionResuelta.max} palabras totales sobre un CASO COMPLETAMENTE DISTINTO al de "ejemploResuelto": { "planteamiento" (25–35 palabras), "pasos" (EXACTAMENTE 3 pasos de 15–22 palabras c/u), "resultado" (15–20 palabras), "verificacion" (15–19 palabras) }):\n` +
+              `    Valor actual de "aplicacionResuelta": ${JSON.stringify(plan.aplicacionResuelta ?? null)}`
+          );
         } else if (field === 'practica') {
           fieldInstructions.push(
-            `  * Campo a reparar "practica" (objetivo obligatorio: arreglo de EXACTAMENTE 2 ejercicios autocontenidos; cada "enunciado" de 50 a 70 palabras con contexto, datos completos y consigna explícita que incluya pregunta directa "¿...?" o los verbos "Analiza", "Identifica", "Explica", "Redacta", "Argumenta", "Determina", "Calcula" o "Justifica"; cada "pista" de 20 a 28 palabras específicas y no genéricas; cada "solucion" con 3 a 5 pasos de 20 a 40 palabras):\n` +
+            `  * Campo a reparar "practica" (objetivo obligatorio: arreglo de EXACTAMENTE 2 ejercicios progresivos —Ejercicio 1 autocontenido en cuaderno, Ejercicio 2 análisis/evaluación/creación Bloom alto—; cada "enunciado" de ${f.practicaEnunciadoPerItem.min} a ${f.practicaEnunciadoPerItem.max} palabras con contexto, datos completos y consigna explícita que incluya pregunta directa "¿...?" o verbo imperativo; cada "pista" de ${f.practicaPistaPerItem.min} a ${f.practicaPistaPerItem.max} palabras específicas y no genéricas; cada "solucion" con 3 a 5 pasos de ${f.practicaSolucionPerItem.min} a ${f.practicaSolucionPerItem.max} palabras):\n` +
               `    Valor actual de "practica": ${JSON.stringify(plan.practica ?? [])}`
+          );
+        } else if (field === 'aplicacion') {
+          fieldInstructions.push(
+            `  * Campo a reparar "aplicacion" (actual: ${wordCount(plan.aplicacion)} palabras; objetivo obligatorio: ${f.aplicacion.min} a ${f.aplicacion.max} palabras con entregable observable y criterio verificable; PROHIBIDO "reflexiona con tus compañeros" o "comparte en plenaria" sin producto):\n` +
+              `    Texto actual de "aplicacion": ${JSON.stringify(plan.aplicacion ?? '')}`
           );
         } else if (field === 'sintesisVisual') {
           fieldInstructions.push(
@@ -799,7 +903,7 @@ function buildFieldRepairPrompts(
       return (
         `- ${sessionLine(input, plan.sessionNumber)}\n` +
         `  Déficits detectados: ${report.deficits.join('; ')}\n` +
-        `  Campos EXCLUSIVOS a devolver para la sesión ${plan.sessionNumber}: ["sessionNumber", ${fields.map((f) => `"${f}"`).join(', ')}]\n` +
+        `  Campos EXCLUSIVOS a devolver para la sesión ${plan.sessionNumber}: ["sessionNumber", ${fields.map((fld) => `"${fld}"`).join(', ')}]\n` +
         fieldInstructions.join('\n')
       );
     })
@@ -822,10 +926,12 @@ REPARACIÓN DE DENSIDAD POR CAMPO PARA EL LOTE DE SESIONES (${sessionList}).
 
 ${perSessionSpecs}
 
-GATE FINAL DE REPARACIÓN POR CAMPO (PROHIBIDO EMITIR EL JSON SI ALGÚN CAMPO SOLICITADO INCUMPLE):
-- Si se solicita "contenido": devuelve EXACTAMENTE 3 párrafos separados por "\\n\\n", con 115 a 145 palabras en CADA párrafo (total: 345 a 435 palabras).
-- Si se solicita "ejemploResuelto": devuelve 5 líneas separadas por "\\n": "Planteamiento:" (50–70 palabras), "Paso 1:", "Paso 2:", "Paso 3:" (40–55 palabras cada uno) y cierre LITERAL "Paso 4: Conclusión:" o "Paso 4: Resultado:" (30–45 palabras), sumando 250 a 300 palabras en total.
-- Si se solicita "practica": devuelve 2 ejercicios completos con "enunciado" de 45 a 75 palabras (con datos y consigna explícita), "pista" de 18 a 30 palabras y "solucion" de 20 a 40 palabras.
+GATE FINAL DE REPARACIÓN POR CAMPO V3 (PROHIBIDO EMITIR EL JSON SI ALGÚN CAMPO SOLICITADO INCUMPLE):
+- Si se solicita "contenido": devuelve EXACTAMENTE 3 párrafos separados por "\\n\\n", con 100 a 120 palabras en CADA párrafo (total: ${f.contenido.min} a ${f.contenido.max} palabras).
+- Si se solicita "ejemploResuelto": devuelve 5 líneas separadas por "\\n": "Planteamiento:" (50–60 palabras), "Paso 1:", "Paso 2:", "Paso 3:" (45–52 palabras cada uno) y cierre LITERAL "Paso 4: Conclusión:" o "Paso 4: Resultado:" (35–44 palabras), sumando ${f.ejemploResuelto.min} a ${f.ejemploResuelto.max} palabras en total.
+- Si se solicita "aplicacionResuelta": devuelve un objeto sobre un CASO DISTINTO al ejemploResuelto con "planteamiento" (25–35 palabras), "pasos" (3 cadenas de 15–22 palabras c/u), "resultado" (15–20 palabras) y "verificacion" (15–19 palabras), sumando ${f.aplicacionResuelta.min} a ${f.aplicacionResuelta.max} palabras en total.
+- Si se solicita "practica": devuelve 2 ejercicios completos con "enunciado" de ${f.practicaEnunciadoPerItem.min} a ${f.practicaEnunciadoPerItem.max} palabras (con datos y consigna explícita), "pista" de ${f.practicaPistaPerItem.min} a ${f.practicaPistaPerItem.max} palabras y "solucion" de 3 a 5 pasos (${f.practicaSolucionPerItem.min} a ${f.practicaSolucionPerItem.max} palabras).
+- Si se solicita "aplicacion": devuelve ${f.aplicacion.min} a ${f.aplicacion.max} palabras con entregable concreto y criterio de verificación.
 - Si se solicita "sintesisVisual": devuelve el objeto completo con todos sus subcampos desarrollados.
 Devuelve EXCLUSIVAMENTE un JSON válido con la forma ${outputShape}:`;
 
@@ -1055,7 +1161,7 @@ export async function generateShardedSessionPlans(
             budgetDeadlineOverrideMs: initialPackDeadlineMs,
             directive:
               `Estas sesiones no se generaron en el intento anterior: ${pack.join(', ')}. ` +
-              'Genera cada una COMPLETA con contenido de 3 párrafos, ejemploResuelto con datos + ecuación/procedimiento + resultado/conclusión, y 2 prácticas con datos + consigna explícita. No repitas el error de dejar solo datos sin tarea.',
+              'Genera cada una COMPLETA en contrato v3 ("contractVersion": "v3") con contenido de 3 párrafos (300–360 palabras), ejemploResuelto con 4 pasos y cierre verificable (220–260 palabras), aplicacionResuelta sobre un caso DISTINTO (3 pasos, 100–140 palabras), 2 prácticas (45–75 palabras c/u) con datos + consigna explícita + pista + solución docente, aplicacion (45–70 palabras) y sintesisVisual completo.',
           },
           `${label}-rescate[${pack.join('-')}]`
         );

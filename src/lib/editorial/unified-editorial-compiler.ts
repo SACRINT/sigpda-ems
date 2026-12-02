@@ -20,11 +20,15 @@ import * as crypto from 'crypto';
 import type { Planning } from '@/types/planning';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
 import { renderWorkbookToPdf } from '@/lib/pdf-workbook-renderer';
-import { composeStudentSessionsFromWorkbooks } from './compose-student-sessions';
+import {
+  composeStudentSessionsFromWorkbooks,
+  V3ExportBlockedError,
+} from './compose-student-sessions';
 import { enrichEditorialSessionsV2 } from './editorial-v2-enricher';
 import { resolveEditorialDisciplinaryUi } from './disciplinary-ui';
 import {
   StudentChapterSchema,
+  isWorkbooksScopeV3,
   type PrintEditionConfig,
 } from './student-content-model';
 import {
@@ -179,28 +183,36 @@ export async function compileUnifiedEditorialPdf(
       ? `v2-block-${params.blockIndex}${printEditionNormalized ? '-print' : ''}`
       : `v2-semestral${printEditionNormalized ? '-print' : ''}`;
 
-  if (!rollout.useV2) {
+  const isSingleBlock = typeof params.blockIndex === 'number' && Number.isInteger(params.blockIndex);
+  const scopedWorkbooks: Record<string, { current?: ActiveWorkTextbook }> = {};
+  if (isSingleBlock) {
+    const key = `block_${params.blockIndex}`;
+    const existing = params.workbooksMap[key]?.current ?? params.fallbackWorkbook;
+    scopedWorkbooks[key] = { current: existing };
+  } else {
+    for (const [k, v] of Object.entries(params.workbooksMap)) {
+      if (/^block_\d+$/.test(k) && v?.current) {
+        scopedWorkbooks[k] = { current: v.current };
+      }
+    }
+  }
+  // Contrato v3 (PR 4.7.1): los libros v3 (declarados o inferidos por presencia de
+  // `aplicacionResuelta`) NUNCA toman atajos al renderizador legado ni degradan a 200
+  // con jsPDF clásico cuando falla la composición. Siempre pasan por `compose` y
+  // fallan cerrado con `V3ExportBlockedError` (HTTP 422), incluso si `PUBLISHING_ENGINE_V2`
+  // / `rollout.useV2` está apagado.
+  const scopeIsV3 = isWorkbooksScopeV3(scopedWorkbooks, params.fallbackWorkbook);
+
+  if (!rollout.useV2 && !scopeIsV3) {
     const pdfBuffer = await renderWorkbookToPdf(params.fallbackWorkbook, params.planning);
     let shadowValidated: boolean | undefined;
 
     if (rollout.shadowMode) {
       const shadowTask = (async (): Promise<boolean> => {
         try {
-          const isSingle = typeof params.blockIndex === 'number' && Number.isInteger(params.blockIndex);
-          const shadowWorkbooks: Record<string, { current?: ActiveWorkTextbook }> = {};
-          if (isSingle) {
-            const k = `block_${params.blockIndex}`;
-            shadowWorkbooks[k] = { current: params.workbooksMap[k]?.current ?? params.fallbackWorkbook };
-          } else {
-            for (const [k, v] of Object.entries(params.workbooksMap)) {
-              if (/^block_\d+$/.test(k) && v?.current) {
-                shadowWorkbooks[k] = { current: v.current };
-              }
-            }
-          }
           const sceneFileExists = createNodeSceneFileExists();
           const composed = composeStudentSessionsFromWorkbooks(
-            { uac_name: params.planning.uacName, workbooks_json: shadowWorkbooks },
+            { uac_name: params.planning.uacName, workbooks_json: scopedWorkbooks },
             { sceneFileExists },
           );
           const ok = composed.sessions.length > 0 && composed.dropped.length === 0;
@@ -251,21 +263,6 @@ export async function compileUnifiedEditorialPdf(
   let consumedQuota: QuotaCheckResult | null = null;
 
   try {
-    const isSingleBlock = typeof params.blockIndex === 'number' && Number.isInteger(params.blockIndex);
-    const scopedWorkbooks: Record<string, { current?: ActiveWorkTextbook }> = {};
-
-    if (isSingleBlock) {
-      const key = `block_${params.blockIndex}`;
-      const existing = params.workbooksMap[key]?.current ?? params.fallbackWorkbook;
-      scopedWorkbooks[key] = { current: existing };
-    } else {
-      for (const [k, v] of Object.entries(params.workbooksMap)) {
-        if (/^block_\d+$/.test(k) && v?.current) {
-          scopedWorkbooks[k] = { current: v.current };
-        }
-      }
-    }
-
     const sceneFileExists = createNodeSceneFileExists();
     const composed = composeStudentSessionsFromWorkbooks(
       {
@@ -280,6 +277,18 @@ export async function compileUnifiedEditorialPdf(
         composed.sessions.length === 0
           ? 'no_student_sessions'
           : `dropped_sessions:${composed.dropped.length}`;
+      if (scopeIsV3) {
+        logger.error('[unified-editorial-compiler] Exportación v3 bloqueada fail-closed (sin fallback legado):', {
+          planningId: params.planningId,
+          blockIndex: params.blockIndex,
+          reason,
+          droppedCount: composed.dropped.length,
+        });
+        throw new V3ExportBlockedError({
+          reason,
+          dropped: composed.dropped,
+        });
+      }
       logger.warn('[unified-editorial-compiler] Fallback a jsPDF clásico tras composición:', {
         planningId: params.planningId,
         blockIndex: params.blockIndex,
@@ -545,7 +554,7 @@ export async function compileUnifiedEditorialPdf(
       printEdition: Boolean(printEditionNormalized),
     };
   } catch (err) {
-    if (err instanceof QuotaExceededError) {
+    if (err instanceof QuotaExceededError || err instanceof V3ExportBlockedError) {
       abortedByQuota = true;
       throw err;
     }

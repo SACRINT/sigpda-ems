@@ -47,11 +47,15 @@ import {
 import QRCode from 'qrcode';
 import type { Planning } from '@/types/planning';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
-import { composeStudentSessionsFromWorkbooks } from './compose-student-sessions';
+import {
+  composeStudentSessionsFromWorkbooks,
+  V3ExportBlockedError,
+} from './compose-student-sessions';
 import { enrichEditorialSessionsV2 } from './editorial-v2-enricher';
 import { resolveEditorialDisciplinaryUi } from './disciplinary-ui';
 import {
   StudentChapterSchema,
+  isWorkbooksScopeV3,
   type ActiveSpaceItem,
   type ContenidoBloque,
   type GuidedRootInquiry,
@@ -3233,6 +3237,8 @@ export async function compileUnifiedEditorialDocx(
       }
     }
 
+    const scopeIsV3 = isWorkbooksScopeV3(scopedWorkbooks, params.fallbackWorkbook);
+
     const sceneFileExists = createNodeSceneFileExists();
     const composed = composeStudentSessionsFromWorkbooks(
       {
@@ -3247,6 +3253,18 @@ export async function compileUnifiedEditorialDocx(
         composed.sessions.length === 0
           ? 'no_student_sessions'
           : `dropped_sessions:${composed.dropped.length}`;
+      if (scopeIsV3) {
+        logger.error('[unified-editorial-docx] Exportación v3 bloqueada fail-closed (sin fallback legado):', {
+          planningId: params.planningId,
+          blockIndex: params.blockIndex,
+          reason,
+          droppedCount: composed.dropped.length,
+        });
+        throw new V3ExportBlockedError({
+          reason,
+          dropped: composed.dropped,
+        });
+      }
       logger.warn('[unified-editorial-docx] Fallback a DOCX legado tras composición:', {
         planningId: params.planningId,
         blockIndex: params.blockIndex,
@@ -3390,6 +3408,9 @@ export async function compileUnifiedEditorialDocx(
       missionCount: chapter.missions?.length ?? 0,
     };
   } catch (err) {
+    if (err instanceof V3ExportBlockedError) {
+      throw err;
+    }
     const reason = err instanceof Error ? err.message : String(err);
     logger.warn('[unified-editorial-docx] Error en Motor DOCX V2; activando fallback a DOCX legado:', {
       planningId: params.planningId,

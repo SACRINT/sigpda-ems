@@ -3,6 +3,7 @@ import { shortSubjectCode } from '@/lib/short-filename';
 import { auth } from '@/lib/auth';
 import { getPlanningById, getTeacherByEmail } from '@/lib/db';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
+import { V3ExportBlockedError } from '@/lib/editorial/compose-student-sessions';
 import type { Planning } from '@/types/planning';
 
 import { logger } from '@/lib/logger';
@@ -66,6 +67,17 @@ export async function GET(
       },
     });
   } catch (error: unknown) {
+    if (error instanceof V3ExportBlockedError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          reason: error.reason,
+          dropped: error.dropped,
+        },
+        { status: 422 }
+      );
+    }
     logger.error('[GET /api/docx/libro-semestral/[id]] Error:', error);
     const message = error instanceof Error ? error.message : 'Error al compilar el libro semestral DOCX';
     return NextResponse.json(

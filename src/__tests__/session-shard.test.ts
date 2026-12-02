@@ -28,19 +28,33 @@ const para = (n: number) => `${words(n)}.`;
 function goodPlan(n: number, over: Record<string, unknown> = {}) {
   return {
     sessionNumber: n,
+    contractVersion: 'v3',
     objetivo: `Lo que vas a aprender en la sesión ${n} sobre el tema`,
     motivacion: words(90),
     saberesPrevios: words(60),
     contenido: [para(160), para(160), para(160)].join('\n\n'),
     ejemploResuelto: `Planteamiento: ${words(60)}\nPaso 1: ${words(70)}\nPaso 2: ${words(70)}\nPaso 3: ${words(70)}\nPaso 4: ${words(70)}\nConclusión: x = 7.`,
+    aplicacionResuelta: {
+      planteamiento:
+        'Una cooperativa estudiantil administra un huerto con tanque de 450 litros y riego por goteo de 18 litros por hora, conservando una reserva mínima de 90 litros.',
+      pasos: [
+        'Modela el volumen restante tras t horas mediante la expresión lineal V(t) = 450 menos 18t con pendiente negativa.',
+        'Iguala el modelo a la reserva mínima de 90 litros: 450 menos 18t = 90 y despeja 18t = 360 litros.',
+        'Divide 360 litros entre la tasa de descarga de 18 litros por hora para obtener exactamente 20 horas continuas.',
+      ],
+      resultado:
+        'El sistema de goteo puede operar durante un máximo de 20 horas continuas sin bajar de la reserva de 90 litros.',
+      verificacion:
+        'Al sustituir t = 20 en V(20) = 450 menos 18 por 20 se obtienen exactamente 90 litros en el tanque.',
+    },
     practica: [
-      { enunciado: `${words(70)} Calcula el valor de x.`, pista: words(35), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
-      { enunciado: `${words(70)} Determina el resultado del caso.`, pista: words(35), solucion: ['Paso 1: x', 'Respuesta final: z'] },
+      { enunciado: `${words(60)} Calcula el valor de x.`, pista: words(24), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
+      { enunciado: `${words(60)} Determina el resultado del caso.`, pista: words(24), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
     ],
-    aplicacion: words(90),
+    aplicacion: words(60),
     autoevaluacion: ['¿Puedo explicar el concepto central?', '¿Logré la práctica sin mirar?'],
     recursos: [{ titulo: 'Video educativo', url: 'https://www.youtube.com/results?search_query=x', tipo: 'video' }],
-    productoIntegrador: words(70),
+    productoIntegrador: words(60),
     sintesisVisual: {
       conceptoBreve:
         'El concepto central de esta sesión relaciona las magnitudes observables y permite explicar cómo cambian los datos en situaciones reales de la comunidad.',
@@ -135,9 +149,9 @@ describe('shardSessions', () => {
     expect(shares.map((s) => s.length)).toEqual([2, 2, 1]);
   });
 
-  it('sessionPlanWordTarget conserva el piso del contrato V2 (1,120) y escala con el presupuesto', () => {
-    expect(sessionPlanWordTarget(4000, 4)).toBe(1120);
-    expect(sessionPlanWordTarget(20000, 8)).toBeGreaterThan(1120);
+  it('sessionPlanWordTarget conserva el piso del contrato V3 (1,160) y escala con el presupuesto', () => {
+    expect(sessionPlanWordTarget(4000, 4)).toBe(1160);
+    expect(sessionPlanWordTarget(20000, 8)).toBeGreaterThan(1160);
   });
 });
 
@@ -269,13 +283,18 @@ describe('generateShardedSessionPlans — fail-closed V2.1 (Tarea 1)', () => {
     mockGenerate.mockReset();
   });
 
-  it('mantiene los umbrales V2.1 de densidad editorial (minTotalWords ≈ 1002, minContenido = 320, minEjemplo = 220, requireVisualSynthesis = true)', () => {
-    const thresholds = densityThresholdsFor(1120, false, true);
+  it('mantiene los umbrales V3 de densidad editorial (minTotalWords >= 1151, minContenido = 300, minEjemplo = 220, practica 45-75, aplicacion >= 45, requireAplicacionResuelta = true)', () => {
+    const thresholds = densityThresholdsFor(1160, false, true);
 
-    expect(thresholds.minTotalWords).toBe(1002);
-    expect(thresholds.minContenidoWords).toBe(320);
+    expect(thresholds.minTotalWords).toBe(1151);
+    expect(thresholds.minContenidoWords).toBe(300);
     expect(thresholds.minEjemploWords).toBe(220);
+    expect(thresholds.minPractica).toBe(2);
+    expect(thresholds.minPracticaEnunciadoWords).toBe(45);
+    expect(thresholds.maxPracticaEnunciadoWords).toBe(75);
+    expect(thresholds.minAplicacionWords).toBe(45);
     expect(thresholds.requireVisualSynthesis).toBe(true);
+    expect(thresholds.requireAplicacionResuelta).toBe(true);
 
     const noVisual = evaluateSessionPlanDensity(
       goodPlan(1, { sintesisVisual: undefined }) as unknown as Parameters<typeof evaluateSessionPlanDensity>[0],
@@ -545,23 +564,53 @@ describe('generateShardedSessionPlans — fail-closed V2.1 (Tarea 1)', () => {
     // Sigue rechazando enunciados puramente descriptivos sin consigna
     expect(hasExplicitPracticeTask('El presupuesto total del taller comunitario es de 2,500 pesos.')).toBe(false);
 
-    const thresholds = densityThresholdsFor(1120, false, true);
-    expect(thresholds.minEjemploWords).toBe(220);
+    const thresholdsV3 = densityThresholdsFor(1160, false, true, true);
+    expect(thresholdsV3.minEjemploWords).toBe(220);
 
-    // 200 palabras con 4 pasos y cierre válido en una sesión >= 1002 palabras -> aprobado (margen >= 187w)
+    // En contrato V3, ejemploResuelto tiene piso duro de 220 palabras (200w es rechazado)
     const ejemplo200 = `Planteamiento: ${words(40)}\nPaso 1: ${words(38)}\nPaso 2: ${words(38)}\nPaso 3: ${words(38)}\nPaso 4: Conclusión: ${words(36)}.`;
-    const planWithinMargin = goodPlan(2, {
+    const plan200 = goodPlan(2, {
       ejemploResuelto: ejemplo200,
     }) as unknown as Parameters<typeof evaluateSessionPlanDensity>[0];
-    expect(evaluateSessionPlanDensity(planWithinMargin, thresholds).ok).toBe(true);
-    expect(classifyDeficientFields(planWithinMargin, thresholds)).toEqual([]);
+    expect(evaluateSessionPlanDensity(plan200, thresholdsV3).ok).toBe(false);
+    expect(classifyDeficientFields(plan200, thresholdsV3)).toEqual(['ejemploResuelto']);
 
-    // 165 palabras (< 187w) sigue siendo rechazado incluso si el plan suma > 1002 palabras
+    // En modo legado V2 (requireAplicacionResuelta = false), 200 palabras con 4 pasos y cierre válido entra en el margen del 15% (>= 187w)
+    const thresholdsLegacy = densityThresholdsFor(1160, false, true, false);
+    expect(evaluateSessionPlanDensity(plan200, thresholdsLegacy).ok).toBe(true);
+    expect(classifyDeficientFields(plan200, thresholdsLegacy)).toEqual([]);
+
+    // 165 palabras (< 187w) sigue siendo rechazado incluso en modo legado
     const ejemplo165 = `Planteamiento: ${words(30)}\nPaso 1: ${words(30)}\nPaso 2: ${words(30)}\nPaso 3: ${words(30)}\nPaso 4: Conclusión: ${words(30)}.`;
     const planTooShort = goodPlan(2, {
       ejemploResuelto: ejemplo165,
     }) as unknown as Parameters<typeof evaluateSessionPlanDensity>[0];
-    expect(evaluateSessionPlanDensity(planTooShort, thresholds).ok).toBe(false);
-    expect(classifyDeficientFields(planTooShort, thresholds)).toEqual(['ejemploResuelto']);
+    expect(evaluateSessionPlanDensity(planTooShort, thresholdsLegacy).ok).toBe(false);
+    expect(classifyDeficientFields(planTooShort, thresholdsLegacy)).toEqual(['ejemploResuelto']);
+  });
+
+  it('PR 4.7.1: una sesión v3 sin aplicacionResuelta dispara reparación con rangos v3 (300–360, 100–140) y falla cerrado si persiste ausente', async () => {
+    const { SessionDensityDeficiencyError } = await import(
+      '@/lib/guide-engine/writers/session-shard'
+    );
+    const planWithoutApp = goodPlan(1, { aplicacionResuelta: undefined });
+    const capturedPrompts: string[] = [];
+
+    mockGenerate.mockImplementation(async (_sys: string, user: string) => {
+      capturedPrompts.push(user);
+      return JSON.stringify({ sessionPlans: [planWithoutApp] });
+    });
+
+    await expect(
+      generateShardedSessionPlans(makeCtx([1], { targetWordsPerPlan: 1160 }))
+    ).rejects.toBeInstanceOf(SessionDensityDeficiencyError);
+
+    // Primera llamada + 2 rondas de reparación quirúrgica
+    expect(capturedPrompts.length).toBeGreaterThanOrEqual(2);
+    const repairPrompt = capturedPrompts[1]!;
+    expect(repairPrompt).toContain('"aplicacionResuelta"');
+    expect(repairPrompt).toContain('300 a 360 palabras');
+    expect(repairPrompt).toContain('100 a 140 palabras');
+    expect(repairPrompt).not.toContain('345 a 435 palabras');
   });
 });

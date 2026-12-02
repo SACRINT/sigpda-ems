@@ -11,7 +11,11 @@
  */
 
 import { z } from 'zod';
-import type { SessionPlan } from '@/types/work-textbook';
+import type {
+  AplicacionResuelta,
+  EditorialQualityContractVersion,
+  SessionPlan,
+} from '@/types/work-textbook';
 import {
   parseMaterialTokens,
   parseMaterialTokensWithFallback,
@@ -235,8 +239,11 @@ export const StudentEvaluationSectionSchema = z.object({
 
 export type StudentEvaluationSection = z.infer<typeof StudentEvaluationSectionSchema>;
 
+export type { AplicacionResuelta, EditorialQualityContractVersion };
+
 export interface StudentSession {
   numero: number;
+  contractVersion?: EditorialQualityContractVersion;
   titulo: string;
   objetivo: string;
   motivacion: string;
@@ -244,6 +251,7 @@ export interface StudentSession {
   contenido: ContenidoBloque[];
   ejemploResuelto: EjemploResuelto;
   practica: PracticaItem[];
+  aplicacionResuelta?: AplicacionResuelta;
   aplicacion: string;
   autoevaluacion: string[];
   recursos: RecursoItem[];
@@ -300,8 +308,41 @@ export const ContenidoBloqueSchema = z.object({
 
 export const EjemploResueltoSchema = z.object({
   enunciado: z.string().min(10, 'El enunciado del ejemplo debe ser detallado'),
-  pasos: z.array(z.string().min(5)).min(2, 'El ejemplo resuelto requiere al menos 2 pasos numerados'),
+  pasos: z
+    .array(z.string().min(5))
+    .min(2, 'El ejemplo resuelto debe tener al menos 2 pasos numerados'),
 });
+
+export const LEGACY_V2_NARRATIVE_MIN_WORDS = 40;
+export const LEGACY_V2_NARRATIVE_MIN_CHARS = 200;
+
+/**
+ * Excepción explícita y acotada SOLO para lectura/exportación de libros heredados `v2`
+ * ya persistidos en Neon (5 de 24 planeaciones tienen 12 sesiones: 11 de 1 paso real y
+ * 1 narrativa sin marcadores de paso de 59 palabras / 401 caracteres en Actividades
+ * Artísticas y Culturales block_1 s6, antes ocultas por el relleno sintético eliminado en
+ * PR 4.7.1). Si `pasos` está vacío, exige enunciado narrativo sustantivo (>= 40 palabras
+ * y >= 200 caracteres) para impedir ejemplos vacíos o triviales.
+ * Nunca se usa en `v3` ni relaja `EjemploResueltoSchema` / `StudentSessionSchema`.
+ */
+export const LegacyV2EjemploResueltoSchema = z
+  .object({
+    enunciado: z.string().min(10, 'El enunciado del ejemplo debe ser detallado'),
+    pasos: z.array(z.string().min(5)),
+  })
+  .superRefine((ejemplo, ctx) => {
+    if (ejemplo.pasos.length === 0) {
+      const trimmed = ejemplo.enunciado.trim();
+      const words = trimmed ? trimmed.split(/\s+/).filter(Boolean).length : 0;
+      if (words < LEGACY_V2_NARRATIVE_MIN_WORDS || trimmed.length < LEGACY_V2_NARRATIVE_MIN_CHARS) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Ejemplo narrativo legacy v2 sin pasos requiere enunciado de al menos ${LEGACY_V2_NARRATIVE_MIN_WORDS} palabras y ${LEGACY_V2_NARRATIVE_MIN_CHARS} caracteres (recibido: ${words} palabras, ${trimmed.length} caracteres)`,
+          path: ['enunciado'],
+        });
+      }
+    }
+  });
 
 export const PracticaItemSchema = z.object({
   enunciado: z.string().min(10, 'El enunciado del ejercicio debe tener datos concretos'),
@@ -321,8 +362,91 @@ export const SpotMaterialSchema = z.object({
   anchoCm: z.number().max(4.2, 'El ancho del asset spot no puede superar 4.2 cm (>= 300 DPI)').optional(),
 });
 
-export const StudentSessionSchema = z.object({
+export const EditorialQualityContractVersionSchema = z.enum(['v2', 'v3']);
+
+export const AplicacionResueltaSchema = z.object({
+  planteamiento: z
+    .string()
+    .min(20, 'El planteamiento de la aplicación resuelta debe describir actor, contexto y datos o fuente'),
+  pasos: z
+    .array(z.string().min(10, 'Cada paso de la aplicación resuelta debe incluir desarrollo explícito'))
+    .min(3, 'La aplicación resuelta requiere al menos 3 pasos concretos'),
+  resultado: z
+    .string()
+    .min(10, 'La aplicación resuelta debe declarar un resultado o decisión concreta'),
+  verificacion: z
+    .string()
+    .min(10, 'La aplicación resuelta debe explicar cómo se verifica el resultado'),
+});
+
+export const APLICACION_RESUELTA_MIN_WORDS = 100;
+export const APLICACION_RESUELTA_MAX_WORDS = 140;
+export const APLICACION_RESUELTA_MAX_JACCARD_OVERLAP = 0.5;
+
+/**
+ * SSoT determinista del contrato `aplicacionResuelta` (v3): valida presencia,
+ * esquema (3+ pasos), rango exacto de palabras [100, 140] y anti-duplicación
+ * (Jaccard < 0.5) respecto a `ejemploResuelto`. Usado en sharding, finalizer y compose.
+ */
+export function validateAplicacionResueltaContract(
+  plan: Pick<SessionPlan, 'aplicacionResuelta' | 'ejemploResuelto'>,
+  options?: { minWords?: number; maxWords?: number; maxJaccardOverlap?: number }
+): string[] {
+  const ar = plan.aplicacionResuelta;
+  if (!ar) {
+    return [
+      'falta aplicacionResuelta obligatoria en contrato v3 (planteamiento, 3 pasos, resultado y verificacion en 100–140 palabras sobre un caso distinto)',
+    ];
+  }
+  const parsed = AplicacionResueltaSchema.safeParse(ar);
+  if (!parsed.success) {
+    return parsed.error.issues.map(
+      (issue) => `aplicacionResuelta.${issue.path.join('.') || 'root'}: ${issue.message}`
+    );
+  }
+
+  const issues: string[] = [];
+  const { planteamiento, pasos, resultado, verificacion } = parsed.data;
+  const fullText = [planteamiento, ...pasos, resultado, verificacion].join(' ').trim();
+  const words = fullText ? fullText.split(/\s+/).filter(Boolean).length : 0;
+  const minWords = options?.minWords ?? APLICACION_RESUELTA_MIN_WORDS;
+  const maxWords = options?.maxWords ?? APLICACION_RESUELTA_MAX_WORDS;
+  if (words < minWords) {
+    issues.push(`aplicacionResuelta tiene ${words} palabras (mínimo ${minWords})`);
+  } else if (words > maxWords) {
+    issues.push(`aplicacionResuelta tiene ${words} palabras (máximo ${maxWords})`);
+  }
+
+  const maxOverlap = options?.maxJaccardOverlap ?? APLICACION_RESUELTA_MAX_JACCARD_OVERLAP;
+  const normTokens = (s: string) =>
+    s
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((tok) => tok.length >= 4);
+  const ejSet = new Set(normTokens(plan.ejemploResuelto || ''));
+  const arSet = new Set(normTokens(fullText));
+  if (ejSet.size > 0 && arSet.size > 0) {
+    let overlap = 0;
+    for (const tok of arSet) {
+      if (ejSet.has(tok)) overlap++;
+    }
+    const union = ejSet.size + arSet.size - overlap;
+    if (union > 0 && overlap / union >= maxOverlap) {
+      issues.push(
+        'aplicacionResuelta duplica el caso de ejemploResuelto (debe resolver un caso completamente distinto)'
+      );
+    }
+  }
+
+  return issues;
+}
+
+const StudentSessionBaseShape = {
   numero: z.number().int().positive(),
+  contractVersion: EditorialQualityContractVersionSchema.optional(),
   titulo: z.string().min(5),
   objetivo: z.string().min(10, 'El objetivo debe describir lo que el estudiante va a aprender'),
   motivacion: z.string().min(20, 'La motivación situada debe presentar un caso real o detonador'),
@@ -330,6 +454,7 @@ export const StudentSessionSchema = z.object({
   contenido: z.array(ContenidoBloqueSchema).min(1, 'La sesión debe contener teoría real'),
   ejemploResuelto: EjemploResueltoSchema,
   practica: z.array(PracticaItemSchema).min(1, 'Debe incluir al menos un ejercicio práctico'),
+  aplicacionResuelta: AplicacionResueltaSchema.optional(),
   aplicacion: z.string().min(15, 'Debe incluir aplicación a la vida real'),
   autoevaluacion: z.array(z.string()).min(2, 'Debe incluir al menos 2 puntos de autoevaluación'),
   recursos: z.array(RecursoItemSchema).min(1, 'Debe incluir al menos 1 recurso de ampliación'),
@@ -340,6 +465,45 @@ export const StudentSessionSchema = z.object({
   digitalToolQr: DigitalToolQrSchema.optional(),
   activeSpaces: z.array(ActiveSpaceSchema).optional(),
   guidedRootInquiry: GuidedRootInquirySchema.optional(),
+};
+
+export const StudentSessionSchema = z.object(StudentSessionBaseShape).superRefine((session, ctx) => {
+  const isV3Session =
+    session.contractVersion === 'v3' || session.aplicacionResuelta !== undefined;
+  if (isV3Session) {
+    if (session.ejemploResuelto.pasos.length < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'El ejemplo resuelto v3 requiere al menos 2 pasos numerados ("Paso N:")',
+        path: ['ejemploResuelto', 'pasos'],
+      });
+    }
+    if (session.practica.length < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'La sesión v3 requiere al menos 2 ejercicios prácticos',
+        path: ['practica'],
+      });
+    }
+    if (!session.aplicacionResuelta) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'V3_QUALITY_INCOMPLETE: aplicacionResuelta requerida en sesión v3',
+        path: ['aplicacionResuelta'],
+      });
+    }
+  }
+});
+
+/**
+ * Excepción explícita de compatibilidad SOLO para sesiones heredadas `v2` ya persistidas
+ * cuyo `ejemploResuelto` real tiene < 2 pasos. Rechaza estrictamente cualquier sesión `v3`.
+ */
+export const LegacyV2StudentSessionSchema = z.object({
+  ...StudentSessionBaseShape,
+  contractVersion: z.literal('v2').optional(),
+  ejemploResuelto: LegacyV2EjemploResueltoSchema,
+  aplicacionResuelta: z.undefined().optional(),
 });
 
 export const StudentChapterSchema = z.object({
@@ -358,7 +522,9 @@ export const StudentChapterSchema = z.object({
   projectSections: z.array(StudentProjectSectionSchema).optional(),
   evaluationSections: z.array(StudentEvaluationSectionSchema).optional(),
   printEdition: PrintEditionConfigSchema.optional(),
-  sesiones: z.array(StudentSessionSchema).min(1, 'El capítulo debe contener sesiones'),
+  sesiones: z
+    .array(z.union([StudentSessionSchema, LegacyV2StudentSessionSchema]))
+    .min(1, 'El capítulo debe contener sesiones'),
 }).superRefine((chapter, ctx) => {
   // Invariante Load-Bearing anti-F11: continuidad estricta 1..N sin omisiones ni desorden
   for (let i = 0; i < chapter.sesiones.length; i++) {
@@ -535,19 +701,99 @@ export function parseContenidoToBloques(rawContenido: string): ContenidoBloque[]
 }
 
 /**
+ * Error explícito fail-closed cuando `ejemploResuelto` viene vacío o ausente.
+ * Prohibido inventar ejemplos o pasos genéricos en silencio (PR 4.7.1).
+ */
+export class MissingWorkedExampleError extends Error {
+  constructor(message = 'Falta ejemploResuelto real en la sesión; no se permite sintetizar un ejemplo genérico.') {
+    super(message);
+    this.name = 'MissingWorkedExampleError';
+  }
+}
+
+type SessionContractLike = {
+  contractVersion?: string;
+  aplicacionResuelta?: unknown;
+  aplicacion_resuelta?: unknown;
+  resolvedApplication?: unknown;
+};
+
+type WorkbookContractLike = {
+  contractVersion?: string;
+  missions?: Array<{ sessionPlans?: Array<SessionContractLike> }>;
+};
+
+/**
+ * Resuelve la versión de contrato de una sesión sin permitir downgrade silencioso v3 → v2:
+ * si `contractVersion === 'v3'` O si el plan persistido trae `aplicacionResuelta` (o sus
+ * alias), se interpreta como `'v3'` incluso cuando `contractVersion` falte.
+ * Los planes antiguos sin `contractVersion` ni `aplicacionResuelta` siguen leyendo como `'v2'`.
+ */
+export function resolveSessionContractVersion(
+  plan: SessionContractLike | null | undefined,
+): EditorialQualityContractVersion {
+  if (!plan) return 'v2';
+  if (plan.contractVersion === 'v3') return 'v3';
+  if (
+    plan.aplicacionResuelta !== undefined ||
+    plan.aplicacion_resuelta !== undefined ||
+    plan.resolvedApplication !== undefined
+  ) {
+    return 'v3';
+  }
+  return 'v2';
+}
+
+/**
+ * Resuelve la versión de contrato de un bloque/workbook sin permitir downgrade silencioso:
+ * si el bloque declara `contractVersion === 'v3'` O contiene al menos una sesión `'v3'`
+ * (incluyendo presencia de `aplicacionResuelta`), el bloque se trata como `'v3'`.
+ */
+export function resolveWorkbookContractVersion(
+  workbook: WorkbookContractLike | null | undefined,
+): EditorialQualityContractVersion {
+  if (!workbook) return 'v2';
+  if (workbook.contractVersion === 'v3') return 'v3';
+  const plans = (workbook.missions ?? []).flatMap((m) => m?.sessionPlans ?? []);
+  if (plans.some((p) => resolveSessionContractVersion(p) === 'v3')) return 'v3';
+  return 'v2';
+}
+
+/**
+ * Determina si un conjunto de bloques en alcance de exportación (bloque individual o
+ * compendio semestral) pertenece al contrato `v3`. Si cualquiera de los bloques o el
+ * workbook de respaldo es `v3`, la exportación es estrictamente fail-closed (nunca fallback legado).
+ */
+export function isWorkbooksScopeV3(
+  scopedWorkbooks: Record<string, { current?: WorkbookContractLike | null } | undefined> | null | undefined,
+  fallbackWorkbook?: WorkbookContractLike | null,
+): boolean {
+  if (resolveWorkbookContractVersion(fallbackWorkbook) === 'v3') return true;
+  if (!scopedWorkbooks) return false;
+  for (const entry of Object.values(scopedWorkbooks)) {
+    if (resolveWorkbookContractVersion(entry?.current) === 'v3') return true;
+  }
+  return false;
+}
+
+/**
  * Convierte una cadena de ejemplo resuelto en el formato estructurado
  * { enunciado: string, pasos: string[] } requerido por el motor editorial.
+ * Fail-closed: si el ejemplo está vacío lanza `MissingWorkedExampleError` y
+ * nunca rellena pasos faltantes con texto genérico.
+ *
+ * Cuando `options.strictV3` es `true`, exige marcadores explícitos `"Paso N"` y
+ * JAMÁS deriva pasos heurísticamente desde oraciones sueltas ni listas genéricas.
  */
-export function parseEjemploResuelto(rawEjemplo: string): EjemploResuelto {
-  if (!rawEjemplo || typeof rawEjemplo !== 'string') {
-    return {
-      enunciado: 'Ejemplo resuelto de aplicación guiada.',
-      pasos: [
-        'Identificar los datos, conceptos o criterios iniciales del planteamiento.',
-        'Desarrollar el procedimiento paso a paso y validar la conclusión.',
-      ],
-    };
+export function parseEjemploResuelto(
+  rawEjemplo: string,
+  options?: { strictV3?: boolean },
+): EjemploResuelto {
+  if (!rawEjemplo || typeof rawEjemplo !== 'string' || !rawEjemplo.trim()) {
+    throw new MissingWorkedExampleError();
   }
+
+  const strictV3 = options?.strictV3 === true;
 
   // Expand inline step markers ("... Paso 1: ... Paso 2: ...") into separate segments
   const normalizedRaw = formatSolvedExampleBlocks(rawEjemplo);
@@ -557,9 +803,10 @@ export function parseEjemploResuelto(rawEjemplo: string): EjemploResuelto {
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
   const hasExplicitPasoMarkers = lines.some((l) => /^paso\s*\d+\s*[:.\-–]?/i.test(l));
-  const pasoRegex = hasExplicitPasoMarkers
-    ? /^paso\s*\d+\s*[:.\-–]?\s*(.+)$/i
-    : /^(?:paso\s*\d+\s*[:.\-–]?|\d+[.)\-]|[-*•])\s*(.+)$/i;
+  const pasoRegex =
+    strictV3 || hasExplicitPasoMarkers
+      ? /^paso\s*\d+\s*[:.\-–]?\s*(.+)$/i
+      : /^(?:paso\s*\d+\s*[:.\-–]?|\d+[.)\-]|[-*•])\s*(.+)$/i;
 
   const pasos: string[] = [];
   const enunciadoLines: string[] = [];
@@ -572,8 +819,6 @@ export function parseEjemploResuelto(rawEjemplo: string): EjemploResuelto {
       .trim();
 
   const barePasoLabelRe = /^paso\s*\d+\s*[:.\-–—\s]*$/i;
-  const standaloneConclusionRe =
-    /^[:;•*\-–—.\s]*((?:Conclusi[oó]n|Resultado\s+final|Interpretaci[oó]n)\s*:\s*.+)$/i;
   let prevWasBarePaso = false;
 
   for (const line of lines) {
@@ -588,12 +833,11 @@ export function parseEjemploResuelto(rawEjemplo: string): EjemploResuelto {
       if (cleanedPaso) pasos.push(cleanedPaso);
       continue;
     }
-    if (prevWasBarePaso && pasos.length > 0) {
-      const conclusionMatch = line.match(standaloneConclusionRe);
-      if (conclusionMatch) {
-        prevWasBarePaso = false;
-        const cleanedConclusion = cleanPasoText(conclusionMatch[1]);
-        if (cleanedConclusion) pasos.push(cleanedConclusion);
+    if (prevWasBarePaso) {
+      prevWasBarePaso = false;
+      const cleanedBody = cleanPasoText(line);
+      if (cleanedBody) {
+        pasos.push(cleanedBody);
         continue;
       }
     }
@@ -617,8 +861,10 @@ export function parseEjemploResuelto(rawEjemplo: string): EjemploResuelto {
       .replace(/^(?:planteamiento|problema|situaci[oó]n|enunciado)\s*:\s*/i, '')
       .trim() || (pasos.length > 0 ? pasos.shift()! : rawEjemplo.slice(0, 140).trim());
 
-  // If no explicit "Paso N" markers existed, derive steps from sentences of the example itself
-  if (pasos.length === 0 && enunciado.length > 80) {
+  // En legado v2 (strictV3 = false), si no hubo marcadores "Paso N", deriva segmentos reales
+  // desde las oraciones propias del ejemplo. En v3 (strictV3 = true) se prohíbe derivar pasos
+  // desde oraciones: debe incluir marcadores "Paso N" explícitos o fallar cerrado.
+  if (!strictV3 && pasos.length === 0 && enunciado.length > 80) {
     const sentences = enunciado
       .split(/(?<=[.?!])\s+(?=[A-ZÁÉÍÓÚÑ¿¡0-9])/)
       .map((s) => s.trim())
@@ -634,15 +880,8 @@ export function parseEjemploResuelto(rawEjemplo: string): EjemploResuelto {
     }
   }
 
-  if (pasos.length < 2) {
-    if (pasos.length === 1) {
-      pasos.push('Verificar la coherencia del resultado con el contexto planteado.');
-    } else {
-      pasos.push('Identificar los elementos, relaciones o datos clave del planteamiento.');
-      pasos.push('Desarrollar el procedimiento correspondiente y comprobar la conclusión.');
-    }
-  }
-
+  // Fail-closed: no inventar pasos genéricos de relleno si el ejemplo tiene < 2 pasos reales;
+  // EjemploResueltoSchema / gate v3 rechazarán el plan incompleto para reparación dirigida.
   return { enunciado, pasos };
 }
 
@@ -695,6 +934,9 @@ function extractSessionMaterialSpot(
     rawPlan.motivacion,
     rawPlan.contenido,
     rawPlan.ejemploResuelto,
+    rawPlan.aplicacionResuelta?.planteamiento,
+    ...(rawPlan.aplicacionResuelta?.pasos ?? []),
+    rawPlan.aplicacionResuelta?.resultado,
     rawPlan.aplicacion,
     rawPlan.productoIntegrador,
     ...(Array.isArray(rawPlan.practica) ? rawPlan.practica.map((p) => p.enunciado) : []),
@@ -751,6 +993,23 @@ function extractSessionSidenote(
   return undefined;
 }
 
+function adaptAplicacionResuelta(
+  raw: SessionPlan['aplicacionResuelta'],
+): AplicacionResuelta | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const planteamiento = typeof raw.planteamiento === 'string' ? raw.planteamiento.trim() : '';
+  const pasos = Array.isArray(raw.pasos)
+    ? raw.pasos
+        .filter((p): p is string => typeof p === 'string')
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0)
+    : [];
+  const resultado = typeof raw.resultado === 'string' ? raw.resultado.trim() : '';
+  const verificacion = typeof raw.verificacion === 'string' ? raw.verificacion.trim() : '';
+  if (!planteamiento && pasos.length === 0 && !resultado && !verificacion) return undefined;
+  return { planteamiento, pasos, resultado, verificacion };
+}
+
 export function adaptSessionPlanToStudentSession(
   plan: SessionPlan,
   tituloPersonalizado?: string,
@@ -760,12 +1019,17 @@ export function adaptSessionPlanToStudentSession(
   // ANTES de despojar los tokens [[material:...]] del texto del estudiante.
   const materialSpot = extractSessionMaterialSpot(plan, options?.uacName);
   plan = stripMaterialTokensDeep(plan);
+  const contractVersion = resolveSessionContractVersion(plan);
   const contenido = parseContenidoToBloques(plan.contenido);
-  const ejemploResuelto = parseEjemploResuelto(plan.ejemploResuelto);
+  const ejemploResuelto = parseEjemploResuelto(plan.ejemploResuelto, {
+    strictV3: contractVersion === 'v3',
+  });
   const sidenote = extractSessionSidenote(plan, contenido);
+  const aplicacionResuelta = adaptAplicacionResuelta(plan.aplicacionResuelta);
 
   return {
     numero: plan.sessionNumber,
+    contractVersion,
     titulo: tituloPersonalizado || tituloDeSesion(plan.sessionNumber, plan.objetivo),
     objetivo: plan.objetivo,
     motivacion: plan.motivacion,
@@ -776,6 +1040,7 @@ export function adaptSessionPlanToStudentSession(
       enunciado: p.enunciado,
       pista: p.pista,
     })),
+    ...(aplicacionResuelta ? { aplicacionResuelta } : {}),
     aplicacion: plan.aplicacion,
     autoevaluacion: plan.autoevaluacion,
     recursos: plan.recursos.map((r) => ({
@@ -812,6 +1077,7 @@ export function adaptStudentSessionToSessionPlan(session: StudentSession): Sessi
 
   return {
     sessionNumber: session.numero,
+    ...(session.contractVersion ? { contractVersion: session.contractVersion } : {}),
     objetivo: session.objetivo,
     motivacion: session.motivacion,
     saberesPrevios: session.saberesPrevios,
@@ -821,6 +1087,7 @@ export function adaptStudentSessionToSessionPlan(session: StudentSession): Sessi
       enunciado: p.enunciado,
       pista: p.pista,
     })),
+    ...(session.aplicacionResuelta ? { aplicacionResuelta: session.aplicacionResuelta } : {}),
     aplicacion: session.aplicacion,
     autoevaluacion: session.autoevaluacion,
     recursos: session.recursos.map((r) => ({

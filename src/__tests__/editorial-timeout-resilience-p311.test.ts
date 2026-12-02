@@ -58,7 +58,7 @@ describe('P3.1.1 — Resiliencia ante Timeouts, Anti-Retry Storm y Macro Target 
       email: 'docente@sems.puebla.gob.mx',
       name: 'Docente Titular',
       subsystem: 'bt',
-    } as any);
+    } as unknown as Awaited<ReturnType<typeof getTeacherByEmail>>);
 
     vi.mocked(getSubscriptionStatus).mockResolvedValue({
       plan: {
@@ -85,7 +85,7 @@ describe('P3.1.1 — Resiliencia ante Timeouts, Anti-Retry Storm y Macro Target 
       usedSubjectsCount: 1,
       availableSlots: 9,
       isAdmin: true,
-    } as any);
+    } as unknown as Awaited<ReturnType<typeof getSubscriptionStatus>>);
   });
 
   describe('1. GET /api/pdf/libro-editorial/[id] Resiliencia 200 Idle (Anti-404)', () => {
@@ -113,21 +113,21 @@ describe('P3.1.1 — Resiliencia ante Timeouts, Anti-Retry Storm y Macro Target 
         },
       };
 
-      const weeklyHours = resolveWeeklyHours(mockPlanning as any);
+      const weeklyHours = resolveWeeklyHours(mockPlanning);
       expect(weeklyHours).toBe(3);
 
       const blockBudget = computeContentBudget(weeklyHours);
       expect(blockBudget.sessionsPerBlock).toBe(18);
       expect(blockBudget.targetWords.min).toBe(20250);
-      expect(blockBudget.targetWords.ideal).toBe(21375);
-      expect(blockBudget.targetWords.max).toBe(22500);
+      expect(blockBudget.targetWords.ideal).toBe(22725);
+      expect(blockBudget.targetWords.max).toBe(25200);
 
       const totalWorkbookBlocks = 3;
       const macroTargetWords = blockBudget.targetWords.ideal * totalWorkbookBlocks;
       const semestralMinimumWords = blockBudget.targetWords.min * totalWorkbookBlocks;
 
       // Invariantes matemáticas estrictas
-      expect(macroTargetWords).toBe(64125); // 21,375 * 3
+      expect(macroTargetWords).toBe(68175); // 22,725 * 3
       expect(semestralMinimumWords).toBe(60750); // 20,250 * 3
       expect(macroTargetWords).toBeGreaterThan(25000); // Reemplazó el hardcoded 25,000 legacy
     });
@@ -139,17 +139,17 @@ describe('P3.1.1 — Resiliencia ante Timeouts, Anti-Retry Storm y Macro Target 
         },
       };
 
-      const weeklyHours = resolveWeeklyHours(mockPlanning as any);
+      const weeklyHours = resolveWeeklyHours(mockPlanning);
       expect(weeklyHours).toBe(4);
 
       const blockBudget = computeContentBudget(weeklyHours);
       expect(blockBudget.sessionsPerBlock).toBe(24);
       expect(blockBudget.targetWords.min).toBe(27000); // 24 * 1125
-      expect(blockBudget.targetWords.max).toBe(30000); // 24 * 1250
-      expect(blockBudget.targetWords.ideal).toBe(28500);
+      expect(blockBudget.targetWords.max).toBe(33600); // 24 * 1400
+      expect(blockBudget.targetWords.ideal).toBe(30300);
 
       const macroTargetWords = blockBudget.targetWords.ideal * 3;
-      expect(macroTargetWords).toBe(85500);
+      expect(macroTargetWords).toBe(90900);
     });
   });
 

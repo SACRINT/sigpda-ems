@@ -13,6 +13,7 @@ import {
 import { buildExtraDocx, buildCombinedExtraDocx } from '@/lib/docx-helpers';
 import { generateDocx, generateSecuenciaDocx } from '@/lib/docx-generator';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
+import { V3ExportBlockedError } from '@/lib/editorial/compose-student-sessions';
 import {
   buildSacrintDecksForWorkbook,
   buildSacrintInfographic,
@@ -413,6 +414,7 @@ async function handleBulkDocx(request: NextRequest) {
           zip.file(`06_Libro_Semestral_${subjectCode}.docx`, docx);
         }
       } catch (err) {
+        if (err instanceof V3ExportBlockedError) throw err;
         logger.warn('Error compiling Semestral Workbook Docx for bulk zip:', { error: err });
       }
 
@@ -607,6 +609,17 @@ async function handleBulkDocx(request: NextRequest) {
       headers,
     });
   } catch (error) {
+    if (error instanceof V3ExportBlockedError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: error.code,
+          reason: error.reason,
+          dropped: error.dropped,
+        },
+        { status: 422 }
+      );
+    }
     const msg = error instanceof Error ? error.message : 'Error desconocido';
     logger.error('Bulk DOCX export error:', msg);
     return new Response(`Error: ${msg}`, { status: 500 });

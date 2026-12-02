@@ -81,22 +81,35 @@ const VALID_VISUAL_SYNTHESIS: SessionVisualSynthesis = {
 function makeCompleteSessionPlan(sessionNumber: number, includeVisual = true): SessionPlan {
   const base: SessionPlan = {
     sessionNumber,
+    contractVersion: 'v3',
     objetivo: `Analizas los principios centrales de la sesión ${sessionNumber} y los aplicas en un caso real de tu comunidad escolar.`,
     motivacion: words(80, 'contexto'),
     saberesPrevios: `${words(55, 'saber')} ¿Qué relación identificas con tu experiencia previa?`,
     contenido: [
-      `${words(130, 'definicion')}.`,
-      `${words(130, 'procedimiento')}.`,
-      `${words(130, 'verificacion')}.`,
+      `${words(110, 'definicion')}.`,
+      `${words(110, 'procedimiento')}.`,
+      `${words(110, 'verificacion')}.`,
     ].join('\n\n'),
     ejemploResuelto: [
-      `Planteamiento: ${words(55, 'situacion')}.`,
-      `Paso 1: ${words(55, 'analisis')}.`,
-      `Paso 2: ${words(55, 'criterio')}.`,
-      `Paso 3: ${words(55, 'desarrollo')}.`,
-      `Paso 4: ${words(55, 'contraste')}.`,
-      'Conclusión: El análisis demuestra que la propuesta es coherente y cumple el criterio = 100%.',
+      `Planteamiento: ${words(50, 'situacion')}.`,
+      `Paso 1: ${words(45, 'analisis')}.`,
+      `Paso 2: ${words(45, 'criterio')}.`,
+      `Paso 3: ${words(45, 'desarrollo')}.`,
+      `Paso 4: Conclusión: ${words(40, 'contraste')} El análisis demuestra que la propuesta es coherente y cumple el criterio = 100%.`,
     ].join('\n'),
+    aplicacionResuelta: {
+      planteamiento:
+        'En un aviso vecinal de la junta auxiliar se rechaza un taller de reciclaje escolar atacando únicamente al vecino que redactó la convocatoria sin revisar los beneficios ambientales.',
+      pasos: [
+        'Extrae la tesis implícita del aviso vecinal que busca frenar el taller de reciclaje comunitario.',
+        'Examina la premisa utilizada y comprueba que se dirige contra la persona del autor y no contra el contenido.',
+        'Contrasta el aviso con el criterio de pertinencia lógica para clasificar el razonamiento como falacia ad hominem.',
+      ],
+      resultado:
+        'El comunicado carece de razones pertinentes sobre la viabilidad real del taller escolar.',
+      verificacion:
+        'Al retirar el ataque personal no queda ninguna evidencia sobre costos, horarios ni impacto ambiental.',
+    },
     practica: [
       {
         enunciado: `${words(55, 'enunciado')} Explica y justifica tu conclusión con evidencias concretas.`,
@@ -317,7 +330,7 @@ describe('2. Invariante matemático del contrato de palabras y umbrales de densi
     const thresholds = densityThresholdsFor(target, true, true);
     expect(thresholds.minTotalWords).toBeGreaterThanOrEqual(990);
     expect(thresholds.minTotalWords).not.toBe(720);
-    expect(thresholds.minContenidoWords).toBe(320);
+    expect(thresholds.minContenidoWords).toBe(300);
     expect(thresholds.minEjemploWords).toBe(220);
     expect(thresholds.requireVisualSynthesis).toBe(true);
 

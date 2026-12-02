@@ -129,7 +129,7 @@ ALINEACION DURA — TERMINOS OBLIGATORIOS DE LA PLANEACION (reproduce su redacci
       'EJEMPLO DE REFERENCIA PARA "sessionPlans" (intégralo dentro del mismo JSON raíz de salida):',
       canonicalSessionJson,
       '',
-      'PRECEDENCIA: este Contrato Canónico V2 sustituye cualquier cuota o ejemplo de sessionPlans indicado antes.',
+      'PRECEDENCIA: este Contrato Canónico V3 sustituye cualquier cuota o ejemplo de sessionPlans indicado antes.',
     ].join('\n');
 
   const registrationLogDirective =
@@ -221,7 +221,7 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con este formato:
       "sufficient": "Cumple de forma básica con asistencia docente.",
       "insufficient": "No cumple las especificaciones mínimas."
     }
-  ]${shardingEnabled ? '' : `,\n  "sessionPlans": [ /* EXACTAMENTE ${sessionCount} planes completos (sesiones ${coveredSessions.join(', ')}) según Contrato Canónico V2 */ ]`}
+  ]${shardingEnabled ? '' : `,\n  "sessionPlans": [ /* EXACTAMENTE ${sessionCount} planes completos (sesiones ${coveredSessions.join(', ')}) según Contrato Canónico V3 */ ]`}
 }
 
 INDICE DE MATERIALES AUTORIZADOS (usa SOLO estos slugs en los tokens [[material:slug]] de requiredMaterials; lo que no esté aquí, en texto plano):
@@ -246,13 +246,13 @@ Problemática PAEC: ${input.paecContext}
 Presupuesto total para esta misión: mínimo ${input.targetWords.min} palabras (ideal ~${input.targetWords.ideal} palabras).
 
 DISTRIBUCIÓN CALIBRADA DE PALABRAS:
-- sessionPlans (${sessionCount} sesiones): OBLIGATORIO redactar las ${sessionCount} sesiones completas (${coveredSessions.join(', ')}), con ~${targetWordsPerPlan} palabras por sesión (total planes: ~${totalPlansTarget} palabras). Respeta íntegramente la estructura y profundidad del Contrato Canónico V2; no comprimas campos ni omitas la solución de las prácticas, el ejemplo resuelto ni sintesisVisual.
+- sessionPlans (${sessionCount} sesiones): OBLIGATORIO redactar las ${sessionCount} sesiones completas (${coveredSessions.join(', ')}), con ~${targetWordsPerPlan} palabras por sesión (total planes: ~${totalPlansTarget} palabras). Respeta íntegramente la estructura y profundidad del Contrato Canónico V3; no comprimas campos ni omitas aplicacionResuelta, la solución de las prácticas, el ejemplo resuelto ni sintesisVisual.
 - communityUtility: ~${utilityTarget} palabras (descripción e impacto comunitario PAEC)
 - phases: ~${phasesTarget} palabras (instrucciones detalladas y operativas por fases de desarrollo)
 - autonomousChallenge: ~${challengeTarget} palabras (validación autónoma de campo)
 - rubricSummary: ~${rubricTarget} palabras (criterios y descriptores analíticos)
 
-Esta sección narrativa debe sumar aproximadamente ${remainingNarrativeTarget} palabras; los planes de sesión respetan la estructura y profundidad del Contrato Canónico V2 para alcanzar el presupuesto total de ~${input.targetWords.ideal} palabras.
+Esta sección narrativa debe sumar aproximadamente ${remainingNarrativeTarget} palabras; los planes de sesión respetan la estructura y profundidad del Contrato Canónico V3 para alcanzar el presupuesto total de ~${input.targetWords.ideal} palabras.
 Incluye explicaciones detalladas, ejemplos múltiples, pasos numerados extensos y espacios para que el estudiante trabaje.
 
 Redacta la Misión del Proyecto, el Desarrollo del Producto o Evidencia Y las ${sessionCount} sesiones completas (${coveredSessions.join(', ')}) con máxima extensión y profundidad sin abreviar:`;
@@ -293,23 +293,94 @@ Redacta la Misión del Proyecto, el Desarrollo del Producto o Evidencia Y las ${
         );
     let parsed = robustJsonParse(rawResponse);
 
-    // Validación de extensión mínima + cobertura total de sesiones (Fase A)
+    // Validación de extensión mínima + cobertura total de sesiones + fases válidas (Fase A / PR 4.7.1)
+    type ValidatedPhase = {
+      phaseNum: number;
+      title: string;
+      allocatedHours: number;
+      deliverables: string[];
+      instructions: string;
+    };
+    const validateRawProjectPhases = (
+      rawPhases: unknown
+    ): { ok: boolean; issues: string[]; phases: ValidatedPhase[] } => {
+      if (!Array.isArray(rawPhases) || rawPhases.length === 0) {
+        return {
+          ok: false,
+          issues: ['phases ausente o vacío (se requiere al menos 1 fase con title e instructions)'],
+          phases: [],
+        };
+      }
+      const issues: string[] = [];
+      const validated: ValidatedPhase[] = [];
+      for (let i = 0; i < rawPhases.length; i++) {
+        const raw = rawPhases[i];
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          issues.push(`Fase #${i + 1}: objeto de fase inválido`);
+          continue;
+        }
+        const p = raw as Record<string, unknown>;
+        const title = typeof p.title === 'string' ? p.title.trim() : '';
+        const instructions = typeof p.instructions === 'string' ? p.instructions.trim() : '';
+        const deliverables = Array.isArray(p.deliverables)
+          ? (p.deliverables as unknown[])
+              .filter((d): d is string => typeof d === 'string' && d.trim().length >= 2)
+              .map((d) => d.trim())
+          : [];
+        const label = title.length >= 2 ? `"${title}"` : `Fase #${i + 1}`;
+        if (title.length < 2) {
+          issues.push(`${label}: title ausente o menor a 2 caracteres`);
+        }
+        if (instructions.length < 3) {
+          issues.push(`${label}: instructions ausente o menor a 3 caracteres`);
+        }
+        if (deliverables.length === 0) {
+          issues.push(`${label}: deliverables ausente o vacío (se requiere al menos 1 entregable real)`);
+        }
+        if (title.length >= 2 && instructions.length >= 3 && deliverables.length > 0) {
+          validated.push({
+            phaseNum:
+              typeof p.phaseNum === 'number' && Number.isFinite(p.phaseNum) && p.phaseNum > 0
+                ? p.phaseNum
+                : i + 1,
+            title,
+            allocatedHours:
+              typeof p.allocatedHours === 'number' &&
+              Number.isFinite(p.allocatedHours) &&
+              p.allocatedHours > 0
+                ? p.allocatedHours
+                : 2,
+            deliverables,
+            instructions,
+          });
+        }
+      }
+      return { ok: issues.length === 0 && validated.length > 0, issues, phases: validated };
+    };
+
     const objCount = Array.isArray(parsed.learningObjectives) ? parsed.learningObjectives.length : 0;
     const planCount = Array.isArray(parsed.sessionPlans) ? parsed.sessionPlans.length : 0;
     const missingPlans = !useSharding && planCount < coveredSessions.length;
-    if (!hasCachedNarrative && (objCount < 3 || missingPlans)) {
+    const initialPhasesCheck = validateRawProjectPhases(parsed.phases);
+    if (!hasCachedNarrative && (objCount < 3 || missingPlans || !initialPhasesCheck.ok)) {
       attempt = 2;
       logger.warn(
-        `[ProjectWriter] learningObjectives=${objCount} (<3: ${objCount < 3}) o sessionPlans=${planCount}/${coveredSessions.length}. Reintentando con instrucción estricta...`
+        `[ProjectWriter] learningObjectives=${objCount} (<3: ${objCount < 3}), sessionPlans=${planCount}/${coveredSessions.length} o phases inválidas (${initialPhasesCheck.issues.join('; ') || 'ok'}). Reintentando con instrucción estricta...`
       );
       let retryObjCount = objCount;
       let retryPlanCount = planCount;
+      let retryPhasesCheck = initialPhasesCheck;
       for (let retry = 0; retry < 2; retry++) {
         if (input.signal?.aborted) break;
         const strictDirectives: string[] = [];
         if (retryObjCount < 3) {
           strictDirectives.push(
             `Tu respuesta anterior tuvo menos de 3 objetivos en 'learningObjectives'. Genera OBLIGATORIAMENTE al menos 3 a 5 'learningObjectives' exhaustivos, orientados al logro de competencias integrales y vinculados al problema comunitario PAEC.`
+          );
+        }
+        if (!retryPhasesCheck.ok) {
+          strictDirectives.push(
+            `Tu respuesta anterior tuvo fases inválidas en 'phases' (${retryPhasesCheck.issues.join('; ')}). Genera OBLIGATORIAMENTE un arreglo no vacío 'phases' donde CADA fase incluya 'title' (≥2 caracteres), 'instructions' específicas y reales (≥3 caracteres) y al menos un entregable real en 'deliverables' (sin rellenos genéricos).`
           );
         }
         if (!useSharding && retryPlanCount < coveredSessions.length) {
@@ -341,22 +412,49 @@ Redacta la Misión del Proyecto, el Desarrollo del Producto o Evidencia Y las ${
           const nextPlanCount = Array.isArray(retryParsed.sessionPlans)
             ? retryParsed.sessionPlans.length
             : 0;
-          if (useSharding ? nextObjCount >= 3 : nextPlanCount >= coveredSessions.length) {
-            parsed = { ...parsed, ...(useSharding ? {} : { sessionPlans: retryParsed.sessionPlans }) };
-            if (objCount < 3 && nextObjCount >= 3) {
-              parsed.learningObjectives = retryParsed.learningObjectives;
-            }
+          const nextPhasesCheck = validateRawProjectPhases(retryParsed.phases);
+          if (nextPhasesCheck.ok) {
+            parsed = { ...parsed, phases: retryParsed.phases };
+          }
+          if (objCount < 3 && nextObjCount >= 3) {
+            parsed = { ...parsed, learningObjectives: retryParsed.learningObjectives };
+          }
+          if (!useSharding && nextPlanCount >= coveredSessions.length) {
+            parsed = { ...parsed, sessionPlans: retryParsed.sessionPlans };
+          }
+          const mergedObjCount = Array.isArray(parsed.learningObjectives)
+            ? parsed.learningObjectives.length
+            : 0;
+          const mergedPlanCount = Array.isArray(parsed.sessionPlans)
+            ? parsed.sessionPlans.length
+            : 0;
+          const mergedPhasesCheck = validateRawProjectPhases(parsed.phases);
+          if (
+            mergedObjCount >= 3 &&
+            mergedPhasesCheck.ok &&
+            (useSharding || mergedPlanCount >= coveredSessions.length)
+          ) {
             break;
           }
-          retryObjCount = nextObjCount;
-          retryPlanCount = nextPlanCount;
+          retryObjCount = mergedObjCount;
+          retryPlanCount = mergedPlanCount;
+          retryPhasesCheck = mergedPhasesCheck;
           logger.warn(
-            `[ProjectWriter] Reintento ${retry + 1} incompleto: sessionPlans=${nextPlanCount}/${coveredSessions.length}.`
+            `[ProjectWriter] Reintento ${retry + 1} incompleto: sessionPlans=${mergedPlanCount}/${coveredSessions.length}, phasesOk=${mergedPhasesCheck.ok}.`
           );
         } catch (retryErr) {
           logger.warn('[ProjectWriter] Error en reintento, preservando primera respuesta:', { error: String(retryErr) });
         }
       }
+    }
+
+    // Fail-closed (PR 4.7.1): jamás fabricar títulos ni instrucciones genéricas ni persistir
+    // un checkpoint narrativo con `phases` ausentes, vacías o incompletas.
+    const finalPhasesCheck = validateRawProjectPhases(parsed.phases);
+    if (!finalPhasesCheck.ok) {
+      throw new Error(
+        `[BlockIntegrity][ProjectWriter] Fases de proyecto inválidas para "${input.uacName}": ${finalPhasesCheck.issues.join('; ')}. No se fabrican títulos ni instrucciones genéricas.`
+      );
     }
 
     if (useSharding && !hasCachedNarrative && input.onPartialNarrative) {
@@ -367,13 +465,7 @@ Redacta la Misión del Proyecto, el Desarrollo del Producto o Evidencia Y las ${
       }
     }
 
-    const phases = (parsed.phases || []).map((p: Record<string, unknown>, i: number) => ({
-      phaseNum: (p.phaseNum as number) || i + 1,
-      title: (p.title as string) || `Fase ${i + 1}`,
-      allocatedHours: (p.allocatedHours as number) || 2,
-      deliverables: Array.isArray(p.deliverables) ? (p.deliverables as string[]) : ['Entregable de fase'],
-      instructions: (p.instructions as string) || 'Desarrollar las actividades asignadas para esta fase.',
-    }));
+    const phases = finalPhasesCheck.phases;
 
     const projectSection: ProjectSection = {
       artifactName: parsed.artifactName || `Producto Integrador: ${input.uacName}`,
