@@ -648,6 +648,30 @@
 
   #v(1.5pt)
 
+  // 4b. Caso Aplicado Resuelto (Contrato Editorial v3 — full-width antes de PAEC/Autoverificación)
+  #if "aplicacionResuelta" in s and s.aplicacionResuelta != none [
+    #metadata((sessionNum: s.numero, planteamiento: s.aplicacionResuelta.planteamiento)) <rendered-aplicacion-resuelta>
+    #callout-box(
+      title: "Caso Aplicado Resuelto",
+      bg-color: rgb("ecfdf5"),
+      border-color: rgb("059669"),
+      [
+        #text(weight: "bold", size: 8.9pt, fill: rgb("065f46"))[#s.aplicacionResuelta.planteamiento]
+        #v(1.5pt)
+        #set par(spacing: 1.2pt, leading: 0.48em)
+        #for (idx, raw-paso) in s.aplicacionResuelta.pasos.enumerate() [
+          #let clean-paso = raw-paso.replace(regex("(?i)^paso\\s*\\d+\\s*[:.\\-–]?\\s*"), "")
+          #text(fill: rgb("047857"), weight: "bold", size: 8.6pt)[Paso #(idx + 1):] #text(size: 8.6pt, fill: c-slate-dark)[#clean-paso]\
+        ]
+        #v(1.5pt)
+        #text(fill: rgb("065f46"), weight: "bold", size: 8.6pt)[Resultado:] #text(size: 8.6pt, fill: c-slate-dark)[#s.aplicacionResuelta.resultado]\
+        #v(1pt)
+        #text(fill: rgb("047857"), weight: "bold", size: 8.5pt)[Verificación:] #text(size: 8.5pt, style: "italic", fill: c-slate-muted)[#s.aplicacionResuelta.verificacion]
+      ]
+    )
+    #v(1.5pt)
+  ]
+
   // 5. Aplicación Comunitaria y Autoevaluación
   #grid(
     columns: (1fr, 1fr),

@@ -3,7 +3,11 @@ import { shortSubjectCode } from '@/lib/short-filename';
 import { auth } from '@/lib/auth';
 import { getPlanningById, getTeacherByEmail } from '@/lib/db';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
-import { V3ExportBlockedError } from '@/lib/editorial/compose-student-sessions';
+import {
+  V3ContractUpgradeRequiredError,
+  V3EditorialRenderError,
+  V3ExportBlockedError,
+} from '@/lib/editorial/compose-student-sessions';
 import type { Planning } from '@/types/planning';
 
 import { logger } from '@/lib/logger';
@@ -51,7 +55,13 @@ export async function GET(
       updatedAt: rawPlanning.updated_at,
     };
 
-    const { docx, docxEngine } = await compileSemestralWorkbook(id, planning, { format: 'docx' });
+    const url = new URL(request.url);
+    const requiredContract = url.searchParams.get('contract') === 'v3' ? 'v3' : undefined;
+
+    const { docx, docxEngine } = await compileSemestralWorkbook(id, planning, {
+      format: 'docx',
+      requiredContract,
+    });
     if (!docx) {
       throw new Error('No se pudo generar el archivo DOCX semestral');
     }
@@ -67,6 +77,18 @@ export async function GET(
       },
     });
   } catch (error: unknown) {
+    if (error instanceof V3ContractUpgradeRequiredError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          currentContract: error.currentContract,
+          requiredContract: error.requiredContract,
+          legacyBlocks: error.legacyBlocks,
+        },
+        { status: 422 }
+      );
+    }
     if (error instanceof V3ExportBlockedError) {
       return NextResponse.json(
         {
@@ -76,6 +98,17 @@ export async function GET(
           dropped: error.dropped,
         },
         { status: 422 }
+      );
+    }
+    if (error instanceof V3EditorialRenderError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          format: error.format,
+          reason: error.reason,
+        },
+        { status: error.statusCode }
       );
     }
     logger.error('[GET /api/docx/libro-semestral/[id]] Error:', error);

@@ -23,7 +23,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { neon } from '@neondatabase/serverless';
 import { findGenericContent } from '../src/lib/guide-engine/quality/no-generic-content';
-import { auditWorkbooksMapWithSemanticGate } from '../src/lib/guide-engine/quality/semantic-quality-judge';
+import {
+  auditWorkbooksMapWithSemanticGate,
+  resolveAuditCliExitCode,
+} from '../src/lib/guide-engine/quality/semantic-quality-judge';
 import { composeStudentSessionsFromWorkbooks } from '../src/lib/editorial/compose-student-sessions';
 import { evaluateSessionSemanticQualityV3 } from '../src/lib/editorial/semantic-quality-contract';
 import {
@@ -476,8 +479,14 @@ async function main(): Promise<void> {
       ...(note ? { note } : {}),
     };
 
-    if (args.judgeMode === 'all' && auditRes.v3BlocksAudited > 0 && !auditRes.verified100Percent) {
-      process.exitCode = 1;
+    const exitCode = resolveAuditCliExitCode({
+      judgeMode: args.judgeMode,
+      v3BlocksAudited: auditRes.v3BlocksAudited,
+      failedCount: auditRes.failedCount,
+      verified100Percent: auditRes.verified100Percent,
+    });
+    if (exitCode !== 0) {
+      process.exitCode = exitCode;
     }
   }
 

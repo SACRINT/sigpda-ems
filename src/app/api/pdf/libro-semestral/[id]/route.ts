@@ -3,7 +3,11 @@ import { shortSubjectCode } from '@/lib/short-filename';
 import { auth } from '@/lib/auth';
 import { getPlanningById, getTeacherByEmail } from '@/lib/db';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
-import { V3ExportBlockedError } from '@/lib/editorial/compose-student-sessions';
+import {
+  V3ContractUpgradeRequiredError,
+  V3EditorialRenderError,
+  V3ExportBlockedError,
+} from '@/lib/editorial/compose-student-sessions';
 import { QuotaExceededError } from '@/lib/platform/usage-quota-guard';
 import type { Planning } from '@/types/planning';
 
@@ -56,10 +60,12 @@ export async function GET(
     const printEdition =
       url.searchParams.get('printEdition') === 'true' ||
       url.searchParams.get('printEdition') === '1';
+    const requiredContract = url.searchParams.get('contract') === 'v3' ? 'v3' : undefined;
 
     const { pdf, pdfEngine, pdfRolloutDecision } = await compileSemestralWorkbook(id, planning, {
       format: 'pdf',
       printEdition,
+      requiredContract,
       quotaContext: {
         teacherId: teacher.id,
         teacherEmail: session.user.email,
@@ -84,6 +90,18 @@ export async function GET(
       },
     });
   } catch (error: unknown) {
+    if (error instanceof V3ContractUpgradeRequiredError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          currentContract: error.currentContract,
+          requiredContract: error.requiredContract,
+          legacyBlocks: error.legacyBlocks,
+        },
+        { status: 422 }
+      );
+    }
     if (error instanceof V3ExportBlockedError) {
       return NextResponse.json(
         {
@@ -93,6 +111,17 @@ export async function GET(
           dropped: error.dropped,
         },
         { status: 422 }
+      );
+    }
+    if (error instanceof V3EditorialRenderError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          format: error.format,
+          reason: error.reason,
+        },
+        { status: error.statusCode }
       );
     }
     if (error instanceof QuotaExceededError) {

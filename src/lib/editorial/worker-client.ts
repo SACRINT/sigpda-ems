@@ -12,10 +12,44 @@ import { logger } from '@/lib/logger';
 
 export const EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS = 50000;
 export const EDITORIAL_WORKER_MAX_BUDGET_MS = 55000;
+export const EDITORIAL_WORKER_DEFAULT_MAX_RETRIES = 2;
+export const EDITORIAL_WORKER_DEFAULT_RETRY_DELAY_MS = 600;
+const EDITORIAL_WORKER_MAX_RETRY_DELAY_MS = 2500;
+const EDITORIAL_WORKER_MIN_RETRY_BUDGET_MS = 2500;
+
+export class EditorialWorkerError extends Error {
+  readonly statusCode?: number;
+  readonly isTimeout: boolean;
+  readonly isTransient: boolean;
+  readonly attempts: number;
+
+  constructor(
+    message: string,
+    options: {
+      statusCode?: number;
+      isTimeout?: boolean;
+      isTransient?: boolean;
+      attempts?: number;
+    } = {},
+  ) {
+    super(message);
+    this.name = 'EditorialWorkerError';
+    this.statusCode = options.statusCode;
+    this.isTimeout = Boolean(options.isTimeout);
+    this.isTransient = Boolean(options.isTransient);
+    this.attempts = options.attempts ?? 1;
+  }
+}
 
 export interface WorkerCompileOptions {
   sourceDateEpoch?: number | string;
   timeoutMs?: number;
+  /** Reintentos ante fallos transitorios del worker (502/503/504 o red). Default: 2 (máx 3 intentos). */
+  maxRetries?: number;
+  /** Espera base entre reintentos en ms (backoff exponencial acotado). Default: 600ms. */
+  retryDelayMs?: number;
+  /** Permite fallback a `typst` local en desarrollo cuando existe el binario. Default: true. */
+  allowLocalFallback?: boolean;
 }
 
 export interface TypstSourceCompileOptions extends WorkerCompileOptions {
@@ -31,6 +65,7 @@ export interface WorkerCompileResponse {
   nodeHeapDeltaMb: number;
   renderedSessionCount: number;
   renderedProductoIntegradorCount: number;
+  renderedAplicacionResueltaCount?: number;
   binaryVersion: string;
   pdfBuffer: Buffer;
   source: 'remote_worker' | 'local_fallback';
@@ -57,6 +92,7 @@ interface WorkerRawPdfJson {
   nodeHeapDeltaMb: number;
   renderedSessionCount?: number;
   renderedProductoIntegradorCount?: number;
+  renderedAplicacionResueltaCount?: number;
   binaryVersion: string;
   pdfBase64?: string;
   error?: string;
@@ -67,10 +103,40 @@ export function isRemoteEditorialWorkerConfigured(env: Record<string, string | u
   return typeof url === 'string' && url.trim().length > 0;
 }
 
+function isRetryableWorkerHttpStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504 || status === 429;
+}
+
+function isNonTransientClientWorkerError(err: unknown): boolean {
+  return (
+    err instanceof EditorialWorkerError &&
+    !err.isTransient &&
+    typeof err.statusCode === 'number' &&
+    (err.statusCode === 400 ||
+      err.statusCode === 401 ||
+      err.statusCode === 403 ||
+      err.statusCode === 422)
+  );
+}
+
+function isTimeoutLikeError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return true;
+  return /timeout|timed?\s*out|aborted/i.test(err.message);
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function postToEditorialWorker(
   pathname: '/compile' | '/compile-source',
   payload: unknown,
-  timeoutMs: number
+  options: {
+    timeoutMs: number;
+    maxRetries?: number;
+    retryDelayMs?: number;
+  },
 ): Promise<WorkerRawPdfJson> {
   const workerUrl = process.env.EDITORIAL_WORKER_URL!.replace(/\/+$/, '');
   const workerSecret = process.env.EDITORIAL_WORKER_SECRET || '';
@@ -81,23 +147,114 @@ async function postToEditorialWorker(
     headers['Authorization'] = `Bearer ${workerSecret}`;
   }
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const totalTimeoutMs = Math.max(100, options.timeoutMs);
+  const maxRetries = Math.max(0, options.maxRetries ?? EDITORIAL_WORKER_DEFAULT_MAX_RETRIES);
+  const baseRetryDelayMs = Math.max(0, options.retryDelayMs ?? EDITORIAL_WORKER_DEFAULT_RETRY_DELAY_MS);
+  const deadline = Date.now() + totalTimeoutMs;
+  const serializedBody = JSON.stringify(payload);
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Worker retornó status ${response.status}: ${errorText}`);
+  let lastError: EditorialWorkerError | null = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw (
+        lastError ??
+        new EditorialWorkerError(
+          `Presupuesto de tiempo agotado (${totalTimeoutMs}ms) comunicando con ${pathname}`,
+          { statusCode: 504, isTimeout: true, isTransient: true, attempts: attempt + 1 },
+        )
+      );
+    }
+
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: serializedBody,
+        signal: AbortSignal.timeout(remainingMs),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text().catch(() => '');
+        const transient = isRetryableWorkerHttpStatus(response.status);
+        const isTimeout = response.status === 504;
+        const httpErr = new EditorialWorkerError(
+          `Worker retornó status ${response.status}: ${errorText || response.statusText}`,
+          {
+            statusCode: response.status,
+            isTimeout,
+            isTransient: transient,
+            attempts: attempt + 1,
+          },
+        );
+        if (!transient || attempt >= maxRetries) {
+          throw httpErr;
+        }
+        lastError = httpErr;
+      } else {
+        const data = (await response.json()) as WorkerRawPdfJson;
+        if (!data.success || !data.pdfBase64) {
+          throw new EditorialWorkerError(
+            data.error || 'Respuesta del worker incompleta (sin pdfBase64)',
+            { statusCode: 502, isTimeout: false, isTransient: false, attempts: attempt + 1 },
+          );
+        }
+        return data;
+      }
+    } catch (err) {
+      if (err instanceof EditorialWorkerError && !err.isTransient) {
+        throw err;
+      }
+      const timedOut = err instanceof EditorialWorkerError ? err.isTimeout : isTimeoutLikeError(err);
+      const workerErr =
+        err instanceof EditorialWorkerError
+          ? err
+          : new EditorialWorkerError(
+              err instanceof Error ? err.message : String(err),
+              {
+                statusCode: timedOut ? 504 : 502,
+                isTimeout: timedOut,
+                isTransient: !timedOut,
+                attempts: attempt + 1,
+              },
+            );
+
+      // Si el timeout global ya se agotó o no quedan reintentos, abortar de inmediato
+      if (timedOut || attempt >= maxRetries) {
+        throw workerErr;
+      }
+      lastError = workerErr;
+    }
+
+    const remainingBeforeWait = deadline - Date.now();
+    const backoffMs = Math.min(
+      EDITORIAL_WORKER_MAX_RETRY_DELAY_MS,
+      baseRetryDelayMs * Math.pow(2, attempt),
+    );
+    const minNeededAfterWait = Math.min(EDITORIAL_WORKER_MIN_RETRY_BUDGET_MS, Math.floor(totalTimeoutMs * 0.25));
+    if (remainingBeforeWait - backoffMs <= minNeededAfterWait) {
+      throw lastError;
+    }
+
+    logger.warn(`[worker-client] Error transitorio en ${pathname} (intento ${attempt + 1}/${maxRetries + 1}); reintentando en ${backoffMs}ms:`, {
+      statusCode: lastError.statusCode,
+      error: lastError.message,
+    });
+    if (backoffMs > 0) {
+      await sleepMs(backoffMs);
+    }
   }
 
-  const data = (await response.json()) as WorkerRawPdfJson;
-  if (!data.success || !data.pdfBase64) {
-    throw new Error(data.error || 'Respuesta del worker incompleta (sin pdfBase64)');
-  }
-  return data;
+  throw (
+    lastError ??
+    new EditorialWorkerError(`Fallo comunicando con worker editorial en ${pathname}`, {
+      statusCode: 502,
+      isTimeout: false,
+      isTransient: true,
+      attempts: maxRetries + 1,
+    })
+  );
 }
 
 /**
@@ -141,7 +298,11 @@ export async function dispatchToEditorialWorker(
           chapter,
           options: { sourceDateEpoch: options.sourceDateEpoch ?? 0 },
         },
-        options.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS
+        {
+          timeoutMs: options.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
+          maxRetries: options.maxRetries,
+          retryDelayMs: options.retryDelayMs,
+        },
       );
 
       return {
@@ -153,11 +314,22 @@ export async function dispatchToEditorialWorker(
         nodeHeapDeltaMb: data.nodeHeapDeltaMb,
         renderedSessionCount: data.renderedSessionCount ?? chapter.sesiones.length,
         renderedProductoIntegradorCount: data.renderedProductoIntegradorCount ?? 0,
+        ...(typeof data.renderedAplicacionResueltaCount === 'number'
+          ? { renderedAplicacionResueltaCount: data.renderedAplicacionResueltaCount }
+          : {}),
         binaryVersion: data.binaryVersion,
         pdfBuffer: Buffer.from(data.pdfBase64!, 'base64'),
         source: 'remote_worker',
       };
     } catch (workerErr) {
+      if (isNonTransientClientWorkerError(workerErr)) {
+        throw workerErr;
+      }
+      const allowLocal = options.allowLocalFallback !== false;
+      const localOk = allowLocal ? await isTypstAvailable() : false;
+      if (!localOk) {
+        throw workerErr;
+      }
       logger.warn('[worker-client] Falló worker remoto, recurriendo a motor local:', {
         error: workerErr instanceof Error ? workerErr.message : String(workerErr),
       });
@@ -178,6 +350,9 @@ export async function dispatchToEditorialWorker(
     nodeHeapDeltaMb: localResult.nodeHeapDeltaMb,
     renderedSessionCount: localResult.renderedSessionCount ?? chapter.sesiones.length,
     renderedProductoIntegradorCount: localResult.renderedProductoIntegradorCount ?? 0,
+    ...(typeof localResult.renderedAplicacionResueltaCount === 'number'
+      ? { renderedAplicacionResueltaCount: localResult.renderedAplicacionResueltaCount }
+      : {}),
     binaryVersion: localResult.binaryVersion,
     pdfBuffer: localResult.pdfBuffer,
     source: 'local_fallback',
@@ -201,7 +376,11 @@ export async function dispatchTypstSourceToWorker(
           typstSource,
           options: { sourceDateEpoch: options.sourceDateEpoch ?? 0 },
         },
-        options.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS
+        {
+          timeoutMs: options.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
+          maxRetries: options.maxRetries,
+          retryDelayMs: options.retryDelayMs,
+        },
       );
       return {
         success: true,
@@ -215,7 +394,11 @@ export async function dispatchTypstSourceToWorker(
         source: 'remote_worker',
       };
     } catch (workerErr) {
-      const localOk = await isTypstAvailable(options.binaryPath);
+      if (isNonTransientClientWorkerError(workerErr)) {
+        throw workerErr;
+      }
+      const allowLocal = options.allowLocalFallback !== false;
+      const localOk = allowLocal ? await isTypstAvailable(options.binaryPath) : false;
       if (!localOk) {
         throw workerErr;
       }

@@ -760,6 +760,25 @@ export function resolveWorkbookContractVersion(
 }
 
 /**
+ * Validación ESTRICTA de contrato `v3` completo (PR 4.7.3):
+ * exige al menos 1 sesión y que TODAS las sesiones del bloque sean `v3`
+ * (prohíbe aceptar bloques mixtos v2/v3 o bloques vacíos como `v3`).
+ *
+ * NO modifica `resolveWorkbookContractVersion` (que mantiene semántica fail-closed
+ * para impedir downgrade silencioso a legado en bloques parciales).
+ */
+export function isWorkbookFullyV3(
+  workbook: WorkbookContractLike | null | undefined,
+): boolean {
+  if (!workbook) return false;
+  const plans = (workbook.missions ?? []).flatMap((m) =>
+    Array.isArray(m?.sessionPlans) ? m.sessionPlans : [],
+  );
+  if (plans.length === 0) return false;
+  return plans.every((p) => resolveSessionContractVersion(p) === 'v3');
+}
+
+/**
  * Determina si un conjunto de bloques en alcance de exportación (bloque individual o
  * compendio semestral) pertenece al contrato `v3`. Si cualquiera de los bloques o el
  * workbook de respaldo es `v3`, la exportación es estrictamente fail-closed (nunca fallback legado).

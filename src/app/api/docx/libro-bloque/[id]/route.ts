@@ -3,7 +3,11 @@ import { shortSubjectCode } from '@/lib/short-filename';
 import { auth } from '@/lib/auth';
 import { getPlanningById, getBlockWorkbook, getTeacherByEmail } from '@/lib/db';
 import { compileUnifiedEditorialDocx } from '@/lib/editorial/unified-editorial-docx-renderer';
-import { V3ExportBlockedError } from '@/lib/editorial/compose-student-sessions';
+import {
+  V3ContractUpgradeRequiredError,
+  V3EditorialRenderError,
+  V3ExportBlockedError,
+} from '@/lib/editorial/compose-student-sessions';
 import type { Planning } from '@/types/planning';
 
 import { logger } from '@/lib/logger';
@@ -74,12 +78,15 @@ export async function GET(
       updatedAt: rawPlanning.updated_at,
     };
 
+    const requiredContract = url.searchParams.get('contract') === 'v3' ? 'v3' : undefined;
+
     const { docxBuffer, engine: docxEngine } = await compileUnifiedEditorialDocx({
       planningId: id,
       planning,
       blockIndex,
       workbooksMap: { [`block_${blockIndex}`]: { current: workbook } },
       fallbackWorkbook: workbook,
+      requiredContract,
     });
     const filename = `Libro_B${blockIndex + 1}_${shortSubjectCode(planning.uacName)}.docx`;
 
@@ -93,6 +100,18 @@ export async function GET(
       },
     });
   } catch (error: unknown) {
+    if (error instanceof V3ContractUpgradeRequiredError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          currentContract: error.currentContract,
+          requiredContract: error.requiredContract,
+          legacyBlocks: error.legacyBlocks,
+        },
+        { status: 422 }
+      );
+    }
     if (error instanceof V3ExportBlockedError) {
       return NextResponse.json(
         {
@@ -102,6 +121,17 @@ export async function GET(
           dropped: error.dropped,
         },
         { status: 422 }
+      );
+    }
+    if (error instanceof V3EditorialRenderError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          format: error.format,
+          reason: error.reason,
+        },
+        { status: error.statusCode }
       );
     }
     logger.error('[GET /api/docx/libro-bloque/[id]] Error:', error);

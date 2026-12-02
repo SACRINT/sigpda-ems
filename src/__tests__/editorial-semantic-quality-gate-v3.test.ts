@@ -108,6 +108,7 @@ import {
   auditWorkbooksMapWithSemanticGate,
   judgeSingleSessionWithAi,
   judgeWorkbookSemanticQuality,
+  resolveAuditCliExitCode,
   selectSessionsForAiJudge,
 } from '@/lib/guide-engine/quality/semantic-quality-judge';
 import {
@@ -901,6 +902,137 @@ describe('PR 4.7.2 — Gate Semántico v3 en 2 Capas, flag QUALITY_GATE_V3_ENABL
       expect(body.code).toBe('V3_QUALITY_INCOMPLETE');
       expect(body.dropped).toHaveLength(1);
       expect(body.dropped[0].issues.join(' ')).toMatch(/ejemploResuelto.*mínimo 220/i);
+      expect(mockGenerateWithRotation).not.toHaveBeenCalled();
+      expect(mockDispatchToEditorialWorker).not.toHaveBeenCalled();
+    });
+
+    it('P3 residual 1 (PR 4.7.3): juez IA usa floor/comparación estricta (74.6 NO aprueba; 75.0 SÍ aprueba)', async () => {
+      const plan = makeCanonicalV3Session(1);
+      const contentHash = computeSessionContentHash(plan);
+
+      // 74.6 (antes Math.round(74.6) === 75 aprobaba indebidamente)
+      mockGenerateWithRotation.mockResolvedValueOnce(
+        JSON.stringify({
+          passed: true,
+          score: 74.6,
+          dimensions: {
+            coherenciaTematica: 15,
+            rigorEjemploResuelto: 15,
+            independenciaAplicacionResuelta: 15,
+            calidadPracticaYPrivacidad: 15,
+            vozEstudianteYCeroRelleno: 14.6,
+          },
+          criticalIssues: [],
+        }),
+      );
+      const res746 = await judgeSingleSessionWithAi({
+        plan,
+        uacName: 'Cultura Digital I',
+        teacherId: 'cli-audit',
+        contentHash,
+      });
+      expect(res746.passed).toBe(false);
+      expect(res746.judgeStatus).toBe('failed');
+      expect(res746.score).toBe(74);
+      expect(res746.issues.join(' ')).toMatch(/insuficiente/i);
+
+      // 75 exacto SÍ aprueba
+      mockGenerateWithRotation.mockResolvedValueOnce(
+        JSON.stringify({
+          passed: true,
+          score: 75,
+          dimensions: {
+            coherenciaTematica: 15,
+            rigorEjemploResuelto: 15,
+            independenciaAplicacionResuelta: 15,
+            calidadPracticaYPrivacidad: 15,
+            vozEstudianteYCeroRelleno: 15,
+          },
+          criticalIssues: [],
+        }),
+      );
+      const res75 = await judgeSingleSessionWithAi({
+        plan,
+        uacName: 'Cultura Digital I',
+        teacherId: 'cli-audit',
+        contentHash,
+      });
+      expect(res75.passed).toBe(true);
+      expect(res75.judgeStatus).toBe('judged');
+      expect(res75.score).toBe(75);
+    });
+
+    it('P3 residual 2 (PR 4.7.3): CLI --judge-sample devuelve exitCode=1 cuando failedCount > 0 y 0 si todas pasan', () => {
+      expect(
+        resolveAuditCliExitCode({
+          judgeMode: 'sampled',
+          v3BlocksAudited: 1,
+          failedCount: 1,
+          verified100Percent: false,
+        }),
+      ).toBe(1);
+      expect(
+        resolveAuditCliExitCode({
+          judgeMode: 'sampled',
+          v3BlocksAudited: 1,
+          failedCount: 0,
+          verified100Percent: false,
+        }),
+      ).toBe(0);
+      expect(
+        resolveAuditCliExitCode({
+          judgeMode: 'all',
+          v3BlocksAudited: 0,
+          failedCount: 0,
+          verified100Percent: false,
+        }),
+      ).toBe(0);
+      expect(
+        resolveAuditCliExitCode({
+          judgeMode: 'all',
+          v3BlocksAudited: 3,
+          failedCount: 0,
+          verified100Percent: true,
+        }),
+      ).toBe(0);
+    });
+
+    it('P3 residual 3 (PR 4.7.3): POST /api/pdf/libro-editorial/[id] en v3 con 0 sesiones y 0 dropped devuelve 422 V3_QUALITY_INCOMPLETE', async () => {
+      featureFlags.setOverride('EDITORIAL_PUBLISHER_ENGINE', true);
+      const emptyV3Wb = makeV3Workbook([]);
+      emptyV3Wb.missions = [];
+
+      mockGetPlanningById.mockResolvedValueOnce({
+        id: 'pl-v3-empty',
+        teacher_id: 'teacher-1',
+        uac_name: 'Cultura Digital I',
+        semester: 1,
+        component: 'fundamental',
+        curriculum_name: 'MCCEMS',
+        paec_context: 'Seguridad digital escolar',
+        extracted_data: null,
+        content_json: null,
+        metodologia_activa: null,
+        workbooks_json: {
+          block_0: { current: emptyV3Wb },
+        },
+        status: 'generated',
+        created_at: '2026-12-01T20:00:00.000Z',
+        updated_at: '2026-12-01T20:00:00.000Z',
+      });
+
+      const req = new NextRequest('http://localhost/api/pdf/libro-editorial/pl-v3-empty', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const res = await postPdfEditorial(req, {
+        params: Promise.resolve({ id: 'pl-v3-empty' }),
+      });
+
+      expect(res.status).toBe(422);
+      const body = await res.json();
+      expect(body.code).toBe('V3_QUALITY_INCOMPLETE');
       expect(mockGenerateWithRotation).not.toHaveBeenCalled();
       expect(mockDispatchToEditorialWorker).not.toHaveBeenCalled();
     });

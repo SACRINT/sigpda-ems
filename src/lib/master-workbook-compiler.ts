@@ -34,6 +34,8 @@ export interface CompileSemestralOptions {
   format?: 'docx' | 'pdf' | 'both';
   /** Activa Edición Imprenta PR 4.4 (bleed 3mm, marcas de corte y colofón/lomo). */
   printEdition?: boolean;
+  /** Contrato mínimo exigido (`?contract=v3` en PR 4.7.3). */
+  requiredContract?: 'v2' | 'v3';
   quotaContext?: {
     teacherId: string;
     teacherEmail?: string;
@@ -96,6 +98,7 @@ export async function compileSemestralWorkbook(
       planning,
       workbooksMap,
       fallbackWorkbook: consolidatedBook,
+      requiredContract: options.requiredContract,
     });
     docxBuffer = unifiedDocx.docxBuffer;
     docxEngine = unifiedDocx.engine;
@@ -106,6 +109,7 @@ export async function compileSemestralWorkbook(
       workbooksMap,
       fallbackWorkbook: consolidatedBook,
       printEdition: options.printEdition,
+      requiredContract: options.requiredContract,
       quotaContext: options.quotaContext,
     });
     pdfBuffer = unified.pdfBuffer;
@@ -117,6 +121,7 @@ export async function compileSemestralWorkbook(
       planning,
       workbooksMap,
       fallbackWorkbook: consolidatedBook,
+      requiredContract: options.requiredContract,
     });
     docxBuffer = unifiedDocx.docxBuffer;
     docxEngine = unifiedDocx.engine;
@@ -126,6 +131,7 @@ export async function compileSemestralWorkbook(
       workbooksMap,
       fallbackWorkbook: consolidatedBook,
       printEdition: options.printEdition,
+      requiredContract: options.requiredContract,
       quotaContext: options.quotaContext,
     });
     pdfBuffer = unified.pdfBuffer;

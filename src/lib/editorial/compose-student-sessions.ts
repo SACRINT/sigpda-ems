@@ -21,6 +21,7 @@ import {
   LegacyV2StudentSessionSchema,
   StudentSessionSchema,
   adaptSessionPlanToStudentSession,
+  isWorkbookFullyV3,
   remapSessionReferencesDeep,
   resolveSessionContractVersion,
   resolveWorkbookContractVersion,
@@ -97,6 +98,161 @@ export class V3ExportBlockedError extends Error {
     this.reason = params.reason;
     this.dropped = params.dropped;
   }
+}
+
+/**
+ * Error tipado fail-closed (HTTP 422) cuando el cliente exige explícitamente `?contract=v3`
+ * sobre un libro o compendio que aún persiste bloques en versión heredada `v2`.
+ */
+export class V3ContractUpgradeRequiredError extends Error {
+  readonly code = 'V3_CONTRACT_REQUIRED' as const;
+  readonly statusCode = 422 as const;
+  readonly currentContract = 'v2' as const;
+  readonly requiredContract = 'v3' as const;
+  readonly legacyBlocks: string[];
+
+  constructor(params: { legacyBlocks: string[]; message?: string }) {
+    const blocksText =
+      params.legacyBlocks.length > 0 ? params.legacyBlocks.join(', ') : 'alcance completo';
+    super(
+      params.message ||
+        `V3_CONTRACT_REQUIRED: Se solicitó exportación bajo contrato v3, pero los siguientes bloques siguen en versión v2 (${blocksText}). Regenera los bloques indicados para actualizarlos a Calidad Editorial v3 con Caso Aplicado Resuelto.`,
+    );
+    this.name = 'V3ContractUpgradeRequiredError';
+    this.legacyBlocks = params.legacyBlocks;
+  }
+}
+
+/**
+ * Error tipado fail-closed (HTTP 502 / 504) cuando el motor editorial (Typst / Render o DOCX V2)
+ * falla renderizando un libro bajo contrato `v3`. Prohibido degradar silenciosamente a
+ * renderizadores legados (`jspdf_fallback` / `legacy_docx_fallback`) para libros `v3`.
+ */
+export class V3EditorialRenderError extends Error {
+  readonly code: 'V3_RENDER_FAILED' | 'V3_RENDER_TIMEOUT';
+  readonly statusCode: 502 | 504;
+  readonly format: 'pdf' | 'docx';
+  readonly reason: string;
+
+  constructor(params: {
+    format: 'pdf' | 'docx';
+    reason: string;
+    isTimeout?: boolean;
+    message?: string;
+  }) {
+    const isTimeout = Boolean(params.isTimeout);
+    const code = isTimeout ? 'V3_RENDER_TIMEOUT' : 'V3_RENDER_FAILED';
+    super(
+      params.message ||
+        `${code}: Error renderizando el libro editorial v3 (${params.format.toUpperCase()}) sin degradar a formato legado: ${params.reason}`,
+    );
+    this.name = 'V3EditorialRenderError';
+    this.code = code;
+    this.statusCode = isTimeout ? 504 : 502;
+    this.format = params.format;
+    this.reason = params.reason;
+  }
+}
+
+export interface LegacyV2SessionRef {
+  blockKey: string;
+  sessionNumber: number;
+}
+
+type ScopedWorkbookContractLike = {
+  contractVersion?: string;
+  missions?: Array<{
+    sessionPlans?: Array<{
+      sessionNumber?: number;
+      contractVersion?: string;
+      aplicacionResuelta?: unknown;
+      aplicacion_resuelta?: unknown;
+      resolvedApplication?: unknown;
+    }>;
+  }>;
+};
+
+/**
+ * Devuelve las sesiones individuales dentro del alcance que aún permanecen en contrato
+ * heredado `v2` (o `sessionNumber: 0` cuando un bloque no tiene sesiones).
+ * Permite detectar bloques mixtos v2/v3 bajo validación estricta de contrato `v3`.
+ */
+export function findLegacyV2SessionsInScope(
+  scopedWorkbooks:
+    | Record<string, { current?: ScopedWorkbookContractLike | null } | undefined>
+    | null
+    | undefined,
+  fallbackWorkbook?: ScopedWorkbookContractLike | null,
+): LegacyV2SessionRef[] {
+  const keys = Object.keys(scopedWorkbooks ?? {})
+    .filter((k) => /^block_\d+$/.test(k) && Boolean(scopedWorkbooks?.[k]?.current))
+    .sort((a, b) => Number(a.slice('block_'.length)) - Number(b.slice('block_'.length)));
+
+  const collectFromWorkbook = (blockKey: string, wb: ScopedWorkbookContractLike | null | undefined): LegacyV2SessionRef[] => {
+    const plans = (wb?.missions ?? []).flatMap((m) =>
+      Array.isArray(m?.sessionPlans) ? m.sessionPlans : [],
+    );
+    if (plans.length === 0) {
+      return [{ blockKey, sessionNumber: 0 }];
+    }
+    const legacySessions: LegacyV2SessionRef[] = [];
+    plans.forEach((plan, index) => {
+      if (resolveSessionContractVersion(plan) !== 'v3') {
+        legacySessions.push({
+          blockKey,
+          sessionNumber: typeof plan?.sessionNumber === 'number' ? plan.sessionNumber : index + 1,
+        });
+      }
+    });
+    return legacySessions;
+  };
+
+  if (keys.length === 0) {
+    if (fallbackWorkbook) {
+      return collectFromWorkbook('block_0', fallbackWorkbook);
+    }
+    return [{ blockKey: 'scope', sessionNumber: 0 }];
+  }
+
+  const out: LegacyV2SessionRef[] = [];
+  for (const key of keys) {
+    out.push(...collectFromWorkbook(key, scopedWorkbooks?.[key]?.current));
+  }
+  return out;
+}
+
+/**
+ * Devuelve las claves de bloques (`block_0`, `block_1`, ...) dentro del alcance que NO
+ * cumplen íntegramente el contrato `v3` (incluyendo bloques puros `v2`, bloques mixtos
+ * `v2/v3` donde falta al menos una sesión `v3`, o bloques vacíos).
+ * Se usa como SSoT estricto para validar `?contract=v3`.
+ */
+export function findLegacyV2BlocksInScope(
+  scopedWorkbooks:
+    | Record<string, { current?: ScopedWorkbookContractLike | null } | undefined>
+    | null
+    | undefined,
+  fallbackWorkbook?: ScopedWorkbookContractLike | null,
+): string[] {
+  const keys = Object.keys(scopedWorkbooks ?? {})
+    .filter((k) => /^block_\d+$/.test(k) && Boolean(scopedWorkbooks?.[k]?.current))
+    .sort((a, b) => Number(a.slice('block_'.length)) - Number(b.slice('block_'.length)));
+
+  if (keys.length === 0) {
+    if (fallbackWorkbook) {
+      return isWorkbookFullyV3(fallbackWorkbook) ? [] : ['block_0'];
+    }
+    return ['scope'];
+  }
+
+  const legacy: string[] = [];
+  for (const key of keys) {
+    const current = scopedWorkbooks?.[key]?.current;
+    if (!isWorkbookFullyV3(current)) {
+      legacy.push(key);
+    }
+  }
+  return legacy;
 }
 
 export interface ComposedStudentSessions {

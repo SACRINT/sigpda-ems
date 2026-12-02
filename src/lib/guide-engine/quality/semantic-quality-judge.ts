@@ -241,16 +241,17 @@ export async function judgeSingleSessionWithAi(params: {
 
   const verdict = parsed.data;
   const dims = verdict.dimensions;
-  const dimensionsSum = Math.round(
+  const rawDimensionsSum =
     dims.coherenciaTematica +
-      dims.rigorEjemploResuelto +
-      dims.independenciaAplicacionResuelta +
-      dims.calidadPracticaYPrivacidad +
-      dims.vozEstudianteYCeroRelleno,
-  );
-  const reportedScore = Math.round(verdict.score);
+    dims.rigorEjemploResuelto +
+    dims.independenciaAplicacionResuelta +
+    dims.calidadPracticaYPrivacidad +
+    dims.vozEstudianteYCeroRelleno;
+  // Usar Math.floor (nunca Math.round) para que 74.5–74.99 jamás se redondee a 75 y apruebe.
+  const dimensionsSum = Math.floor(rawDimensionsSum);
+  const reportedScore = Math.floor(verdict.score);
   const scoreMatchesDimensions =
-    Math.abs(reportedScore - dimensionsSum) <= SEMANTIC_JUDGE_SCORE_TOLERANCE;
+    Math.abs(verdict.score - rawDimensionsSum) <= SEMANTIC_JUDGE_SCORE_TOLERANCE;
   const effectiveScore = Math.min(reportedScore, dimensionsSum);
 
   const criticalIssues = verdict.criticalIssues
@@ -260,20 +261,20 @@ export async function judgeSingleSessionWithAi(params: {
 
   if (!scoreMatchesDimensions) {
     issues.push(
-      `Respuesta inconsistente del juez IA: score=${reportedScore} difiere de la suma de las 5 dimensiones (${dimensionsSum})`,
+      `Respuesta inconsistente del juez IA: score=${verdict.score} difiere de la suma de las 5 dimensiones (${Number(rawDimensionsSum.toFixed(2))})`,
     );
   }
-  if (dimensionsSum < SEMANTIC_JUDGE_MIN_PASS_SCORE) {
+  if (rawDimensionsSum < SEMANTIC_JUDGE_MIN_PASS_SCORE) {
     issues.push(
-      `Suma de las 5 dimensiones insuficiente (${dimensionsSum}/${SEMANTIC_JUDGE_MIN_PASS_SCORE})`,
+      `Suma de las 5 dimensiones insuficiente (${Number(rawDimensionsSum.toFixed(2))}/${SEMANTIC_JUDGE_MIN_PASS_SCORE})`,
     );
   }
 
   const approved =
     verdict.passed &&
     scoreMatchesDimensions &&
-    dimensionsSum >= SEMANTIC_JUDGE_MIN_PASS_SCORE &&
-    reportedScore >= SEMANTIC_JUDGE_MIN_PASS_SCORE &&
+    rawDimensionsSum >= SEMANTIC_JUDGE_MIN_PASS_SCORE &&
+    verdict.score >= SEMANTIC_JUDGE_MIN_PASS_SCORE &&
     criticalIssues.length === 0;
 
   if (!approved && issues.length === 0) {
@@ -588,4 +589,26 @@ export async function auditWorkbooksMapWithSemanticGate(
     verified100Percent,
     judgedSessionsByKey,
   };
+}
+
+/**
+ * Resuelve el código de salida CLI del auditor semántico:
+ * - `--judge-all`: falla (`1`) si hubo bloques `v3` auditados sin `verified100Percent`.
+ * - `--judge-sample`: falla (`1`) si `failedCount > 0` (cualquier sesión v3 reprobada).
+ * - Planeación 100 % `v2` (`v3BlocksAudited === 0` y `failedCount === 0`): salida `0`
+ *   (los bloques `v2` se reportan explícitamente como `skippedV2Blocks`).
+ */
+export function resolveAuditCliExitCode(params: {
+  judgeMode: 'none' | SemanticJudgeMode;
+  v3BlocksAudited: number;
+  failedCount: number;
+  verified100Percent: boolean;
+}): 0 | 1 {
+  if (params.judgeMode === 'all' && params.v3BlocksAudited > 0 && !params.verified100Percent) {
+    return 1;
+  }
+  if (params.judgeMode === 'sampled' && params.failedCount > 0) {
+    return 1;
+  }
+  return 0;
 }

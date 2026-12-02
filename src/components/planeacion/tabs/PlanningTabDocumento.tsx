@@ -12,10 +12,14 @@ import { useBlockMaterialReviews } from '@/hooks/useBlockMaterialReviews';
 import PlanningDownloadsHub from '@/components/planeacion/PlanningDownloadsHub';
 import QuickEditPlanningModal from '@/components/planeacion/QuickEditPlanningModal';
 import DUAAdjustmentsCard from '@/components/planeacion/DUAAdjustmentsCard';
+import WorkbookPreviewModal, {
+  countSessionsWithAplicacionResuelta,
+  isWorkbookContractV3,
+} from '@/components/planeacion/WorkbookPreviewModal';
 import { evaluateDBEPA } from '@/lib/planning/dbepa-quality-gate';
 import {
   FileText, Zap, BookOpen, Download, RefreshCw, AlertTriangle,
-  CheckCircle, ChevronDown, ChevronUp, Library, Edit3, Lock
+  CheckCircle, ChevronDown, ChevronUp, Library, Edit3, Lock, Eye, Sparkles
 } from 'lucide-react';
 
 export interface BlockWorkbookItem {
@@ -227,6 +231,7 @@ export default function PlanningTabDocumento({
   const [showQuickEditModal, setShowQuickEditModal] = useState(false);
   const [confirmSeqRegen, setConfirmSeqRegen] = useState<number | null>(null);
   const [confirmWbRegen, setConfirmWbRegen] = useState<number | null>(null);
+  const [previewWorkbookBlock, setPreviewWorkbookBlock] = useState<number | null>(null);
   const [collapsedSectionI, setCollapsedSectionI] = useState(false);
   const [collapsedSectionII, setCollapsedSectionII] = useState(false);
   const [collapsedDosificacion, setCollapsedDosificacion] = useState(false);
@@ -765,8 +770,37 @@ export default function PlanningTabDocumento({
                         ? Math.round(alignmentValues.reduce((a, b) => a + b, 0) / alignmentValues.length)
                         : null;
 
+                      const generatedWorkbooksList = Object.values(blockWorkbooks)
+                        .map((item) => item?.workbook)
+                        .filter((wb): wb is ActiveWorkTextbook => Boolean(wb));
+                      const v3BlocksCount = generatedWorkbooksList.filter((wb) => isWorkbookContractV3(wb)).length;
+                      const v2BlocksCount = generatedWorkbooksList.length - v3BlocksCount;
+
                       return (
                         <>
+                          {generatedWorkbooksList.length > 0 && (
+                            <span
+                              data-testid="semestral-contract-badge"
+                              style={{
+                                fontSize: '11.5px',
+                                fontWeight: 700,
+                                padding: '3px 10px',
+                                borderRadius: '20px',
+                                background: v2BlocksCount === 0 ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.18)',
+                                color: v2BlocksCount === 0 ? '#34d399' : '#fcd34d',
+                                border: `1px solid ${v2BlocksCount === 0 ? 'rgba(16, 185, 129, 0.4)' : 'rgba(245, 158, 11, 0.35)'}`,
+                              }}
+                              title={
+                                v2BlocksCount === 0
+                                  ? 'Todos los bloques generados cumplen Calidad Editorial v3 con Caso Aplicado Resuelto.'
+                                  : `${v2BlocksCount} de ${generatedWorkbooksList.length} bloque(s) siguen en versión v2. Actualiza los bloques para exportar en Calidad Editorial v3.`
+                              }
+                            >
+                              {v2BlocksCount === 0
+                                ? '✓ Calidad Editorial v3'
+                                : `Versión v2 · ${v2BlocksCount} bloque${v2BlocksCount === 1 ? '' : 's'} por actualizar a v3`}
+                            </span>
+                          )}
                           {avgQuality !== null && (
                             <span
                               style={{
@@ -1213,19 +1247,52 @@ export default function PlanningTabDocumento({
                             </strong>
 
                             {wbItem?.workbook ? (
-                              <span
-                                style={{
-                                  fontSize: '11px',
-                                  fontWeight: 700,
-                                  padding: '2px 8px',
-                                  borderRadius: '12px',
-                                  background: 'rgba(16, 185, 129, 0.2)',
-                                  color: '#34d399',
-                                  border: '1px solid rgba(16, 185, 129, 0.4)',
-                                }}
-                              >
-                                ✓ Generado (v{wbItem.version || 1}) · {wbItem.workbook.totalPages || (wbItem.workbook.missions?.length || 4) * 12} págs
-                              </span>
+                              <>
+                                <span
+                                  style={{
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    padding: '2px 8px',
+                                    borderRadius: '12px',
+                                    background: 'rgba(16, 185, 129, 0.2)',
+                                    color: '#34d399',
+                                    border: '1px solid rgba(16, 185, 129, 0.4)',
+                                  }}
+                                >
+                                  ✓ Generado (v{wbItem.version || 1}) · {wbItem.workbook.totalPages || (wbItem.workbook.missions?.length || 4) * 12} págs
+                                </span>
+                                {(() => {
+                                  const isV3 = isWorkbookContractV3(wbItem.workbook);
+                                  const counts = countSessionsWithAplicacionResuelta(wbItem.workbook);
+                                  return (
+                                    <span
+                                      data-testid={`block-contract-badge-${i}`}
+                                      style={{
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        padding: '2px 8px',
+                                        borderRadius: '12px',
+                                        background: isV3 ? 'rgba(16, 185, 129, 0.16)' : 'rgba(245, 158, 11, 0.18)',
+                                        color: isV3 ? '#34d399' : '#fbbf24',
+                                        border: `1px solid ${isV3 ? 'rgba(16, 185, 129, 0.4)' : 'rgba(245, 158, 11, 0.4)'}`,
+                                      }}
+                                      title={
+                                        isV3
+                                          ? `Contrato Editorial v3 (${counts.withAplicacionResuelta}/${counts.total} sesiones con Caso Aplicado Resuelto)`
+                                          : counts.withAplicacionResuelta > 0
+                                            ? `Bloque mixto v2/v3 (${counts.withAplicacionResuelta}/${counts.total} sesiones con Caso Aplicado Resuelto). Regenera para completar Calidad v3.`
+                                            : 'Libro en versión v2 (compatible para descarga, sin Caso Aplicado Resuelto v3)'
+                                      }
+                                    >
+                                      {isV3
+                                        ? 'Calidad v3'
+                                        : counts.withAplicacionResuelta > 0
+                                          ? `Mixto v2/v3 (${counts.withAplicacionResuelta}/${counts.total})`
+                                          : 'Versión v2'}
+                                    </span>
+                                  );
+                                })()}
+                              </>
                             ) : wbItem?.generating ? (
                               <span
                                 style={{
@@ -1484,6 +1551,30 @@ export default function PlanningTabDocumento({
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                           {wbItem?.workbook ? (
                             <>
+                              <button
+                                type="button"
+                                data-testid={`btn-preview-workbook-block-${i}`}
+                                onClick={() => setPreviewWorkbookBlock(i)}
+                                className="btn"
+                                style={{
+                                  padding: '6px 12px',
+                                  fontSize: '12px',
+                                  fontWeight: 600,
+                                  background: 'rgba(99, 102, 241, 0.18)',
+                                  border: '1px solid rgba(129, 140, 248, 0.4)',
+                                  color: '#c7d2fe',
+                                  borderRadius: '6px',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  transition: 'all 0.15s',
+                                }}
+                                title="Ver vista previa de sesiones y Caso Aplicado Resuelto del bloque"
+                              >
+                                <Eye size={13} /> Vista Previa
+                              </button>
+
                               <a
                                 href={`/api/docx/libro-bloque/${planning.id}?blockIndex=${i}`}
                                 download
@@ -1640,6 +1731,52 @@ export default function PlanningTabDocumento({
                           )}
                         </div>
                       </div>
+
+                      {/* Aviso de actualización v2 → v3 (PR 4.7.3: no bloquea descargas v2, guía actualización) */}
+                      {wbItem?.workbook && !wbItem.generating && !isWorkbookContractV3(wbItem.workbook) && (
+                        <div
+                          data-testid={`banner-upgrade-v3-block-${i}`}
+                          style={{
+                            marginTop: '10px',
+                            padding: '9px 12px',
+                            borderRadius: '8px',
+                            background: 'rgba(245, 158, 11, 0.12)',
+                            border: '1px solid rgba(245, 158, 11, 0.35)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            flexWrap: 'wrap',
+                            gap: '10px',
+                          }}
+                        >
+                          <span style={{ fontSize: '12px', color: '#fde68a', lineHeight: 1.4 }}>
+                            <strong>Versión v2 (legado):</strong> Puedes seguir descargando este libro o actualizarlo a{' '}
+                            <strong>Calidad Editorial v3</strong> para incluir el <em>Caso Aplicado Resuelto</em> y verificación semántica.
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`btn-upgrade-v3-block-${i}`}
+                            onClick={() => handleGenerateWorkbook(i)}
+                            className="btn"
+                            style={{
+                              padding: '5px 12px',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              borderRadius: '6px',
+                              background: 'linear-gradient(135deg, #059669 0%, #0d9488 100%)',
+                              color: '#ffffff',
+                              border: 'none',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                            }}
+                            title="Regenerar este bloque bajo Calidad Editorial v3"
+                          >
+                            <Sparkles size={13} /> Actualizar a v3
+                          </button>
+                        </div>
+                      )}
 
                       {/* Barra de progreso en vivo durante la generación */}
                       {wbItem?.generating && (
@@ -1922,6 +2059,23 @@ export default function PlanningTabDocumento({
               })}
             </div>
           </div>
+
+          <WorkbookPreviewModal
+            isOpen={previewWorkbookBlock !== null && Boolean(blockWorkbooks[previewWorkbookBlock]?.workbook)}
+            onClose={() => setPreviewWorkbookBlock(null)}
+            workbook={previewWorkbookBlock !== null ? (blockWorkbooks[previewWorkbookBlock]?.workbook ?? null) : null}
+            blockNumber={(previewWorkbookBlock ?? 0) + 1}
+            uacName={planning.uacName}
+            isUpgrading={previewWorkbookBlock !== null ? Boolean(blockWorkbooks[previewWorkbookBlock]?.generating) : false}
+            onRequestUpgradeToV3={
+              previewWorkbookBlock !== null
+                ? () => {
+                    const targetBlock = previewWorkbookBlock;
+                    void handleGenerateWorkbook(targetBlock);
+                  }
+                : undefined
+            }
+          />
         </div>
   );
 }
