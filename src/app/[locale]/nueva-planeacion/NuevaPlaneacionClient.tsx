@@ -248,6 +248,7 @@ export default function NuevaPlaneacionClient({ locale }: Props) {
 
             {draft.step === 3 && draft.extractedData && draft.uacSelection && (
               <StepContext
+                key={`${draft.uacSelection.uacName}-${draft.uacSelection.semester}`}
                 extractedData={draft.extractedData}
                 semester={draft.uacSelection.semester}
                 component={draft.uacSelection.component}

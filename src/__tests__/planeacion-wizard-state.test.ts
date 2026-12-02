@@ -159,5 +159,55 @@ describe('planeacion-wizard-state', () => {
       expect(result?.paecOperationalActivity).toBeNull();
       expect(result?.usePaecActivity).toBe(false);
     });
+
+    it('switches default applicationPeriod and fechasCortes from Semestre A to Semestre B when selecting an even semester', () => {
+      const ctxWithSemA: TeacherContext = {
+        ...context,
+        applicationPeriod: 'Agosto 2026 – Enero 2027',
+        fechasCortes: {
+          corte1: 'Del 12 al 16 de octubre de 2026',
+          corte2: 'Del 23 al 27 de noviembre de 2026',
+          corte3: 'Del 25 al 29 de enero de 2027',
+        },
+      };
+
+      const result = preserveContextForNewUac(ctxWithSemA, {
+        ...selection,
+        uacName: 'Pensamiento Matemático IV',
+        semester: 4,
+      });
+
+      expect(result?.applicationPeriod).toBe('Febrero 2027 – Julio 2027');
+      expect(result?.fechasCortes).toEqual({
+        corte1: 'Del 5 al 9 de abril de 2027',
+        corte2: 'Del 17 al 21 de mayo de 2027',
+        corte3: 'Del 28 de junio al 2 de julio de 2027',
+      });
+    });
+
+    it('switches default applicationPeriod and fechasCortes from Semestre B to Semestre A when selecting an odd semester', () => {
+      const ctxWithSemB: TeacherContext = {
+        ...context,
+        applicationPeriod: 'Febrero 2027 - Julio 2027',
+        fechasCortes: {
+          corte1: 'Del 5 al 9 de abril de 2027',
+          corte2: 'Del 17 al 21 de mayo de 2027',
+          corte3: 'Del 28 de junio al 2 de julio de 2027',
+        },
+      };
+
+      const result = preserveContextForNewUac(ctxWithSemB, {
+        ...selection,
+        uacName: 'Cultura Digital I',
+        semester: 1,
+      });
+
+      expect(result?.applicationPeriod).toBe('Agosto 2026 – Enero 2027');
+      expect(result?.fechasCortes).toEqual({
+        corte1: 'Del 12 al 16 de octubre de 2026',
+        corte2: 'Del 23 al 27 de noviembre de 2026',
+        corte3: 'Del 25 al 29 de enero de 2027',
+      });
+    });
   });
 });

@@ -1,5 +1,9 @@
 import type { ExtractedPdfData, TeacherContext } from '@/types/planning';
 import { normalizeUnicode } from '@/lib/utils/normalize';
+import {
+  reconcileApplicationPeriodForSemester,
+  reconcileFechasCortesForSemester,
+} from '@/lib/fechas-cortes';
 
 export interface WizardUacSelection {
   uacName: string;
@@ -40,9 +44,24 @@ export function preserveContextForNewUac(
 ): TeacherContext | null {
   if (!context) return null;
 
+  const nextPeriod = context.applicationPeriod
+    ? reconcileApplicationPeriodForSemester(context.applicationPeriod, {
+        semester: selection.semester,
+      })
+    : context.applicationPeriod;
+
+  const nextFechasCortes = context.fechasCortes
+    ? reconcileFechasCortesForSemester(context.fechasCortes, {
+        semester: selection.semester,
+        applicationPeriod: nextPeriod,
+      })
+    : context.fechasCortes;
+
   return {
     ...context,
     subsystem: selection.subsystem || context.subsystem,
+    ...(nextPeriod !== undefined ? { applicationPeriod: nextPeriod } : {}),
+    ...(nextFechasCortes !== undefined ? { fechasCortes: nextFechasCortes } : {}),
     metodologiaActiva: undefined,
     paecOperationalActivity: null,
     usePaecActivity: false,
