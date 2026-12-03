@@ -19,10 +19,11 @@ CREATE INDEX IF NOT EXISTS idx_plannings_quality_score
   WHERE quality_score IS NOT NULL;
 
 -- Trigger dedicado para public.plannings (sin modificar public.update_updated_at() usado por otras tablas):
--- - Fast-path O(1): si cambió explícitamente updated_at (o cualquier JSONB de contenido en rutas que no pasen updated_at),
---   actualiza updated_at = NOW() sin invocar to_jsonb(NEW)/to_jsonb(OLD).
--- - Si un UPDATE modifica exclusivamente columnas quality_* (ingesta o backfill), preserva OLD.updated_at.
--- - Cualquier UPDATE de contenido o de updated_at (sin restar 'updated_at') actualiza updated_at = NOW().
+-- - Fast-path O(1): si el UPDATE modifica explícitamente updated_at (NEW.updated_at IS DISTINCT FROM OLD.updated_at),
+--   asigna NOW() sin invocar to_jsonb(NEW)/to_jsonb(OLD).
+-- - Si el UPDATE no cambia updated_at explícitamente, compara to_jsonb(NEW)/to_jsonb(OLD) excluyendo solo
+--   las 5 columnas quality_*: preserva OLD.updated_at si únicamente cambiaron columnas quality_*, y asigna
+--   NOW() ante cualquier cambio de contenido.
 CREATE OR REPLACE FUNCTION public.update_plannings_updated_at()
 RETURNS TRIGGER AS $$
 BEGIN

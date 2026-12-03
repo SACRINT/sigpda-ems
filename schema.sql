@@ -41,15 +41,24 @@ CREATE TABLE IF NOT EXISTS plannings (
   paec_context    TEXT,
   extracted_data  JSONB,             -- ExtractedPdfData
   content_json    JSONB,             -- GeneratedPlanningContent (7 sections)
-  status          TEXT NOT NULL DEFAULT 'draft'
-                  CHECK (status IN ('draft', 'generated', 'downloaded')),
-  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  status               TEXT NOT NULL DEFAULT 'draft'
+                       CHECK (status IN ('draft', 'generated', 'downloaded')),
+  quality_score        INTEGER DEFAULT NULL,
+  quality_status       VARCHAR(50) DEFAULT NULL,
+  quality_checks       JSONB DEFAULT NULL,
+  quality_content_hash VARCHAR(64) DEFAULT NULL,
+  quality_evaluated_at TIMESTAMPTZ DEFAULT NULL,
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- Index for fast teacher queries
 CREATE INDEX IF NOT EXISTS idx_plannings_teacher_id
   ON plannings (teacher_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_plannings_quality_score
+  ON plannings (quality_score)
+  WHERE quality_score IS NOT NULL;
 
 -- ─── Programs Catalog ────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS programs_catalog (
@@ -113,10 +122,44 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS plannings_updated_at ON plannings;
+-- Trigger dedicado para public.plannings (sin modificar update_updated_at() usado por otras tablas):
+-- Fast-path O(1) para cambios explícitos de updated_at; para el resto compara to_jsonb excluyendo
+-- únicamente columnas quality_* para preservar OLD.updated_at en ingesta/backfill de calidad.
+CREATE OR REPLACE FUNCTION public.update_plannings_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN
+    NEW.updated_at := NOW();
+    RETURN NEW;
+  END IF;
+
+  IF (
+    to_jsonb(NEW)
+      - 'quality_score'
+      - 'quality_status'
+      - 'quality_checks'
+      - 'quality_content_hash'
+      - 'quality_evaluated_at'
+  ) IS NOT DISTINCT FROM (
+    to_jsonb(OLD)
+      - 'quality_score'
+      - 'quality_status'
+      - 'quality_checks'
+      - 'quality_content_hash'
+      - 'quality_evaluated_at'
+  ) THEN
+    NEW.updated_at := OLD.updated_at;
+  ELSE
+    NEW.updated_at := NOW();
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS plannings_updated_at ON public.plannings;
 CREATE TRIGGER plannings_updated_at
-  BEFORE UPDATE ON plannings
-  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+  BEFORE UPDATE ON public.plannings
+  FOR EACH ROW EXECUTE FUNCTION public.update_plannings_updated_at();
 
 -- ─── Biblioteca Documental Personal (Módulo 3) ───────────────────────
 CREATE TABLE IF NOT EXISTS user_library_docs (

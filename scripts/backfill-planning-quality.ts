@@ -210,7 +210,7 @@ export async function inspectSchemaStatus(): Promise<BackfillSchemaStatus> {
   const missingColumns = PLANNING_QUALITY_COLUMNS.filter((c) => !presentSet.has(c));
 
   const triggerRows = await db`
-    SELECT p.proname AS fn_name
+    SELECT p.proname AS fn_name, t.tgenabled, t.tgtype
     FROM pg_trigger t
     JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -222,9 +222,19 @@ export async function inspectSchemaStatus(): Promise<BackfillSchemaStatus> {
     LIMIT 1
   `;
 
-  const triggerFunctionName =
-    triggerRows.length > 0 ? String(triggerRows[0].fn_name) : null;
-  const safeUpdatedAtTriggerPresent = triggerFunctionName === 'update_plannings_updated_at';
+  const triggerRow = triggerRows[0] as
+    | { fn_name?: unknown; tgenabled?: unknown; tgtype?: unknown }
+    | undefined;
+  const triggerFunctionName = triggerRow ? String(triggerRow.fn_name) : null;
+  const triggerEnabled = triggerRow ? String(triggerRow.tgenabled) !== 'D' : false;
+  const tgType = triggerRow ? Number(triggerRow.tgtype) : 0;
+  // Bitmask pg_trigger.tgtype: 1 = ROW, 2 = BEFORE, 16 = UPDATE
+  const triggerIsBeforeRowUpdate =
+    (tgType & 1) !== 0 && (tgType & 2) !== 0 && (tgType & 16) !== 0;
+  const safeUpdatedAtTriggerPresent =
+    triggerFunctionName === 'update_plannings_updated_at' &&
+    triggerEnabled &&
+    triggerIsBeforeRowUpdate;
 
   return {
     presentColumns,
@@ -354,7 +364,8 @@ export async function runBackfillPlanningQuality(
           persistedHash !== null &&
           persistedHash === snapshot.contentHash &&
           row.quality_score !== null &&
-          row.quality_score !== undefined;
+          row.quality_score !== undefined &&
+          Boolean(row.quality_status);
 
         if (hashMatches) {
           wouldSkipByHashCount++;
