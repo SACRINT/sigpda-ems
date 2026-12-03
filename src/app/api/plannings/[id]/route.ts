@@ -24,7 +24,7 @@ export async function GET(
     if (!planning) return NextResponse.json({ error: 'Planeación no encontrada' }, { status: 404 });
 
     return NextResponse.json({ planning });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ error: 'Error interno' }, { status: 500 });
   }
 }
@@ -84,6 +84,7 @@ export async function PUT(
 
     const result = await validateAndPersistPlanningContent(id, teacher.id, content_json, {
       isNewOrStrictMode: Boolean(body.strict),
+      isAutosave: Boolean(body.isAutosave),
     });
 
     if (!result.success) {
@@ -99,7 +100,7 @@ export async function PUT(
     }
 
     return NextResponse.json({ success: true, planning: result.planning });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ error: 'Error al guardar' }, { status: 500 });
   }
 }
