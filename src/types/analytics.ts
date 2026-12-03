@@ -14,6 +14,8 @@ export interface QualityMetric {
   coherenciaOk: boolean;
   horasOk: boolean;
   evaluatedAt: string;
+  contentHash?: string;
+  skipped?: boolean;
 }
 
 export interface SchoolMetric {

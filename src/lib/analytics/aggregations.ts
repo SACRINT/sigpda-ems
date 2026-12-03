@@ -108,7 +108,8 @@ export async function getZoneAnalytics(supervisorId: string): Promise<ZoneMetric
       }
       totalTeachers = allTeachersSet.size;
     } catch (err) {
-      logger.warn('[AnalyticsAggregations] Advertencia al agregar planeaciones:', err);
+      logger.error('[AnalyticsAggregations] Error crítico al agregar planeaciones de zona:', err);
+      throw err;
     }
   }
 

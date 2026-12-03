@@ -31,6 +31,7 @@ import {
   recordPlanningVersion,
   type PlanningVersionRecord,
 } from '@/lib/planning/planning-versions';
+import { triggerPlanningQualityIngestion } from '@/lib/analytics/pipeline';
 
 export interface PersistPlanningOptions {
   /**
@@ -41,6 +42,10 @@ export interface PersistPlanningOptions {
   context?: Anexo12Context;
   changeSummary?: string;
   createVersionSnapshot?: boolean;
+  /** Cuando true (autosave parcial), omite la ingesta de calidad analítica. */
+  isAutosave?: boolean;
+  /** Permite omitir explícitamente la ingesta de calidad (ej. scripts batch). */
+  skipQualityIngestion?: boolean;
 }
 
 export interface PersistPlanningResult {
@@ -128,6 +133,13 @@ export async function validateAndPersistPlanningContent(
           vErr
         );
       }
+    }
+
+    // 7. Ingesta analítica idempotente por quality_content_hash (nunca en autosave, nunca muta updated_at)
+    if (!options.isAutosave && !options.skipQualityIngestion) {
+      await triggerPlanningQualityIngestion(planningId, {
+        isAutosave: false,
+      });
     }
 
     return {
