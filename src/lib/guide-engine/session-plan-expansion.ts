@@ -2,7 +2,7 @@ import { generateWithRotation } from '@/lib/ai-provider';
 import { robustJsonParse } from '@/lib/ai-response-parser';
 import { logger } from '@/lib/logger';
 import type { SessionPlan } from '@/types/work-textbook';
-import { countSessionPlanWords, type MissionBudget } from './content-budget';
+import { MAX_WORDS_PER_SESSION, countSessionPlanWords, type MissionBudget } from './content-budget';
 import { evaluateQuality, type WriterOutput } from './writers/writer-contract';
 import { isTransientCapacityError } from './writer-scheduler';
 import {
@@ -15,7 +15,7 @@ import {
 
 const BATCH_SIZE = 8;
 const DEFICIT_RATIO = 0.9;
-const CONTENT_MIN_WORDS = 320;
+const CONTENT_MIN_WORDS = 300;
 const EXAMPLE_MIN_WORDS = 220;
 const BATCH_DELAY_MS = 3000;
 const DEFAULT_MIN_REMAINING_BUDGET_MS = 45_000;
@@ -118,7 +118,7 @@ function planTargetWords(budget: MissionBudget, planCount: number, sectionWords:
   const count = Math.max(1, planCount);
   const requiredPlansWords = Math.max(0, budget.targetWords.min - sectionWords);
   const withSafetyMargin = Math.ceil((requiredPlansWords * 1.1) / count);
-  return Math.min(1250, Math.max(900, withSafetyMargin));
+  return Math.min(MAX_WORDS_PER_SESSION, Math.max(900, withSafetyMargin));
 }
 
 function isDeficient(plan: SessionPlan, targetWords: number): boolean {
@@ -627,8 +627,8 @@ function buildSystemInstruction(
 UAC: ${uacName}. Bloque: ${blockName}. Subsistema: ${subsystem.toUpperCase()}.
 
 Recibirás un arreglo JSON de planes de sesión. Debes reescribir CADA plan expandiendo únicamente dos campos:
-1. "contenido": entre ${CONTENT_MIN_WORDS} y 440 palabras, organizado en EXACTAMENTE 3 párrafos separados por doble salto de línea (\n\n), de 105 a 145 palabras cada uno. Debe ser teoría real y específica de la disciplina, con definiciones, fórmulas o marcos conceptuales.
-2. "ejemploResuelto": entre ${EXAMPLE_MIN_WORDS} y 300 palabras, con "Planteamiento:", "Paso 1:", "Paso 2:", "Paso 3:" y "Paso 4:" separados SIEMPRE por salto de línea (\n), con operaciones o decisiones explícitas y una interpretación final.
+1. "contenido": entre ${CONTENT_MIN_WORDS} y 360 palabras, organizado en EXACTAMENTE 3 párrafos separados por doble salto de línea (\n\n), de 100 a 120 palabras cada uno. Debe ser teoría real y específica de la disciplina, con definiciones, fórmulas o marcos conceptuales.
+2. "ejemploResuelto": entre ${EXAMPLE_MIN_WORDS} y 260 palabras, con "Planteamiento:", "Paso 1:", "Paso 2:", "Paso 3:" y "Paso 4:" separados SIEMPRE por salto de línea (\n), con operaciones o decisiones explícitas y una interpretación final.
 3. Si el plan carece de "sintesisVisual", genera el objeto completo con "conceptoBreve", "formulaOReglaClave", "ejemploBreve" y "mapaConceptual".
 4. Usa símbolos Unicode limpios (√, ², ≠, ≤, ≥, °). PROHIBIDO escribir "raiz(", "sqrt(", "!=" o pegar "Paso N:" sin salto de línea previo.
 

@@ -14,6 +14,11 @@ import { generateExtraPdfDocument, mergeCompiledExtrasPdf } from '@/lib/pdf-extr
 import { generatePlanningPDF, generateSecuenciaPDF } from '@/lib/planning-pdf-renderer';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
 import {
+  V3ContractUpgradeRequiredError,
+  V3EditorialRenderError,
+  V3ExportBlockedError,
+} from '@/lib/editorial/compose-student-sessions';
+import {
   buildSacrintDecksForWorkbook,
   buildSacrintInfographic,
   dedupeInfographicSpecs,
@@ -89,6 +94,8 @@ async function handleBulkPdf(request: NextRequest) {
     let type: string | undefined = undefined;
     let extraIds: string[] | undefined = undefined;
     let mode: string | undefined = undefined;
+    let requiredContract: 'v2' | 'v3' | undefined =
+      request.nextUrl.searchParams.get('contract') === 'v3' ? 'v3' : undefined;
 
     if (request.method === 'POST') {
       try {
@@ -98,6 +105,9 @@ async function handleBulkPdf(request: NextRequest) {
         type = body.type;
         extraIds = Array.isArray(body.extraIds) ? body.extraIds : undefined;
         mode = body.mode;
+        if (!requiredContract && body.contract === 'v3') {
+          requiredContract = 'v3';
+        }
       } catch {
         // Ignorar error si no hay JSON válido
       }
@@ -335,14 +345,25 @@ async function handleBulkPdf(request: NextRequest) {
       // El libro semestral es el entregable más pesado. Por defecto se omite del
       // ZIP síncrono para no agotar los 300 s de Vercel; se descarga desde su
       // propia tarjeta. Solo se incluye si se solicita explícitamente.
-      const semestralPdfPromise = includeSemestral
-        ? compileSemestralWorkbook(planning.id, planningObj, { format: 'pdf' })
-            .then(({ pdf }) => pdf)
-            .catch((err) => {
-              logger.warn('Error compiling Semestral Workbook PDF for bulk zip (paralelo):', { error: err });
-              return undefined;
-            })
-        : Promise.resolve(undefined);
+      const semestralPdfPromise: Promise<{
+        pdf?: Buffer;
+        blockedError?: V3ExportBlockedError | V3ContractUpgradeRequiredError | V3EditorialRenderError;
+      }> =
+        includeSemestral
+          ? compileSemestralWorkbook(planning.id, planningObj, { format: 'pdf', requiredContract })
+              .then(({ pdf }) => ({ pdf }))
+              .catch((err) => {
+                if (
+                  err instanceof V3ExportBlockedError ||
+                  err instanceof V3ContractUpgradeRequiredError ||
+                  err instanceof V3EditorialRenderError
+                ) {
+                  return { blockedError: err };
+                }
+                logger.warn('Error compiling Semestral Workbook PDF for bulk zip (paralelo):', { error: err });
+                return {};
+              })
+          : Promise.resolve({});
 
       // 1. Planeación Didáctica Semestral (PDF)
       if (contentJson) {
@@ -408,13 +429,12 @@ async function handleBulkPdf(request: NextRequest) {
 
       // 6. Libro de Texto Semestral Consolidado (PDF)
       if (includeSemestral) {
-        try {
-          const pdf = await semestralPdfPromise;
-          if (pdf) {
-            zip.file(`06_Libro_Semestral_${subjectCode}.pdf`, pdf);
-          }
-        } catch (err) {
-          logger.warn('Error compiling Semestral Workbook PDF for bulk zip:', { error: err });
+        const semestralRes = await semestralPdfPromise;
+        if (semestralRes.blockedError) {
+          throw semestralRes.blockedError;
+        }
+        if (semestralRes.pdf) {
+          zip.file(`06_Libro_Semestral_${subjectCode}.pdf`, semestralRes.pdf);
         }
       } else {
         zip.file(
@@ -609,6 +629,40 @@ async function handleBulkPdf(request: NextRequest) {
       headers,
     });
   } catch (error) {
+    if (error instanceof V3ContractUpgradeRequiredError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: error.code,
+          currentContract: error.currentContract,
+          requiredContract: error.requiredContract,
+          legacyBlocks: error.legacyBlocks,
+        },
+        { status: 422 }
+      );
+    }
+    if (error instanceof V3ExportBlockedError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: error.code,
+          reason: error.reason,
+          dropped: error.dropped,
+        },
+        { status: 422 }
+      );
+    }
+    if (error instanceof V3EditorialRenderError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: error.code,
+          format: error.format,
+          reason: error.reason,
+        },
+        { status: error.statusCode }
+      );
+    }
     const msg = error instanceof Error ? error.message : 'Error desconocido';
     logger.error('Bulk PDF export error:', msg);
     return new Response(`Error: ${msg}`, { status: 500 });

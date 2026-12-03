@@ -88,6 +88,7 @@ function makeDensePlan(sessionNumber: number): SessionPlan {
   const exText = Array.from({ length: 90 }, (_, i) => `dato${i}`).join(' ');
   return {
     sessionNumber,
+    contractVersion: 'v3',
     objetivo: `Objetivo sesión ${sessionNumber} sobre modelación algebraica aplicada en Puebla.`,
     motivacion: `En Puebla estudiamos cómo resolver la situación real de la sesión ${sessionNumber} con herramientas de Pensamiento Matemático III y análisis cuantitativo comunitario concreto para transformar nuestro entorno escolar.`,
     saberesPrevios: `Recuperas conocimientos previos de variables, razones, proporciones y funciones lineales para abordar la sesión ${sessionNumber}.`,
@@ -95,17 +96,27 @@ function makeDensePlan(sessionNumber: number): SessionPlan {
     ejemploResuelto: `Planteamiento: Caso numérico de sesión ${sessionNumber}.\nPaso 1: Datos ${exText}.\nPaso 2: Ecuación ${exText}.\nPaso 3: Desarrollo ${exText}.\nPaso 4: Conclusión final verificada ${exText}.`,
     practica: [
       {
-        enunciado: `Resuelve el problema contextualizado A para la sesión ${sessionNumber} en tu comunidad de Puebla determinando la tasa de cambio lineal, elaborando la tabla comparativa de valores experimentales medidos en campo y justificando cada etapa operacional paso a paso con sus unidades de medida.`,
+        enunciado: `Resuelve el problema contextualizado A para la sesión ${sessionNumber} en tu comunidad de Puebla determinando la tasa de cambio lineal, elaborando la tabla comparativa de valores experimentales medidos en campo, trazando la gráfica cartesiana correspondiente y justificando cada etapa operacional paso a paso con sus unidades de medida.`,
         pista: 'Organiza primero las variables independientes y dependientes en una tabla antes de despejar.',
         solucion: ['Paso 1: Ordenar datos', 'Paso 2: Sustituir', 'Paso 3: Verificar unidades'],
       },
       {
-        enunciado: `Analiza la gráfica experimental B correspondiente a la sesión ${sessionNumber}, interpreta el significado físico y comunitario de la pendiente entre dos intervalos consecutivos de recolección de datos y valida la coherencia algebraica y dimensional del resultado final obtenido.`,
+        enunciado: `Analiza la gráfica experimental B correspondiente a la sesión ${sessionNumber}, interpreta el significado físico y comunitario de la pendiente entre dos intervalos consecutivos de recolección de datos, explica el impacto del intercepto inicial en el presupuesto y valida la coherencia algebraica y dimensional del resultado final obtenido.`,
         pista: 'Compara el cociente incremental entre dos puntos consecutivos de la tabla.',
         solucion: ['Paso 1: Calcular diferencia', 'Paso 2: Dividir incremento', 'Paso 3: Concluir'],
       },
     ],
-    aplicacion: `En tu plantel de Puebla aplicas lo aprendido en sesión ${sessionNumber} al proyecto comunitario escolar con mediciones verificables y análisis sistemático.`,
+    aplicacion: `En tu plantel de Puebla aplicas lo aprendido en sesión ${sessionNumber} al proyecto comunitario escolar levantando registros de consumo diario, organizando una tabla comparativa con unidades verificables, calculando la pendiente representativa del periodo y redactando una recomendación práctica para reducir desperdicios junto con tu equipo de trabajo.`,
+    aplicacionResuelta: {
+      planteamiento: `En el huerto escolar del plantel, un equipo mide litros recolectados y área regada durante la sesión ${sessionNumber} para planear el abasto semanal.`,
+      pasos: [
+        'Registra cuatro pares ordenados de días y volumen consumido en la libreta de campo especificando todas las unidades del sistema métrico.',
+        'Calcula el cociente incremental entre jornadas consecutivas, obtiene el valor inicial del depósito y escribe la ecuación predictiva del consumo.',
+        'Proyecta la demanda para quince días de clase y define un ajuste concreto en los horarios de riego comunitario.',
+      ],
+      resultado: `La función lineal proyecta el gasto semanal con precisión y permite programar el riego escolar sin agotar la reserva.`,
+      verificacion: 'Sustituye el último registro medido en la ecuación obtenida, comprueba que el margen coincida con la bitácora y revisa las unidades.',
+    },
     autoevaluacion: [`¿Puedo explicar el modelo de la sesión ${sessionNumber}?`],
     recursos: [
       { titulo: 'Khan Academy Álgebra', url: 'https://www.khanacademy.org/', tipo: 'video' },

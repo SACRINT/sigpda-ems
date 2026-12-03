@@ -14,6 +14,11 @@ import { buildExtraDocx, buildCombinedExtraDocx } from '@/lib/docx-helpers';
 import { generateDocx, generateSecuenciaDocx } from '@/lib/docx-generator';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
 import {
+  V3ContractUpgradeRequiredError,
+  V3EditorialRenderError,
+  V3ExportBlockedError,
+} from '@/lib/editorial/compose-student-sessions';
+import {
   buildSacrintDecksForWorkbook,
   buildSacrintInfographic,
   dedupeInfographicSpecs,
@@ -81,6 +86,8 @@ async function handleBulkDocx(request: NextRequest) {
     let type: string | undefined = undefined;
     let extraIds: string[] | undefined = undefined;
     let mode: string | undefined = undefined;
+    let requiredContract: 'v2' | 'v3' | undefined =
+      request.nextUrl.searchParams.get('contract') === 'v3' ? 'v3' : undefined;
 
     if (request.method === 'POST') {
       try {
@@ -90,6 +97,9 @@ async function handleBulkDocx(request: NextRequest) {
         type = body.type;
         extraIds = Array.isArray(body.extraIds) ? body.extraIds : undefined;
         mode = body.mode;
+        if (!requiredContract && body.contract === 'v3') {
+          requiredContract = 'v3';
+        }
       } catch {
         // Ignorar error si no hay JSON válido
       }
@@ -408,11 +418,21 @@ async function handleBulkDocx(request: NextRequest) {
 
       // 6. Libro de Texto Semestral Consolidado (Word)
       try {
-        const { docx } = await compileSemestralWorkbook(planning.id, planningObj, { format: 'docx' });
+        const { docx } = await compileSemestralWorkbook(planning.id, planningObj, {
+          format: 'docx',
+          requiredContract,
+        });
         if (docx) {
           zip.file(`06_Libro_Semestral_${subjectCode}.docx`, docx);
         }
       } catch (err) {
+        if (
+          err instanceof V3ExportBlockedError ||
+          err instanceof V3ContractUpgradeRequiredError ||
+          err instanceof V3EditorialRenderError
+        ) {
+          throw err;
+        }
         logger.warn('Error compiling Semestral Workbook Docx for bulk zip:', { error: err });
       }
 
@@ -607,6 +627,40 @@ async function handleBulkDocx(request: NextRequest) {
       headers,
     });
   } catch (error) {
+    if (error instanceof V3ContractUpgradeRequiredError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: error.code,
+          currentContract: error.currentContract,
+          requiredContract: error.requiredContract,
+          legacyBlocks: error.legacyBlocks,
+        },
+        { status: 422 }
+      );
+    }
+    if (error instanceof V3ExportBlockedError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: error.code,
+          reason: error.reason,
+          dropped: error.dropped,
+        },
+        { status: 422 }
+      );
+    }
+    if (error instanceof V3EditorialRenderError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: error.code,
+          format: error.format,
+          reason: error.reason,
+        },
+        { status: error.statusCode }
+      );
+    }
     const msg = error instanceof Error ? error.message : 'Error desconocido';
     logger.error('Bulk DOCX export error:', msg);
     return new Response(`Error: ${msg}`, { status: 500 });

@@ -45,10 +45,18 @@ function computeLocalTemplateVersion() {
 async function main() {
   const localVersion = computeLocalTemplateVersion();
   console.log(`[editorial:health] Consultando ${healthUrl} (local=${localVersion})...`);
-  const res = await fetch(healthUrl, { signal: AbortSignal.timeout(65_000) });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 65_000);
+  let res;
+  try {
+    res = await fetch(healthUrl, { signal: controller.signal });
+  } finally {
+    clearTimeout(timeoutId);
+  }
   if (!res.ok) {
     console.error(`[editorial:health] ERROR HTTP ${res.status}`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   const data = await res.json();
   const fontsCount = Array.isArray(data.fontsLoaded)
@@ -74,18 +82,24 @@ async function main() {
 
   if (!isWebpCapable) {
     console.error('[editorial:health] ERROR: Typst debe ser >= 0.15.1 para soporte nativo WebP.');
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   if (!Number.isFinite(fontsCount) || fontsCount <= 0) {
     console.error('[editorial:health] ERROR: fontsCount debe ser > 0.');
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   if (data.templateVersion !== localVersion) {
-    console.warn(`[editorial:health] AVISO: templateVersion remoto (${data.templateVersion}) difiere del local (${localVersion}). Haz push a main para que Render despliegue.`);
+    console.error(
+      `[editorial:health] ERROR: templateVersion remoto (${data.templateVersion}) difiere del local (${localVersion}). Despliega worker-editorial antes de exportar o certificar v3.`
+    );
+    process.exitCode = 2;
+    return;
   }
 }
 
 main().catch((err) => {
   console.error('[editorial:health] Fallo consultando worker:', err instanceof Error ? err.message : String(err));
-  process.exit(1);
+  process.exitCode = 1;
 });

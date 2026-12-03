@@ -20,11 +20,14 @@ import {
 } from '@/lib/resources/curated-resources';
 import { hasGenericContent, hasIncompletePlaceholder } from '../quality/no-generic-content';
 import type {
+  AplicacionResuelta,
   CanonicalSeed,
+  EditorialQualityContractVersion,
   MissionSection,
   ProjectSection,
   EvaluationSection,
   SessionPlan,
+  SessionQualityAudit,
   SessionVisualSynthesis,
   PracticaItem,
   RecursoItem,
@@ -455,6 +458,87 @@ export function sanitizeSessionPlans(
       .map((s) => (s.length > 400 ? `${s.slice(0, 397)}...` : s));
   };
 
+  // Aplicación resuelta (Contrato Editorial v3): caso distinto al ejemploResuelto.
+  // Política anti-fallback: jamás fabrica pasos ni campos ausentes.
+  // Alineado 1:1 con AplicacionResueltaSchema (planteamiento >= 20, >= 3 pasos >= 10, resultado >= 10, verificacion >= 10).
+  const sanitizeAplicacionResuelta = (v: unknown): AplicacionResuelta | undefined => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+    const obj = v as Record<string, unknown>;
+    const planteamiento = toStudentVoice(asText(obj.planteamiento ?? obj.contexto ?? obj.caso, 20));
+    const rawPasos = Array.isArray(obj.pasos)
+      ? obj.pasos
+      : typeof obj.pasos === 'string'
+        ? obj.pasos.split(/\n+/)
+        : [];
+    const pasos = rawPasos
+      .map((step) => toStudentVoice(asText(step, 10)))
+      .filter((step) => step.length >= 10)
+      .slice(0, 6);
+    const resultado = toStudentVoice(asText(obj.resultado ?? obj.conclusion ?? obj.solucion, 10));
+    const verificacion = toStudentVoice(
+      asText(obj.verificacion ?? obj.comprobacion ?? obj.criterio, 10)
+    );
+    if (
+      planteamiento.length < 20 ||
+      pasos.length < 3 ||
+      resultado.length < 10 ||
+      verificacion.length < 10
+    ) {
+      return undefined;
+    }
+    return {
+      planteamiento,
+      pasos,
+      resultado,
+      verificacion,
+    };
+  };
+
+  const VALID_JUDGE_STATUSES = new Set(['not_required', 'sampled', 'judged', 'failed']);
+  const sanitizeQualityAudit = (v: unknown): SessionQualityAudit | undefined => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+    const obj = v as Record<string, unknown>;
+    const contractVersion = obj.contractVersion;
+    if (contractVersion !== 'v2' && contractVersion !== 'v3') return undefined;
+    if (typeof obj.contentHash !== 'string' || obj.contentHash.trim().length < 8) return undefined;
+    if (typeof obj.passed !== 'boolean') return undefined;
+    if (typeof obj.score !== 'number' || !Number.isFinite(obj.score) || obj.score < 0 || obj.score > 100) {
+      return undefined;
+    }
+    if (!Array.isArray(obj.issues)) return undefined;
+    if (typeof obj.judgeStatus !== 'string' || !VALID_JUDGE_STATUSES.has(obj.judgeStatus)) {
+      return undefined;
+    }
+    if (typeof obj.checkedAt !== 'string' || obj.checkedAt.trim().length < 8) return undefined;
+
+    const issues = obj.issues
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim());
+    const judgeModel =
+      typeof obj.judgeModel === 'string' && obj.judgeModel.trim().length > 0
+        ? obj.judgeModel.trim()
+        : undefined;
+    const judgeScore =
+      typeof obj.judgeScore === 'number' &&
+      Number.isFinite(obj.judgeScore) &&
+      obj.judgeScore >= 0 &&
+      obj.judgeScore <= 100
+        ? obj.judgeScore
+        : undefined;
+
+    return {
+      contractVersion,
+      contentHash: obj.contentHash.trim(),
+      passed: obj.passed,
+      score: obj.score,
+      issues,
+      judgeStatus: obj.judgeStatus as SessionQualityAudit['judgeStatus'],
+      ...(judgeModel ? { judgeModel } : {}),
+      ...(judgeScore !== undefined ? { judgeScore } : {}),
+      checkedAt: obj.checkedAt.trim(),
+    };
+  };
+
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
@@ -568,19 +652,39 @@ export function sanitizeSessionPlans(
     const sintesisVisual = sanitizeVisualSynthesis(
       rec.sintesisVisual ?? rec.sintesis_visual ?? rec.visualSynthesis
     );
+    const rawAplicacionResuelta =
+      rec.aplicacionResuelta ?? rec.aplicacion_resuelta ?? rec.resolvedApplication;
+    const hasAplicacionResueltaKey =
+      'aplicacionResuelta' in rec ||
+      'aplicacion_resuelta' in rec ||
+      'resolvedApplication' in rec;
+    const aplicacionResuelta = sanitizeAplicacionResuelta(rawAplicacionResuelta);
+    const qualityAudit = sanitizeQualityAudit(rec.qualityAudit);
+    const rawVersion = rec.contractVersion;
+    // Anti-downgrade silencioso v3 → v2: si llega contractVersion: 'v3' O la clave
+    // aplicacionResuelta (incluso incompleta/inválida), se mantiene 'v3' para fallar cerrado.
+    const contractVersion: EditorialQualityContractVersion | undefined =
+      rawVersion === 'v3' || hasAplicacionResueltaKey || Boolean(aplicacionResuelta)
+        ? 'v3'
+        : rawVersion === 'v2'
+          ? 'v2'
+          : undefined;
     const plan: SessionPlan = {
       sessionNumber,
+      ...(contractVersion ? { contractVersion } : {}),
       objetivo,
       motivacion,
       saberesPrevios,
       contenido,
       ejemploResuelto,
+      ...(aplicacionResuelta ? { aplicacionResuelta } : {}),
       practica,
       aplicacion,
       autoevaluacion,
       recursos: recursosCurados,
       productoIntegrador,
       ...(sintesisVisual ? { sintesisVisual } : {}),
+      ...(qualityAudit ? { qualityAudit } : {}),
       isFallback: rec.isFallback === true,
     };
     validPlans.push(plan);

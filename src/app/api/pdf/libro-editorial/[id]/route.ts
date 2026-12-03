@@ -33,6 +33,7 @@ import {
 } from '@/lib/editorial/editorial-db';
 import {
   dispatchToEditorialWorker,
+  EditorialWorkerError,
   fetchEditorialWorkerTemplateVersion,
   EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
   EDITORIAL_WORKER_MAX_BUDGET_MS,
@@ -41,8 +42,13 @@ import { isEditorialPdfStorageAvailable, uploadEditorialPdfToBlob } from '@/lib/
 import {
   StudentChapter,
   StudentChapterSchema,
+  isWorkbooksScopeV3,
 } from '@/lib/editorial/student-content-model';
-import { composeStudentSessionsFromWorkbooks } from '@/lib/editorial/compose-student-sessions';
+import {
+  composeStudentSessionsFromWorkbooks,
+  findLegacyV2BlocksInScope,
+  V3ContractUpgradeRequiredError,
+} from '@/lib/editorial/compose-student-sessions';
 import { resolveEditorialDisciplinaryUi } from '@/lib/editorial/disciplinary-ui';
 import { enrichEditorialSessionsV2 } from '@/lib/editorial/editorial-v2-enricher';
 import { allocateEditorialSceneOnDisk } from '@/lib/visual-engine/scene-allocator';
@@ -246,16 +252,68 @@ export async function POST(
       );
     }
 
-    // Parsear payload de capítulo si fue proporcionado directamente
-    let chapter: StudentChapter;
+    // Parsear payload de capítulo (y/o contrato exigido) si fue proporcionado
+    const requestUrl = new URL(request.url);
+    let requiredContract: 'v2' | 'v3' | undefined =
+      requestUrl.searchParams.get('contract') === 'v3' ? 'v3' : undefined;
+    let parsedBody: { chapter?: unknown; contract?: unknown } | null = null;
     try {
-      const body = await request.json();
-      if (body?.chapter) {
-        chapter = StudentChapterSchema.parse(body.chapter);
-      } else {
-        throw new Error('Sin chapter explícito en el body');
+      parsedBody = (await request.json()) as { chapter?: unknown; contract?: unknown };
+      if (!requiredContract && parsedBody?.contract === 'v3') {
+        requiredContract = 'v3';
       }
     } catch {
+      parsedBody = null;
+    }
+
+    let chapter: StudentChapter;
+    let scopeIsV3 = requiredContract === 'v3';
+    if (parsedBody?.chapter) {
+      chapter = StudentChapterSchema.parse(parsedBody.chapter);
+      const allChapterSessionsV3 =
+        chapter.sesiones.length > 0 &&
+        chapter.sesiones.every(
+          (s) => s.contractVersion === 'v3' || Boolean(s.aplicacionResuelta),
+        );
+      if (requiredContract === 'v3' && !allChapterSessionsV3) {
+        const err = new V3ContractUpgradeRequiredError({ legacyBlocks: ['chapter'] });
+        return NextResponse.json(
+          {
+            error: err.message,
+            code: err.code,
+            currentContract: err.currentContract,
+            requiredContract: err.requiredContract,
+            legacyBlocks: err.legacyBlocks,
+          },
+          { status: 422 },
+        );
+      }
+      scopeIsV3 =
+        scopeIsV3 ||
+        chapter.sesiones.some(
+          (s) => s.contractVersion === 'v3' || Boolean(s.aplicacionResuelta),
+        );
+    } else {
+      // Contrato v3 explícito (?contract=v3): abortar con 422 si persisten bloques o sesiones heredadas v2
+      if (requiredContract === 'v3') {
+        const legacyBlocks = findLegacyV2BlocksInScope(
+          rawPlanning.workbooks_json as Record<string, { current?: { contractVersion?: string; missions?: Array<{ sessionPlans?: Array<{ contractVersion?: string; aplicacionResuelta?: unknown }> }> } } | undefined>,
+        );
+        if (legacyBlocks.length > 0) {
+          const err = new V3ContractUpgradeRequiredError({ legacyBlocks });
+          return NextResponse.json(
+            {
+              error: err.message,
+              code: err.code,
+              currentContract: err.currentContract,
+              requiredContract: err.requiredContract,
+              legacyBlocks: err.legacyBlocks,
+            },
+            { status: 422 },
+          );
+        }
+      }
+
       // Sin chapter explícito en el body: componer desde los libros de bloque persistidos.
       // ANTES: auto-sanación de integridad con IA (recurso/evaluación faltantes) + red
       // determinista, para que el libro salga SIEMPRE completo (72/72 sesiones).
@@ -272,6 +330,36 @@ export async function POST(
 
       const sceneFileExists = createNodeSceneFileExists();
       const composed = composeStudentSessionsFromWorkbooks(rawPlanning, { sceneFileExists });
+      scopeIsV3 =
+        scopeIsV3 ||
+        isWorkbooksScopeV3(
+          rawPlanning.workbooks_json as Record<string, { current?: { contractVersion?: string; missions?: Array<{ sessionPlans?: Array<{ contractVersion?: string; aplicacionResuelta?: unknown }> }> } } | undefined>,
+        );
+
+      // Nunca se publica un libro parcial ni se oculta un fallo v3 como NO_SESSIONS:
+      // si hay sesiones o fases descartadas, se aborta siempre con HTTP 422.
+      if (composed.dropped.length > 0) {
+        const hasV3Issue =
+          scopeIsV3 ||
+          composed.dropped.some((d) =>
+            d.issues.some((issue) => issue.includes('V3_QUALITY_INCOMPLETE')),
+          );
+        logger.error('[api/pdf/libro-editorial] EXPORT_ABORTED: sesiones con contenido duramente inválido', {
+          planningId,
+          code: hasV3Issue ? 'V3_QUALITY_INCOMPLETE' : 'EDITORIAL_SESSION_INVALID',
+          dropped: composed.dropped,
+        });
+        return NextResponse.json(
+          {
+            error: `El libro editorial no se pudo generar: ${composed.dropped.length} sesión(es) tienen contenido inválido en workbooks_json. Regenera los libros de bloque afectados (botón Regenerar) y vuelve a exportar. Sesiones: ${composed.dropped
+              .map((d) => `${d.blockKey}#${d.sessionNumber}`)
+              .join(', ')}`,
+            code: hasV3Issue ? 'V3_QUALITY_INCOMPLETE' : 'EDITORIAL_SESSION_INVALID',
+            dropped: composed.dropped,
+          },
+          { status: 422 },
+        );
+      }
 
       if (composed.sessions.length === 0) {
         logger.warn('[api/pdf/libro-editorial] NO_SESSIONS: la planeación no tiene libros de bloque con sesiones de estudiante', {
@@ -281,28 +369,9 @@ export async function POST(
           {
             error:
               'Esta planeación aún no tiene libros de bloque generados (PC1–PC3). Genera primero los libros de bloque desde la pestaña Documento y vuelve a exportar el Libro Editorial.',
-            code: 'NO_SESSIONS',
+            code: scopeIsV3 ? 'V3_QUALITY_INCOMPLETE' : 'NO_SESSIONS',
           },
-          { status: 400 },
-        );
-      }
-
-      // Nunca se publica un libro parcial en silencio: si un plan falla por reglas
-      // DURAS (contenido corrupto), se aborta con el detalle exacto de la sesión.
-      if (composed.dropped.length > 0) {
-        logger.error('[api/pdf/libro-editorial] EXPORT_ABORTED: sesiones con contenido duramente inválido', {
-          planningId,
-          dropped: composed.dropped,
-        });
-        return NextResponse.json(
-          {
-            error: `El libro editorial no se pudo generar: ${composed.dropped.length} sesión(es) tienen contenido inválido en workbooks_json. Regenera los libros de bloque afectados (botón Regenerar) y vuelve a exportar. Sesiones: ${composed.dropped
-              .map((d) => `${d.blockKey}#${d.sessionNumber}`)
-              .join(', ')}`,
-            code: 'EDITORIAL_SESSION_INVALID',
-            dropped: composed.dropped,
-          },
-          { status: 422 },
+          { status: scopeIsV3 ? 422 : 400 },
         );
       }
 
@@ -466,19 +535,89 @@ export async function POST(
     logger.info(
       `[api/pdf/libro-editorial] Despachando compilación a worker para book ${bookRecord.id} (timeout: ${dynamicTimeoutMs}ms)...`,
     );
-    const workerResponse = await dispatchToEditorialWorker(chapter, {
-      sourceDateEpoch: 0,
-      timeoutMs: dynamicTimeoutMs,
-    });
+    let workerResponse;
+    try {
+      workerResponse = await dispatchToEditorialWorker(chapter, {
+        sourceDateEpoch: 0,
+        timeoutMs: dynamicTimeoutMs,
+      });
+    } catch (workerErr) {
+      const errMsg = workerErr instanceof Error ? workerErr.message : String(workerErr);
+      const isTimeout =
+        (workerErr instanceof EditorialWorkerError && workerErr.isTimeout) ||
+        /timeout|timed?\s*out|aborted|504/i.test(errMsg);
+      await updateEditorialBookStatus(bookRecord.id, 'failed', {
+        errorMessage: errMsg,
+      });
+      return NextResponse.json(
+        {
+          error: errMsg,
+          code: isTimeout ? 'V3_RENDER_TIMEOUT' : 'V3_RENDER_FAILED',
+        },
+        {
+          status: isTimeout ? 504 : 502,
+          headers: isTimeout ? { 'Retry-After': '5' } : undefined,
+        },
+      );
+    }
 
     if (!workerResponse.success || !workerResponse.pdfBuffer) {
       await updateEditorialBookStatus(bookRecord.id, 'failed', {
         errorMessage: 'El compilador de Typst no devolvió un buffer de PDF válido',
       });
+      if (scopeIsV3) {
+        return NextResponse.json(
+          {
+            error: 'El compilador editorial v3 no devolvió un buffer de PDF válido',
+            code: 'V3_RENDER_FAILED',
+          },
+          { status: 502 },
+        );
+      }
       return NextResponse.json(
         { error: 'Error durante la compilación editorial con Typst', code: 'COMPILE_FAILED' },
         { status: 500 },
       );
+    }
+
+    // PR 4.7.3 (P1 fail-closed): en libros v3, el worker DEBE certificar el conteo de
+    // bloques "Caso Aplicado Resuelto" renderizados; rechazar undefined, 0 o conteo menor.
+    if (scopeIsV3) {
+      const expectedAplicacionResueltaCount = Math.max(
+        1,
+        chapter.sesiones.filter((s) => Boolean(s.aplicacionResuelta)).length,
+      );
+      const renderedAplicacionResueltaCount = workerResponse.renderedAplicacionResueltaCount;
+      if (
+        typeof renderedAplicacionResueltaCount !== 'number' ||
+        !Number.isFinite(renderedAplicacionResueltaCount) ||
+        renderedAplicacionResueltaCount <= 0 ||
+        renderedAplicacionResueltaCount < expectedAplicacionResueltaCount
+      ) {
+        const errMsg =
+          `Render editorial v3 sin bloque Caso Aplicado Resuelto completo: ` +
+          `renderedAplicacionResueltaCount=${String(renderedAplicacionResueltaCount)} ` +
+          `(esperado >= ${expectedAplicacionResueltaCount})`;
+        logger.error('[api/pdf/libro-editorial] ' + errMsg, {
+          planningId,
+          editorialBookId: bookRecord.id,
+          renderedAplicacionResueltaCount: renderedAplicacionResueltaCount ?? null,
+          expectedAplicacionResueltaCount,
+          source: workerResponse.source,
+        });
+        await updateEditorialBookStatus(bookRecord.id, 'failed', {
+          errorMessage: errMsg,
+        });
+        return NextResponse.json(
+          {
+            error: errMsg,
+            code: 'V3_RENDER_FAILED',
+            renderedAplicacionResueltaCount: renderedAplicacionResueltaCount ?? null,
+            expectedAplicacionResueltaCount,
+          },
+          { status: 502 },
+        );
+      }
     }
 
     // Persistir PDF en Vercel Blob Storage.
@@ -508,6 +647,7 @@ export async function POST(
         nodeHeapDeltaMb: workerResponse.nodeHeapDeltaMb,
         renderedSessionCount: workerResponse.renderedSessionCount,
         renderedProductoIntegradorCount: workerResponse.renderedProductoIntegradorCount,
+        renderedAplicacionResueltaCount: workerResponse.renderedAplicacionResueltaCount ?? null,
         binaryVersion: workerResponse.binaryVersion,
         storageProvider: uploadResult.provider,
       },

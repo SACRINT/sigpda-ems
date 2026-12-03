@@ -122,16 +122,18 @@ describe('Prompts V2 — adaptadores y contrato canónico', () => {
     }
   });
 
-  it('genera el contrato canónico con presupuesto V2, sintesisVisual e higiene Unicode', () => {
+  it('genera el contrato canónico con presupuesto V3, aplicacionResuelta, sintesisVisual e higiene Unicode', () => {
     const adapter = getDisciplinaryAdapter('Pensamiento Matemático III');
     const instructions = buildCanonicalSessionPlanInstructions(adapter, 'foundation', {
       firstSession: 4,
     });
-    expect(instructions).toContain('345 a 435 palabras');
-    expect(instructions).toContain('250 a 300 palabras');
-    expect(instructions).not.toContain('220 a 300 palabras');
-    expect(instructions).toContain('de 115 a 145 palabras CADA párrafo');
+    expect(instructions).toContain('300 a 360 palabras');
+    expect(instructions).toContain('220 a 260 palabras');
+    expect(instructions).toContain('100 a 140 palabras');
+    expect(instructions).toContain('de 100 a 120 palabras CADA párrafo');
     expect(instructions).toContain('"Paso 4: Conclusión:" o "Paso 4: Resultado:"');
+    expect(instructions).toContain('"aplicacionResuelta"');
+    expect(instructions).toContain('CONTRAEJEMPLOS NEGATIVOS');
     expect(instructions).toContain('AUTOCHEQUEO ANTES DE RESPONDER');
     expect(instructions).toContain('"sintesisVisual"');
     expect(instructions).toContain(adapter.workedExampleDirective);
@@ -145,6 +147,8 @@ describe('Prompts V2 — adaptadores y contrato canónico', () => {
     ) as { sessionPlans: SessionPlan[] };
     const plan = example.sessionPlans[0]!;
     expect(plan.sessionNumber).toBe(4);
+    expect(plan.contractVersion).toBe('v3');
+    expect(plan.aplicacionResuelta?.pasos).toHaveLength(3);
     expect(plan.sintesisVisual?.mapaConceptual.errorComun).toBeTruthy();
     expect(plan.practica).toHaveLength(2);
 
@@ -157,14 +161,16 @@ describe('Prompts V2 — adaptadores y contrato canónico', () => {
     }
     const paragraphs = plan.contenido.split(/\n\s*\n/);
     expect(paragraphs).toHaveLength(3);
+    expect(wc(plan.contenido)).toBeGreaterThanOrEqual(300);
+    expect(wc(plan.contenido)).toBeLessThanOrEqual(360);
     for (const p of paragraphs) {
-      expect(wc(p)).toBeGreaterThanOrEqual(115);
-      expect(wc(p)).toBeLessThanOrEqual(145);
+      expect(wc(p)).toBeGreaterThanOrEqual(95);
+      expect(wc(p)).toBeLessThanOrEqual(125);
     }
-    expect(wc(plan.ejemploResuelto)).toBeGreaterThanOrEqual(250);
-    expect(wc(plan.ejemploResuelto)).toBeLessThanOrEqual(300);
+    expect(wc(plan.ejemploResuelto)).toBeGreaterThanOrEqual(220);
+    expect(wc(plan.ejemploResuelto)).toBeLessThanOrEqual(260);
 
-    const report = evaluateSessionPlanDensity(plan, densityThresholdsFor(1120, false, true));
+    const report = evaluateSessionPlanDensity(plan, densityThresholdsFor(1160, true, true));
     expect(report.deficits).toEqual([]);
     expect(report.ok).toBe(true);
   });
@@ -275,18 +281,31 @@ describe('Prompts V2 — sintesisVisual y retrocompatibilidad', () => {
     ).toBe(true);
 
     const longHumSession = makeSession({
+      contractVersion: 'v3',
       contenido: Array.from(
         { length: 3 },
         () =>
           'El análisis crítico de textos argumentativos exige identificar la tesis principal, distinguir argumentos basados en evidencia empírica de opiniones sin sustento, examinar la intención comunicativa del emisor y valorar los recursos retóricos utilizados en situaciones reales de la comunidad escolar de Puebla. Asimismo, necesitas verificar la confiabilidad de las fuentes consultadas, reconocer sesgos implícitos y construir una postura ética sustentada en razones claras, datos observables y conectores cohesivos pertinentes para tus interlocutores cotidianos. '.repeat(2)
       ).join('\n\n'),
       ejemploResuelto:
-        'Planteamiento: Revisas un artículo de opinión estudiantil acerca del transporte público juvenil en Puebla y la organización de rutas seguras escolares para toda la comunidad educativa de bachillerato, buscando evaluar si su propuesta está argumentada con rigor y sustento verificable.\n' +
-        'Paso 1: Identifica la tesis explícita del texto donde se propone reorganizar los horarios de llegada y salida comunitaria considerando los tiempos reales de traslado desde las juntas auxiliares cercanas al plantel y el flujo de estudiantes en horas pico.\n' +
-        'Paso 2: Subraya las evidencias cualitativas, testimonios vecinales, minutas escolares, actas de asamblea, registros de asistencia y ejemplos locales presentados por los autores para sustentar su postura crítica frente a opiniones sin respaldo documental alguno.\n' +
-        'Paso 3: Analiza la relación de causalidad, pertinencia social y coherencia argumentativa entre las premisas expuestas, el contexto cotidiano de las familias trabajadoras y posibles objeciones administrativas sobre disponibilidad de unidades de transporte y seguridad vial.\n' +
-        'Paso 4: Redacta una valoración crítica de pertinencia y suficiencia revisando cohesión textual, conectores lógicos causales y concesivos, claridad expositiva, verificación de fuentes y respeto hacia todas las posturas involucradas en la deliberación escolar.\n' +
-        'Conclusión: El editorial analizado sostiene una tesis clara y viable, respaldada por evidencias pertinentes, citas comunitarias verificadas y una garantía lógica consistente que orienta acuerdos responsables en beneficio de la comunidad escolar poblana y regional sin caer en generalizaciones vacías ni falacias.',
+        'Planteamiento: Revisas un artículo de opinión estudiantil acerca del transporte público juvenil en Puebla y la organización de rutas seguras escolares para toda la comunidad educativa de bachillerato, buscando evaluar si su propuesta está argumentada con rigor, pertinencia comunicativa, claridad expositiva y sustento documental verificable.\n' +
+        'Paso 1: Identifica la tesis explícita del texto donde se propone reorganizar los horarios de llegada y salida comunitaria considerando los tiempos reales de traslado desde las juntas auxiliares cercanas al plantel, la seguridad peatonal cotidiana y el flujo constante de estudiantes en horas pico.\n' +
+        'Paso 2: Subraya las evidencias cualitativas, testimonios vecinales, minutas escolares, actas de asamblea, registros de asistencia y ejemplos locales presentados por los autores para sustentar su postura crítica frente a opiniones aisladas sin respaldo documental ni verificación comunitaria rigurosa.\n' +
+        'Paso 3: Analiza la relación de causalidad, pertinencia social y coherencia argumentativa entre las premisas expuestas, el contexto cotidiano de las familias trabajadoras y posibles objeciones administrativas sobre disponibilidad de unidades de transporte, horarios de salida escolar y seguridad vial en el entorno comunitario.\n' +
+        'Paso 4: Conclusión: El editorial analizado sostiene una tesis clara, pertinente y viable para el diálogo vecinal, respaldada por evidencias pertinentes, citas comunitarias verificadas y una garantía lógica consistente que orienta acuerdos responsables y duraderos en beneficio de la comunidad escolar poblana y regional sin caer en generalizaciones vacías ni falacias.',
+      aplicacionResuelta: {
+        planteamiento:
+          'En un grupo vecinal circula un aviso que rechaza instalar bebederos gratuitos en la plaza porque la promotora es joven y recién llegada a la colonia.',
+        pasos: [
+          'Formula la tesis implícita del aviso: impedir la instalación de bebederos públicos en la plaza vecinal.',
+          'Revisa la razón ofrecida: descalifica la edad y antigüedad de la promotora en lugar de evaluar el proyecto.',
+          'Contrasta con el criterio de pertinencia y determina que el aviso incurre en falacia ad hominem.',
+        ],
+        resultado:
+          'El aviso carece de argumentos pertinentes sobre costos, mantenimiento o utilidad comunitaria de los bebederos.',
+        verificacion:
+          'Al suprimir el ataque personal al perfil de la promotora no queda premisa válida alguna contra el proyecto.',
+      },
       aplicacion:
         'Revisa un aviso o postura pública de tu comunidad escolar en Puebla, identifica su tesis central, contrasta al menos dos evidencias verificables y redacta un comentario argumentativo breve que oriente decisiones informadas entre pares. '.repeat(2),
       productoIntegrador:
@@ -294,19 +313,22 @@ describe('Prompts V2 — sintesisVisual y retrocompatibilidad', () => {
       practica: [
         {
           enunciado:
-            'Lee el texto breve sobre hábitos de lectura comunitaria en Puebla, identifica la tesis del autor y redacta dos argumentos con evidencias concretas para respaldar o refutar esa postura con claridad.',
-          pista: 'Subraya primero la afirmación central antes de buscar sus respaldos.',
+            'Lee este fragmento sobre lectura juvenil en la biblioteca comunitaria: abrir clubes de lectura sabatinos fortalece la comprensión crítica porque los estudiantes contrastan interpretaciones diversas en diálogo respetuoso; aunque algunos temen poca asistencia inicial, las sesiones guiadas por pares ya despertaron interés en otros planteles. Identifica tesis, razón y refutación.',
+          pista:
+            'Subraya primero los conectores porque y aunque para separar la tesis central, la razón causal y la objeción anticipada.',
         },
         {
           enunciado:
-            'Compara dos comentarios sobre el cuidado de áreas verdes del plantel, explica cuál presenta una falacia de generalización apresurada y propone una reformulación fundamentada para tu periódico mural.',
-          pista: 'Observa si la conclusión generaliza a partir de un solo caso aislado.',
+            'Un cartel escolar afirma que o se prohíben por completo las redes sociales en adolescentes o desaparecerá la lectura profunda, y añade que todo el mundo sabe que los jóvenes ya no leen. Identifica las dos falacias presentes, explica por qué debilitan la postura y redacta un argumento equilibrado con concesión.',
+          pista:
+            'Observa si la conclusión reduce un tema complejo a dos extremos excluyentes y si sustituye la evidencia por una apelación a la mayoría.',
         },
       ],
+      sintesisVisual: VISUAL,
     });
     const humReport = evaluateSessionPlanDensity(
       longHumSession,
-      densityThresholdsFor(900, false)
+      densityThresholdsFor(1160, false, true, true)
     );
     expect(humReport.deficits).toEqual([]);
     expect(humReport.ok).toBe(true);

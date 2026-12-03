@@ -141,7 +141,7 @@ ALINEACION DURA — TERMINOS OBLIGATORIOS DE LA PLANEACION (reproduce su redacci
       'EJEMPLO DE REFERENCIA PARA "sessionPlans" (intégralo dentro del mismo JSON raíz de salida):',
       canonicalSessionJson,
       '',
-      'PRECEDENCIA: este Contrato Canónico V2 sustituye cualquier cuota o ejemplo de sessionPlans indicado antes.',
+      'PRECEDENCIA: este Contrato Canónico V3 sustituye cualquier cuota o ejemplo de sessionPlans indicado antes.',
     ].join('\n');
 
   const systemInstruction = `Eres AUTOR DE LIBRO DE TEXTO para estudiantes de Educación Media Superior en México (estilo Santillana/Pearson), especialista en ${discipline.displayName} y en el modelo de Finlandia (Phenomenon-Based Learning).
@@ -178,7 +178,7 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con este formato:
     "question": "Pregunta de verificación...",
     "reflectionPrompts": ["¿Qué concepto aplicaste?", "¿Dónde lo observas en tu comunidad?"],
     "criteriaChecklist": ["Explica el concepto con tus palabras", "Resuelve un caso con datos nuevos"]
-  }${shardingEnabled ? '' : `,\n  "sessionPlans": [ /* EXACTAMENTE ${sessionCount} planes completos (sesiones ${coveredSessions.join(', ')}) según Contrato Canónico V2 */ ]`}
+  }${shardingEnabled ? '' : `,\n  "sessionPlans": [ /* EXACTAMENTE ${sessionCount} planes completos (sesiones ${coveredSessions.join(', ')}) según Contrato Canónico V3 */ ]`}
 }
 
 ${canonicalSessionBlocks}
@@ -202,7 +202,7 @@ Perfil de estudiantes: ${input.studentProfile}
 Presupuesto total para esta misión: mínimo ${input.targetWords.min} palabras (ideal ~${input.targetWords.ideal} palabras).
 
 DISTRIBUCIÓN CALIBRADA DE PALABRAS:
-- sessionPlans (${sessionCount} sesiones): OBLIGATORIO redactar las ${sessionCount} sesiones completas (${coveredSessions.join(', ')}), con ~${targetWordsPerPlan} palabras por sesión (total planes: ~${totalPlansTarget} palabras). Respeta íntegramente la estructura y profundidad del Contrato Canónico V2; no comprimas campos ni omitas la solución de las prácticas, el ejemplo resuelto ni sintesisVisual.
+- sessionPlans (${sessionCount} sesiones): OBLIGATORIO redactar las ${sessionCount} sesiones completas (${coveredSessions.join(', ')}), con ~${targetWordsPerPlan} palabras por sesión (total planes: ~${totalPlansTarget} palabras). Respeta íntegramente la estructura y profundidad del Contrato Canónico V3; no comprimas campos ni omitas aplicacionResuelta, la solución de las prácticas, el ejemplo resuelto ni sintesisVisual.
 - coreExplanation + physicalAnalogy: ~${coreTarget} palabras (explicación formal rigurosa y analogía intuitiva)
 - iDoDemo: ~${iDoTarget} palabras (modelado guiado paso a paso que el estudiante sigue)
 - weDoPractice: ~${weDoTarget} palabras (práctica guiada colaborativa)

@@ -200,7 +200,7 @@ ALINEACION DURA — TERMINOS OBLIGATORIOS DE LA PLANEACION (reproduce su redacci
       'EJEMPLO DE REFERENCIA PARA "sessionPlans" (intégralo dentro del mismo JSON raíz de salida):',
       canonicalSessionJson,
       '',
-      'PRECEDENCIA: este Contrato Canónico V2 sustituye cualquier cuota o ejemplo de sessionPlans indicado antes.',
+      'PRECEDENCIA: este Contrato Canónico V3 sustituye cualquier cuota o ejemplo de sessionPlans indicado antes.',
     ].join('\n');
 
   const checklistHeadingLabel =
@@ -376,7 +376,7 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con este formato:
       "¿Qué aprendizaje de este bloque consideras más transformador y por qué?",
       "${obstacleExample}"
     ]
-  }${shardingEnabled ? '' : `,\n  "sessionPlans": [ /* EXACTAMENTE ${sessionCount} planes completos (sesiones ${coveredSessions.join(', ')}) según Contrato Canónico V2 */ ]`}
+  }${shardingEnabled ? '' : `,\n  "sessionPlans": [ /* EXACTAMENTE ${sessionCount} planes completos (sesiones ${coveredSessions.join(', ')}) según Contrato Canónico V3 */ ]`}
 }
 
 ${canonicalSessionBlocks}
@@ -399,7 +399,7 @@ Problemática PAEC comunitaria: ${input.paecContext}
 Presupuesto total para esta misión: mínimo ${input.targetWords.min} palabras (ideal ~${input.targetWords.ideal} palabras).
 
 DISTRIBUCIÓN CALIBRADA DE PALABRAS:
-- sessionPlans (${sessionCount} sesiones): OBLIGATORIO redactar las ${sessionCount} sesiones completas (${coveredSessions.join(', ')}), con ~${targetWordsPerPlan} palabras por sesión (total planes: ~${totalPlansTarget} palabras). Respeta íntegramente la estructura y profundidad del Contrato Canónico V2; no comprimas campos ni omitas la solución de las prácticas, el ejemplo resuelto ni sintesisVisual.
+- sessionPlans (${sessionCount} sesiones): OBLIGATORIO redactar las ${sessionCount} sesiones completas (${coveredSessions.join(', ')}), con ~${targetWordsPerPlan} palabras por sesión (total planes: ~${totalPlansTarget} palabras). Respeta íntegramente la estructura y profundidad del Contrato Canónico V3; no comprimas campos ni omitas aplicacionResuelta, la solución de las prácticas, el ejemplo resuelto ni sintesisVisual.
 - rubric: ~${rubricTarget} palabras
 - checklist: ~${checklistTarget} palabras
 - tieredExercises: ~${tieredTarget} palabras (3 niveles escalonados, mínimo 6 ejercicios completos con andamiaje)

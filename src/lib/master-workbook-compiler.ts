@@ -25,6 +25,7 @@ import {
   compileUnifiedEditorialPdf,
   type UnifiedPdfEngine,
 } from '@/lib/editorial/unified-editorial-compiler';
+import { resolveWorkbookContractVersion } from '@/lib/editorial/student-content-model';
 import type { EditorialRolloutDecision } from '@/lib/editorial/rollout-policy';
 import { validateSemestralGuideQuality, type SemestralValidationOutput } from '@/lib/guide-engine/quality-validator';
 import { logger } from '@/lib/logger';
@@ -33,6 +34,8 @@ export interface CompileSemestralOptions {
   format?: 'docx' | 'pdf' | 'both';
   /** Activa Edición Imprenta PR 4.4 (bleed 3mm, marcas de corte y colofón/lomo). */
   printEdition?: boolean;
+  /** Contrato mínimo exigido (`?contract=v3` en PR 4.7.3). */
+  requiredContract?: 'v2' | 'v3';
   quotaContext?: {
     teacherId: string;
     teacherEmail?: string;
@@ -95,6 +98,7 @@ export async function compileSemestralWorkbook(
       planning,
       workbooksMap,
       fallbackWorkbook: consolidatedBook,
+      requiredContract: options.requiredContract,
     });
     docxBuffer = unifiedDocx.docxBuffer;
     docxEngine = unifiedDocx.engine;
@@ -105,6 +109,7 @@ export async function compileSemestralWorkbook(
       workbooksMap,
       fallbackWorkbook: consolidatedBook,
       printEdition: options.printEdition,
+      requiredContract: options.requiredContract,
       quotaContext: options.quotaContext,
     });
     pdfBuffer = unified.pdfBuffer;
@@ -116,6 +121,7 @@ export async function compileSemestralWorkbook(
       planning,
       workbooksMap,
       fallbackWorkbook: consolidatedBook,
+      requiredContract: options.requiredContract,
     });
     docxBuffer = unifiedDocx.docxBuffer;
     docxEngine = unifiedDocx.engine;
@@ -125,6 +131,7 @@ export async function compileSemestralWorkbook(
       workbooksMap,
       fallbackWorkbook: consolidatedBook,
       printEdition: options.printEdition,
+      requiredContract: options.requiredContract,
       quotaContext: options.quotaContext,
     });
     pdfBuffer = unified.pdfBuffer;
@@ -212,6 +219,7 @@ export function buildConsolidatedBook(
 
   // Tomar el proyecto y evaluación del último bloque o fusionados
   const lastBook = books[books.length - 1];
+  const anyBlockV3 = books.some((b) => resolveWorkbookContractVersion(b) === 'v3');
 
   const consolidatedBook: ActiveWorkTextbook = {
     id: `semestral-${planning.id}`,
@@ -219,6 +227,7 @@ export function buildConsolidatedBook(
     blockIndex: 99, // Identificador de compendio semestral
     blockName: 'Compendio Semestral Completo (Bloques I, II y III)',
     version: 1,
+    ...(anyBlockV3 ? { contractVersion: 'v3' as const } : {}),
     subsystem: firstBook.subsystem,
     methodology:
       books.find((b) => b.methodology)?.methodology ||

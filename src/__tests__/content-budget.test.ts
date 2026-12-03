@@ -20,74 +20,74 @@ import {
 
 describe('P3 — content-budget.ts (Fórmula única de presupuesto editorial)', () => {
   describe('1. Tabla canónica de calibración por horas semanales', () => {
-    it('1 h/semana -> 6 sesiones, 15-17 páginas, 6,750-7,500 palabras', () => {
+    it('1 h/semana -> 6 sesiones, 15-19 páginas, 6,750-8,400 palabras', () => {
       const budget = computeContentBudget(1);
 
       expect(budget.weeklyHours).toBe(1);
       expect(budget.sessionsPerBlock).toBe(6);
 
       expect(budget.targetPages.min).toBe(15); // 6 * 2.5
-      expect(budget.targetPages.max).toBe(17); // Math.round(6 * (50/18)) = 17
-      expect(budget.targetPages.ideal).toBe(16);
+      expect(budget.targetPages.max).toBe(19); // Math.round(6 * (1400/450)) = 19
+      expect(budget.targetPages.ideal).toBe(17);
 
       expect(budget.targetWords.min).toBe(6750); // 6 * 1125
-      expect(budget.targetWords.max).toBe(7500); // 6 * 1250
-      expect(budget.targetWords.ideal).toBe(7125);
+      expect(budget.targetWords.max).toBe(8400); // 6 * 1400
+      expect(budget.targetWords.ideal).toBe(7575);
     });
 
-    it('2 h/semana -> 12 sesiones, 30-33 páginas, 13,500-15,000 palabras', () => {
+    it('2 h/semana -> 12 sesiones, 30-37 páginas, 13,500-16,800 palabras', () => {
       const budget = computeContentBudget(2);
 
       expect(budget.weeklyHours).toBe(2);
       expect(budget.sessionsPerBlock).toBe(12);
 
       expect(budget.targetPages.min).toBe(30); // 12 * 2.5
-      expect(budget.targetPages.max).toBe(33); // Math.round(12 * (50/18)) = 33
-      expect(budget.targetPages.ideal).toBe(32);
+      expect(budget.targetPages.max).toBe(37); // Math.round(12 * (1400/450)) = 37
+      expect(budget.targetPages.ideal).toBe(34);
 
       expect(budget.targetWords.min).toBe(13500);
-      expect(budget.targetWords.max).toBe(15000);
+      expect(budget.targetWords.max).toBe(16800);
     });
 
-    it('3 h/semana (Estándar Canónico) -> 18 sesiones, 45-50 páginas, 20,250-22,500 palabras', () => {
+    it('3 h/semana (Estándar Canónico v3) -> 18 sesiones, 45-56 páginas, 20,250-25,200 palabras', () => {
       const budget = computeContentBudget(3);
 
       expect(budget.weeklyHours).toBe(3);
       expect(budget.sessionsPerBlock).toBe(18);
 
       expect(budget.targetPages.min).toBe(45); // 18 * 2.5
-      expect(budget.targetPages.max).toBe(50); // 18 * (50/18) = 50
-      expect(budget.targetPages.ideal).toBe(48);
+      expect(budget.targetPages.max).toBe(56); // 18 * (1400/450) = 56
+      expect(budget.targetPages.ideal).toBe(51);
 
       expect(budget.targetWords.min).toBe(20250); // 18 * 1125
-      expect(budget.targetWords.max).toBe(22500); // 18 * 1250
-      expect(budget.targetWords.ideal).toBe(21375);
+      expect(budget.targetWords.max).toBe(25200); // 18 * 1400
+      expect(budget.targetWords.ideal).toBe(22725);
     });
 
-    it('4 h/semana -> 24 sesiones, 60-67 páginas, 27,000-30,000 palabras', () => {
+    it('4 h/semana -> 24 sesiones, 60-75 páginas, 27,000-33,600 palabras', () => {
       const budget = computeContentBudget(4);
 
       expect(budget.weeklyHours).toBe(4);
       expect(budget.sessionsPerBlock).toBe(24);
 
       expect(budget.targetPages.min).toBe(60);
-      expect(budget.targetPages.max).toBe(67);
+      expect(budget.targetPages.max).toBe(75);
 
       expect(budget.targetWords.min).toBe(27000);
-      expect(budget.targetWords.max).toBe(30000);
+      expect(budget.targetWords.max).toBe(33600);
     });
 
-    it('5 h/semana -> 30 sesiones, 75-83 páginas, 33,750-37,500 palabras', () => {
+    it('5 h/semana -> 30 sesiones, 75-93 páginas, 33,750-42,000 palabras', () => {
       const budget = computeContentBudget(5);
 
       expect(budget.weeklyHours).toBe(5);
       expect(budget.sessionsPerBlock).toBe(30);
 
       expect(budget.targetPages.min).toBe(75);
-      expect(budget.targetPages.max).toBe(83);
+      expect(budget.targetPages.max).toBe(93);
 
       expect(budget.targetWords.min).toBe(33750);
-      expect(budget.targetWords.max).toBe(37500);
+      expect(budget.targetWords.max).toBe(42000);
     });
 
     it('Valores por defecto ante entrada indefinida o vacía -> default a 3 h/semana', () => {
@@ -102,14 +102,14 @@ describe('P3 — content-budget.ts (Fórmula única de presupuesto editorial)', 
       const mb3 = computeMissionBudget(3);
       expect(mb3.sessionsCount).toBe(3);
       expect(mb3.targetWords.min).toBe(3 * 1125); // 3375
-      expect(mb3.targetWords.max).toBe(3 * 1250); // 3750
-      expect(mb3.targetWords.ideal).toBe(3563);
+      expect(mb3.targetWords.max).toBe(3 * 1400); // 4200
+      expect(mb3.targetWords.ideal).toBe(3788);
 
       const mb6 = computeMissionBudget(6);
       expect(mb6.sessionsCount).toBe(6);
       expect(mb6.targetWords.min).toBe(6 * 1125); // 6750
-      expect(mb6.targetWords.max).toBe(6 * 1250); // 7500
-      expect(mb6.targetWords.ideal).toBe(7125);
+      expect(mb6.targetWords.max).toBe(6 * 1400); // 8400
+      expect(mb6.targetWords.ideal).toBe(7575);
     });
 
     it('la suma de los presupuestos ideales de misión coincide exactamente con el total del libro', () => {
@@ -241,22 +241,22 @@ describe('P3 — content-budget.ts (Fórmula única de presupuesto editorial)', 
     });
 
     it('validateSessionCoverage detecta cuando todas las sesiones están presentes y dentro del rango', () => {
-      const budget = computeContentBudget(3); // 18 sesiones, 48 págs, 21375 palabras (rango 20250 - 22500)
+      const budget = computeContentBudget(3); // 18 sesiones, 51 págs, 22725 palabras (rango 20250 - 25200)
       const sessions = Array.from({ length: 18 }, (_, i) => ({ sessionNumber: i + 1 }));
 
       const report = validateSessionCoverage({
         sessions,
         expectedSessionsCount: 18,
-        totalWords: 21500,
+        totalWords: 22950,
         budget,
       });
 
       expect(report.allSessionsPresent).toBe(true);
       expect(report.sessionsCovered).toBe(18);
       expect(report.withinTargetRange).toBe(true);
-      expect(report.totalPages).toBe(Math.round(21500 / 450)); // 48
+      expect(report.totalPages).toBe(Math.round(22950 / 450)); // 51
       expect(report.pagesDelta).toBe(0);
-      expect(report.wordsDelta).toBe(125); // 21500 - 21375
+      expect(report.wordsDelta).toBe(225); // 22950 - 22725
     });
 
     it('validateSessionCoverage marca allSessionsPresent false si faltan sesiones', () => {
@@ -275,21 +275,21 @@ describe('P3 — content-budget.ts (Fórmula única de presupuesto editorial)', 
       expect(report.withinTargetRange).toBe(false);
     });
 
-    it('validateSessionCoverage marca withinTargetRange false si se desvía del presupuesto estricto [20250, 22500]', () => {
-      const budget = computeContentBudget(3); // 20,250 a 22,500 palabras
+    it('validateSessionCoverage marca withinTargetRange false si se desvía del presupuesto estricto [20250, 25200]', () => {
+      const budget = computeContentBudget(3); // 20,250 a 25,200 palabras
       const sessions = Array.from({ length: 18 }, (_, i) => ({ sessionNumber: i + 1 }));
 
       // Fronteras exactas aceptadas
       expect(validateSessionCoverage({ sessions, expectedSessionsCount: 18, totalWords: 20250, budget }).withinTargetRange).toBe(true);
-      expect(validateSessionCoverage({ sessions, expectedSessionsCount: 18, totalWords: 22500, budget }).withinTargetRange).toBe(true);
+      expect(validateSessionCoverage({ sessions, expectedSessionsCount: 18, totalWords: 25200, budget }).withinTargetRange).toBe(true);
 
       // Fuera de la frontera estricta
       expect(validateSessionCoverage({ sessions, expectedSessionsCount: 18, totalWords: 20240, budget }).withinTargetRange).toBe(false);
-      expect(validateSessionCoverage({ sessions, expectedSessionsCount: 18, totalWords: 22510, budget }).withinTargetRange).toBe(false);
+      expect(validateSessionCoverage({ sessions, expectedSessionsCount: 18, totalWords: 25210, budget }).withinTargetRange).toBe(false);
 
       // Desvíos mayores
       expect(validateSessionCoverage({ sessions, expectedSessionsCount: 18, totalWords: 15000, budget }).withinTargetRange).toBe(false);
-      expect(validateSessionCoverage({ sessions, expectedSessionsCount: 18, totalWords: 28000, budget }).withinTargetRange).toBe(false);
+      expect(validateSessionCoverage({ sessions, expectedSessionsCount: 18, totalWords: 30000, budget }).withinTargetRange).toBe(false);
     });
   });
 });

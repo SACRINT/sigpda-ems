@@ -135,7 +135,7 @@ ALINEACION DURA — TERMINOS OBLIGATORIOS DE LA PLANEACION (reproduce su redacci
       'EJEMPLO DE REFERENCIA PARA "sessionPlans" (intégralo dentro del mismo JSON raíz de salida):',
       canonicalSessionJson,
       '',
-      'PRECEDENCIA: este Contrato Canónico V2 sustituye cualquier cuota o ejemplo de sessionPlans indicado antes.',
+      'PRECEDENCIA: este Contrato Canónico V3 sustituye cualquier cuota o ejemplo de sessionPlans indicado antes.',
     ].join('\n');
 
   const tableColsList = discipline.defaultTableColumns.join(',');
@@ -194,7 +194,7 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con este formato:
       "solutionSteps": ["Solución directa paso a paso."],
       "preventionTip": "Acción preventiva para evitarlo."
     }
-  ]${shardingEnabled ? '' : `,\n  "sessionPlans": [ /* EXACTAMENTE ${sessionCount} planes completos (sesiones ${coveredSessions.join(', ')}) según Contrato Canónico V2 */ ]`}
+  ]${shardingEnabled ? '' : `,\n  "sessionPlans": [ /* EXACTAMENTE ${sessionCount} planes completos (sesiones ${coveredSessions.join(', ')}) según Contrato Canónico V3 */ ]`}
 }
 
 ${canonicalSessionBlocks}
@@ -216,7 +216,7 @@ Problemática PAEC: ${input.paecContext}
 Presupuesto total para esta misión: mínimo ${input.targetWords.min} palabras (ideal ~${input.targetWords.ideal} palabras).
 
 DISTRIBUCIÓN CALIBRADA DE PALABRAS:
-- sessionPlans (${sessionCount} sesiones): OBLIGATORIO redactar las ${sessionCount} sesiones completas (${coveredSessions.join(', ')}), con ~${targetWordsPerPlan} palabras por sesión (total planes: ~${totalPlansTarget} palabras). Respeta íntegramente la estructura y profundidad del Contrato Canónico V2; no comprimas campos ni omitas la solución de las prácticas, el ejemplo resuelto ni sintesisVisual.
+- sessionPlans (${sessionCount} sesiones): OBLIGATORIO redactar las ${sessionCount} sesiones completas (${coveredSessions.join(', ')}), con ~${targetWordsPerPlan} palabras por sesión (total planes: ~${totalPlansTarget} palabras). Respeta íntegramente la estructura y profundidad del Contrato Canónico V3; no comprimas campos ni omitas aplicacionResuelta, la solución de las prácticas, el ejemplo resuelto ni sintesisVisual.
 - stepByStepProcedure: ~${procedureTarget} palabras (redacta 8 a 10 pasos detallados con criterios, parámetros o evidencias propios de ${discipline.displayName})
 - executableCodeOrProtocol: ~${protocolTarget} palabras (${discipline.family === 'computacional_algoritmica' ? 'código fuente funcional documentado y prueba de escritorio' : discipline.family === 'humanistica_comunicativa_social' ? 'guía analítica, matriz o producto textual disciplinar completo' : 'protocolo o procedimiento riguroso de la disciplina'})
 - autonomousChallenge: ~${challengeTarget} palabras (OBLIGATORIAMENTE de 5 a 7 pasos numerados correlativos con instrucciones claras y contextualizadas)

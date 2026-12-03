@@ -712,6 +712,14 @@ function handleRequest(req, res) {
         );
         const renderedProductoIntegradorCount = renderedProductos.length;
 
+        const renderedAplicacionesResueltas = queryTypstDocument(
+          typstBinary,
+          'rendered-aplicacion-resuelta',
+          runnerTypPath,
+          effectiveRootDir,
+        );
+        const renderedAplicacionResueltaCount = renderedAplicacionesResueltas.length;
+
         res.writeHead(200);
         res.end(
           JSON.stringify({
@@ -723,6 +731,7 @@ function handleRequest(req, res) {
             nodeHeapDeltaMb: compileMetrics.nodeHeapDeltaMb,
             renderedSessionCount,
             renderedProductoIntegradorCount,
+            renderedAplicacionResueltaCount,
             binaryVersion: typstVersion,
             pdfBase64: pdfBuffer.toString('base64'),
           }),

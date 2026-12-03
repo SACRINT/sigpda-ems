@@ -47,11 +47,18 @@ import {
 import QRCode from 'qrcode';
 import type { Planning } from '@/types/planning';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
-import { composeStudentSessionsFromWorkbooks } from './compose-student-sessions';
+import {
+  composeStudentSessionsFromWorkbooks,
+  findLegacyV2BlocksInScope,
+  V3ContractUpgradeRequiredError,
+  V3EditorialRenderError,
+  V3ExportBlockedError,
+} from './compose-student-sessions';
 import { enrichEditorialSessionsV2 } from './editorial-v2-enricher';
 import { resolveEditorialDisciplinaryUi } from './disciplinary-ui';
 import {
   StudentChapterSchema,
+  isWorkbooksScopeV3,
   type ActiveSpaceItem,
   type ContenidoBloque,
   type GuidedRootInquiry,
@@ -170,6 +177,13 @@ export interface UnifiedEditorialDocxCompileParams {
   guidedRootInquiryPilot?: boolean;
   /** Alcance de PR 4.6.1 (`'all'` por defecto; `'pilot_cd1_b1'` para el piloto acotado). */
   guidedRootInquiryScope?: 'pilot_cd1_b1' | 'all';
+  /** Contrato mínimo exigido (`?contract=v3` en PR 4.7.3). Si es `'v3'` y el alcance es `v2`, aborta con HTTP 422. */
+  requiredContract?: 'v2' | 'v3';
+  /** Hook opcional para pruebas deterministas de fallo de renderizado DOCX sin fallback silencioso. */
+  renderChapterOverride?: (
+    chapter: StudentChapter,
+    options: UnifiedDocxRenderOptions,
+  ) => Promise<Buffer>;
 }
 
 export type UnifiedDocxEngine = 'editorial_v2_docx' | 'legacy_docx_fallback';
@@ -1973,6 +1987,99 @@ async function buildV2SessionSection(
     elements.push(...buildActiveSpaceBlock(sp, palette));
   }
 
+  // 9b. Caso Aplicado Resuelto (Contrato Editorial v3 — callout full-width 10320 DXA)
+  if (s.aplicacionResuelta) {
+    const ar = s.aplicacionResuelta;
+    const arParagraphs: Paragraph[] = [
+      new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
+        spacing: { before: 0, after: 45, line: 248 },
+        children: [
+          new TextRun({
+            text: cleanText(ar.planteamiento),
+            bold: true,
+            size: 18,
+            color: '065F46',
+            font: BODY_FONT,
+          }),
+        ],
+      }),
+      ...ar.pasos.map((rawPaso, idx) => {
+        const cleanPaso = cleanText(rawPaso).replace(/^paso\s*\d+\s*[:.\-–]?\s*/i, '').trim();
+        return new Paragraph({
+          alignment: AlignmentType.JUSTIFIED,
+          spacing: { before: 0, after: 28, line: 244 },
+          indent: { left: 180 },
+          children: [
+            new TextRun({
+              text: `Paso ${idx + 1}: `,
+              bold: true,
+              size: 17,
+              color: '047857',
+              font: HEADING_FONT,
+            }),
+            new TextRun({
+              text: cleanPaso,
+              size: 17,
+              color: COLORS.slateDark,
+              font: BODY_FONT,
+            }),
+          ],
+        });
+      }),
+      new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
+        spacing: { before: 35, after: 24, line: 244 },
+        children: [
+          new TextRun({
+            text: 'Resultado: ',
+            bold: true,
+            size: 17,
+            color: '065F46',
+            font: HEADING_FONT,
+          }),
+          new TextRun({
+            text: cleanText(ar.resultado),
+            size: 17,
+            color: COLORS.slateDark,
+            font: BODY_FONT,
+          }),
+        ],
+      }),
+      new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
+        spacing: { before: 0, after: 0, line: 240 },
+        children: [
+          new TextRun({
+            text: 'Verificación: ',
+            bold: true,
+            size: 16,
+            color: '047857',
+            font: HEADING_FONT,
+          }),
+          new TextRun({
+            text: cleanText(ar.verificacion),
+            italics: true,
+            size: 16,
+            color: COLORS.slateMuted,
+            font: BODY_FONT,
+          }),
+        ],
+      }),
+    ];
+
+    elements.push(
+      buildCalloutBox({
+        title: 'Caso Aplicado Resuelto',
+        bgColor: 'ECFDF5',
+        borderColor: '059669',
+        titleColor: '047857',
+        bodyParagraphs: arParagraphs,
+      }),
+      spacer(65),
+    );
+  }
+
   // 10. Conexión Comunitaria (PAEC) + Lista de Autoverificación (fila fija 5260 + 5060 = 10320 DXA)
   const paecChildren: Paragraph[] = [
     new Paragraph({
@@ -3217,22 +3324,31 @@ export async function renderStudentChapterToDocx(
 export async function compileUnifiedEditorialDocx(
   params: UnifiedEditorialDocxCompileParams,
 ): Promise<UnifiedEditorialDocxCompileResult> {
-  try {
-    const isSingleBlock = typeof params.blockIndex === 'number' && Number.isInteger(params.blockIndex);
-    const scopedWorkbooks: Record<string, { current?: ActiveWorkTextbook }> = {};
+  const isSingleBlock = typeof params.blockIndex === 'number' && Number.isInteger(params.blockIndex);
+  const scopedWorkbooks: Record<string, { current?: ActiveWorkTextbook }> = {};
 
-    if (isSingleBlock) {
-      const key = `block_${params.blockIndex}`;
-      const existing = params.workbooksMap[key]?.current ?? params.fallbackWorkbook;
-      scopedWorkbooks[key] = { current: existing };
-    } else {
-      for (const [k, v] of Object.entries(params.workbooksMap)) {
-        if (/^block_\d+$/.test(k) && v?.current) {
-          scopedWorkbooks[k] = { current: v.current };
-        }
+  if (isSingleBlock) {
+    const key = `block_${params.blockIndex}`;
+    const existing = params.workbooksMap[key]?.current ?? params.fallbackWorkbook;
+    scopedWorkbooks[key] = { current: existing };
+  } else {
+    for (const [k, v] of Object.entries(params.workbooksMap)) {
+      if (/^block_\d+$/.test(k) && v?.current) {
+        scopedWorkbooks[k] = { current: v.current };
       }
     }
+  }
 
+  if (params.requiredContract === 'v3') {
+    const legacyBlocks = findLegacyV2BlocksInScope(scopedWorkbooks, params.fallbackWorkbook);
+    if (legacyBlocks.length > 0) {
+      throw new V3ContractUpgradeRequiredError({ legacyBlocks });
+    }
+  }
+
+  const scopeIsV3 = isWorkbooksScopeV3(scopedWorkbooks, params.fallbackWorkbook);
+
+  try {
     const sceneFileExists = createNodeSceneFileExists();
     const composed = composeStudentSessionsFromWorkbooks(
       {
@@ -3247,6 +3363,18 @@ export async function compileUnifiedEditorialDocx(
         composed.sessions.length === 0
           ? 'no_student_sessions'
           : `dropped_sessions:${composed.dropped.length}`;
+      if (scopeIsV3) {
+        logger.error('[unified-editorial-docx] Exportación v3 bloqueada fail-closed (sin fallback legado):', {
+          planningId: params.planningId,
+          blockIndex: params.blockIndex,
+          reason,
+          droppedCount: composed.dropped.length,
+        });
+        throw new V3ExportBlockedError({
+          reason,
+          dropped: composed.dropped,
+        });
+      }
       logger.warn('[unified-editorial-docx] Fallback a DOCX legado tras composición:', {
         planningId: params.planningId,
         blockIndex: params.blockIndex,
@@ -3376,7 +3504,8 @@ export async function compileUnifiedEditorialDocx(
       sesiones: enrichedSessions,
     });
 
-    const docxBuffer = await renderStudentChapterToDocx(chapter, {
+    const renderFn = params.renderChapterOverride ?? renderStudentChapterToDocx;
+    const docxBuffer = await renderFn(chapter, {
       blockDividers,
       teacherName: params.fallbackWorkbook.coverData?.teacherName,
       paecProjectName: params.fallbackWorkbook.coverData?.paecProjectName,
@@ -3390,7 +3519,26 @@ export async function compileUnifiedEditorialDocx(
       missionCount: chapter.missions?.length ?? 0,
     };
   } catch (err) {
+    if (
+      err instanceof V3ExportBlockedError ||
+      err instanceof V3ContractUpgradeRequiredError ||
+      err instanceof V3EditorialRenderError
+    ) {
+      throw err;
+    }
     const reason = err instanceof Error ? err.message : String(err);
+    // PR 4.7.3: Prohibido el fallback silencioso a DOCX legado en libros v3.
+    if (scopeIsV3) {
+      logger.error('[unified-editorial-docx] Falló render editorial v3 DOCX (sin fallback silencioso a legado):', {
+        planningId: params.planningId,
+        blockIndex: params.blockIndex,
+        reason,
+      });
+      throw new V3EditorialRenderError({
+        format: 'docx',
+        reason,
+      });
+    }
     logger.warn('[unified-editorial-docx] Error en Motor DOCX V2; activando fallback a DOCX legado:', {
       planningId: params.planningId,
       blockIndex: params.blockIndex,

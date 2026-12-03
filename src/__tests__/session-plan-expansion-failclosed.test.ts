@@ -133,7 +133,7 @@ describe('Tarea 2 — Cierre de éxitos silenciosos en expansión, finalizador y
     ).rejects.toBeInstanceOf(SessionPlanExpansionError);
   });
 
-  it('finalizeSessionPlans genera pista disciplinar neutral y reporta telemetría bloqueante cuando hay déficit', () => {
+  it('finalizeSessionPlans nunca fabrica práctica sintética y reporta telemetría bloqueante cuando hay déficit o práctica ausente', () => {
     const plan = makeShortPlan(1, { practica: [] });
     const output = makeOutput('lab', 980, plan);
 
@@ -149,8 +149,9 @@ describe('Tarea 2 — Cierre de éxitos silenciosos en expansión, finalizador y
       blockTargetMinWords: 1125,
     });
 
-    expect(telemetry.addedPractices).toBe(1);
-    expect(plan.practica[0].pista).not.toMatch(/incógnita|plantea la igualdad/i);
+    expect(telemetry.addedPractices).toBe(0);
+    expect(telemetry.sessionsWithoutPractice).toEqual([1]);
+    expect(plan.practica).toEqual([]);
     expect(telemetry.withinTargetMin).toBe(false);
     expect(telemetry.totalWords).toBeLessThan(1125);
     expect(telemetry.underTargetMissions).toContain('lab');
@@ -167,6 +168,7 @@ describe('Tarea 2 — Cierre de éxitos silenciosos en expansión, finalizador y
         subsystem: 'bge',
         blockTargetMinWords: 1125,
         failOnDeficit: true,
+        failOnMissingPractice: true,
       })
     ).toThrow(SessionFinalizationDeficitError);
   });

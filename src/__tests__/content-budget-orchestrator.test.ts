@@ -76,10 +76,11 @@ import { generateEvaluationSection } from '@/lib/guide-engine/writers/evaluation
 import { buildRichFallbackPlan } from '@/lib/guide-engine/writers/writer-contract';
 
 function makeMockSessionPlan(sessionNumber: number, wordsPerPlan = 880): SessionPlan {
-  const wordsPerField = Math.max(10, Math.floor((wordsPerPlan - 30) / 7));
+  const wordsPerField = Math.max(10, Math.floor((wordsPerPlan - 145) / 7));
   const dummyText = 'término conceptual explicativo del tema curricular '.repeat(Math.ceil(wordsPerField / 7)).trim().split(/\s+/).slice(0, wordsPerField).join(' ');
   return {
     sessionNumber,
+    contractVersion: 'v3',
     objetivo: `Objetivo de aprendizaje sesión ${sessionNumber}: ${dummyText}`,
     motivacion: `Motivación cotidiana situada: ${dummyText}`,
     saberesPrevios: `Saberes previos: ${dummyText}`,
@@ -90,6 +91,16 @@ function makeMockSessionPlan(sessionNumber: number, wordsPerPlan = 880): Session
       { enunciado: `Ejercicio 2 con datos: ${dummyText}`, pista: 'Pista guiada para resolver' },
     ],
     aplicacion: `Aplicación en el entorno real o comunidad: ${dummyText}`,
+    aplicacionResuelta: {
+      planteamiento: `En el plantel escolar, el equipo de la sesión ${sessionNumber} aplica el procedimiento en una medición real del proyecto comunitario.`,
+      pasos: [
+        'Selecciona las variables observables en campo, prepara la herramienta adecuada y captura tres registros ordenados en la bitácora escolar.',
+        'Organiza los datos en una tabla comparativa, calcula la variación observada y contrasta cada magnitud frente al criterio acordado.',
+        'Redacta el ajuste operativo en el portafolio del bloque para fortalecer el desempeño del prototipo durante la siguiente prueba.',
+      ],
+      resultado: `Se integra al proyecto comunitario la evidencia trazable de la sesión ${sessionNumber} con decisiones respaldadas por registros.`,
+      verificacion: 'Revisa que las unidades sean consistentes, que cada cálculo conserve todos sus pasos y que la conclusión derive de la tabla.',
+    },
     autoevaluacion: ['¿Comprendo el concepto principal?', '¿Puedo resolver el ejercicio solo?'],
     recursos: [{ titulo: 'Video explicativo', url: 'https://youtube.com/watch?v=demo', tipo: 'video' }],
     productoIntegrador: `Avance del artefacto en sesión ${sessionNumber}`,
@@ -246,27 +257,27 @@ describe('Phase P3 / P3.1: Content Budget and Editorial Orchestration', () => {
     // Proyecto: [10, 11, 12, 13, 14, 15] (6 sesiones -> ~6,840 palabras)
     // Evaluación: [16, 17, 18] (3 sesiones -> ~3,420 palabras)
     vi.mocked(generateFoundationMission).mockResolvedValue(
-      makeMockWriterOutput({ type: 'foundation', sessions: [1, 2, 3], baseWords: 900 })
+      makeMockWriterOutput({ type: 'foundation', sessions: [1, 2, 3], baseWords: 450, wordsPerPlan: 1000 })
     );
     vi.mocked(generateLabMission).mockResolvedValue(
-      makeMockWriterOutput({ type: 'lab', sessions: [4, 5, 6, 7, 8, 9], baseWords: 1800 })
+      makeMockWriterOutput({ type: 'lab', sessions: [4, 5, 6, 7, 8, 9], baseWords: 900, wordsPerPlan: 1000 })
     );
     vi.mocked(generateProjectMission).mockResolvedValue(
-      makeMockWriterOutput({ type: 'project', sessions: [10, 11, 12, 13, 14, 15], baseWords: 1800 })
+      makeMockWriterOutput({ type: 'project', sessions: [10, 11, 12, 13, 14, 15], baseWords: 900, wordsPerPlan: 1000 })
     );
     vi.mocked(generateEvaluationSection).mockResolvedValue(
-      makeMockWriterOutput({ type: 'evaluation', sessions: [16, 17, 18], baseWords: 900 })
+      makeMockWriterOutput({ type: 'evaluation', sessions: [16, 17, 18], baseWords: 450, wordsPerPlan: 1000 })
     );
 
     const workbook = await generateBlockWorkTextbook('plan-3h', 0);
 
     expect(workbook.sessionsPerBlock).toBe(18);
-    expect(workbook.targetPages).toBe(48); // ideal de 45-50
-    expect(workbook.targetWords).toBe(21375); // ideal de 20,250 a 22,500
+    expect(workbook.targetPages).toBe(51); // ideal de 45-56 (techo v3)
+    expect(workbook.targetWords).toBe(22725); // ideal de 20,250 a 25,200
     expect(workbook.totalPages).toBeGreaterThanOrEqual(45);
-    expect(workbook.totalPages).toBeLessThanOrEqual(50);
+    expect(workbook.totalPages).toBeLessThanOrEqual(56);
     expect(workbook.totalWords).toBeGreaterThanOrEqual(20250);
-    expect(workbook.totalWords).toBeLessThanOrEqual(22500);
+    expect(workbook.totalWords).toBeLessThanOrEqual(25200);
 
     expect(workbook.coverageReport).toBeDefined();
     expect(workbook.coverageReport?.sessionsExpected).toBe(18);
@@ -276,7 +287,7 @@ describe('Phase P3 / P3.1: Content Budget and Editorial Orchestration', () => {
     expect(workbook.qualityWarning).toBe(false);
   });
 
-  it('tolera variaciones naturales leves de la IA (22,611 palabras, +111 palabras sobre el máximo) sin bloquear por BlockIntegrity', async () => {
+  it('tolera variaciones naturales leves de la IA (25,311 palabras, +111 palabras sobre el máximo v3) sin bloquear por BlockIntegrity', async () => {
     vi.mocked(getPlanningById).mockResolvedValue({
       id: 'plan-overshoot-mild',
       teacher_id: 'teacher-1',
@@ -292,15 +303,15 @@ describe('Phase P3 / P3.1: Content Budget and Editorial Orchestration', () => {
       },
     } as any);
 
-    // 4 redactores que suman exactamente 22,611 palabras (caso real del incidente de Taller de Pensamiento Variacional I)
+    // 4 redactores que suman exactamente 25,311 palabras (+111 sobre el techo v3 de 25,200, dentro de +10%)
     vi.mocked(generateFoundationMission).mockResolvedValue(
       makeMockWriterOutput({ type: 'foundation', sessions: [1, 2, 3], baseWords: 4501 - 3 * 1044, wordsPerPlan: 1044 })
     );
     vi.mocked(generateLabMission).mockResolvedValue(
-      makeMockWriterOutput({ type: 'lab', sessions: [4, 5, 6, 7, 8, 9], baseWords: 7065 - 6 * 931, wordsPerPlan: 931 })
+      makeMockWriterOutput({ type: 'lab', sessions: [4, 5, 6, 7, 8, 9], baseWords: 8415 - 6 * 931, wordsPerPlan: 931 })
     );
     vi.mocked(generateProjectMission).mockResolvedValue(
-      makeMockWriterOutput({ type: 'project', sessions: [10, 11, 12, 13, 14, 15], baseWords: 6506 - 6 * 850, wordsPerPlan: 850 })
+      makeMockWriterOutput({ type: 'project', sessions: [10, 11, 12, 13, 14, 15], baseWords: 7856 - 6 * 850, wordsPerPlan: 850 })
     );
     vi.mocked(generateEvaluationSection).mockResolvedValue(
       makeMockWriterOutput({ type: 'evaluation', sessions: [16, 17, 18], baseWords: 4539 - 3 * 1100, wordsPerPlan: 1100 })
@@ -309,8 +320,8 @@ describe('Phase P3 / P3.1: Content Budget and Editorial Orchestration', () => {
     const workbook = await generateBlockWorkTextbook('plan-overshoot-mild', 0, { expandDeficientSessions: false });
 
     expect(workbook).toBeDefined();
-    expect(workbook.totalWords).toBeGreaterThan(22500);
-    expect(workbook.totalWords).toBeLessThanOrEqual(23287);
+    expect(workbook.totalWords).toBeGreaterThan(25200);
+    expect(workbook.totalWords).toBeLessThanOrEqual(27720);
     expect(saveBlockWorkbook).toHaveBeenCalled();
   });
 
@@ -352,12 +363,12 @@ describe('Phase P3 / P3.1: Content Budget and Editorial Orchestration', () => {
     const workbook = await generateBlockWorkTextbook('plan-1h', 0);
 
     expect(workbook.sessionsPerBlock).toBe(6);
-    expect(workbook.targetPages).toBe(16); // ideal de 15 a 17 págs
-    expect(workbook.targetWords).toBe(7125); // ideal de 6,750 a 7,500
+    expect(workbook.targetPages).toBe(17); // ideal de 15 a 19 págs
+    expect(workbook.targetWords).toBe(7575); // ideal de 6,750 a 8,400
     expect(workbook.totalPages).toBeGreaterThanOrEqual(15);
-    expect(workbook.totalPages).toBeLessThanOrEqual(17);
+    expect(workbook.totalPages).toBeLessThanOrEqual(19);
     expect(workbook.totalWords).toBeGreaterThanOrEqual(6750);
-    expect(workbook.totalWords).toBeLessThanOrEqual(7500);
+    expect(workbook.totalWords).toBeLessThanOrEqual(8400);
 
     expect(workbook.coverageReport?.sessionsExpected).toBe(6);
     expect(workbook.coverageReport?.sessionsCovered).toBe(6);
@@ -433,8 +444,8 @@ describe('Phase P3 / P3.1: Content Budget and Editorial Orchestration', () => {
     const workbook = await generateBlockWorkTextbook('plan-custom-hours', 0, { customHours: 4 });
 
     expect(workbook.sessionsPerBlock).toBe(24);
-    expect(workbook.targetPages).toBe(64); // ideal para 24 sesiones (60-67 págs)
-    expect(workbook.targetWords).toBe(28500); // ideal para 24 sesiones (27,000-30,000)
+    expect(workbook.targetPages).toBe(68); // ideal para 24 sesiones (60-75 págs)
+    expect(workbook.targetWords).toBe(30300); // ideal para 24 sesiones (27,000-33,600)
     expect(workbook.coverageReport?.sessionsExpected).toBe(24);
     expect(workbook.coverageReport?.sessionsCovered).toBe(24);
     expect(workbook.coverageReport?.allSessionsPresent).toBe(true);
@@ -464,16 +475,16 @@ describe('Phase P3 / P3.1: Content Budget and Editorial Orchestration', () => {
     vi.mocked(getPlanningById).mockResolvedValue(planningMock);
 
     vi.mocked(generateFoundationMission).mockResolvedValue(
-      makeMockWriterOutput({ type: 'foundation', sessions: [1, 2, 3], baseWords: 900 })
+      makeMockWriterOutput({ type: 'foundation', sessions: [1, 2, 3], baseWords: 450, wordsPerPlan: 1000 })
     );
     vi.mocked(generateLabMission).mockResolvedValue(
-      makeMockWriterOutput({ type: 'lab', sessions: [4, 5, 6, 7, 8, 9], baseWords: 1800 })
+      makeMockWriterOutput({ type: 'lab', sessions: [4, 5, 6, 7, 8, 9], baseWords: 900, wordsPerPlan: 1000 })
     );
     vi.mocked(generateProjectMission).mockResolvedValue(
-      makeMockWriterOutput({ type: 'project', sessions: [10, 11, 12, 13, 14, 15], baseWords: 1800 })
+      makeMockWriterOutput({ type: 'project', sessions: [10, 11, 12, 13, 14, 15], baseWords: 900, wordsPerPlan: 1000 })
     );
     vi.mocked(generateEvaluationSection).mockResolvedValue(
-      makeMockWriterOutput({ type: 'evaluation', sessions: [16, 17, 18], baseWords: 900 })
+      makeMockWriterOutput({ type: 'evaluation', sessions: [16, 17, 18], baseWords: 450, wordsPerPlan: 1000 })
     );
 
     const workbook = await generateBlockWorkTextbook('plan-3h-pdf', 0);

@@ -56,6 +56,7 @@ export interface TypstCompileResult {
   memoryUsageMb: number;
   renderedSessionCount?: number;
   renderedProductoIntegradorCount?: number;
+  renderedAplicacionResueltaCount?: number;
   sha256: string;
   binaryVersion: string;
   stdout?: string;
@@ -350,6 +351,7 @@ export async function compileStudentChapter(
 
     let renderedSessionCount: number | undefined;
     let renderedProductoIntegradorCount: number | undefined;
+    let renderedAplicacionResueltaCount: number | undefined;
     try {
       const binary = resolveTypstBinary(options.binaryPath);
       const { stdout: queryOut } = await execFileAsync(binary, [
@@ -375,6 +377,18 @@ export async function compileStudentChapter(
       if (Array.isArray(parsedProd)) {
         renderedProductoIntegradorCount = parsedProd.length;
       }
+
+      const { stdout: appResOut } = await execFileAsync(binary, [
+        'query',
+        '--root',
+        effectiveRootDir,
+        typPath,
+        '<rendered-aplicacion-resuelta>',
+      ]);
+      const parsedAppRes = JSON.parse(appResOut);
+      if (Array.isArray(parsedAppRes)) {
+        renderedAplicacionResueltaCount = parsedAppRes.length;
+      }
     } catch {
       // Fallback tolerante si la consulta no está soportada
     }
@@ -383,6 +397,7 @@ export async function compileStudentChapter(
       ...result,
       renderedSessionCount,
       renderedProductoIntegradorCount,
+      renderedAplicacionResueltaCount,
     };
   } finally {
     if (!options.keepTempFiles) {
