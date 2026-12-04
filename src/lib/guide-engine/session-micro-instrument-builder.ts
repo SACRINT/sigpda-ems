@@ -17,6 +17,10 @@ import {
   findPlaceholderToken,
   sha256Utf8,
 } from './evaluation-integrity';
+import {
+  resolveStartSessionFromMissions,
+  toLocalProjectPieceSessionNumber,
+} from './project-backbone-integrity';
 export { computeEvaluationExtrasHash, sha256Utf8 };
 import type {
   BlockEvaluationPlan,
@@ -193,11 +197,18 @@ export function buildSessionMicroInstrumentsAndCompendium(
       pieceBySession.set(piece.sessionNumber, piece);
     }
   }
+  const microStartSession = projectSlice
+    ? resolveStartSessionFromMissions(
+        [{ sessionNumbers: plan.sessionMicroInstruments.map((m) => m.sessionNumber) }],
+        projectSlice.sessionsPerBlock
+      )
+    : 1;
 
   const enrichedMicros: SessionMicroInstrument[] = plan.sessionMicroInstruments.map((micro) => {
     const sp = planBySession.get(micro.sessionNumber);
     const parentMission = missionByIndex.get(micro.missionIndex);
-    const piece = projectSlice ? pieceBySession.get(micro.sessionNumber) : undefined;
+    const localSessionNum = toLocalProjectPieceSessionNumber(micro.sessionNumber, microStartSession);
+    const piece = projectSlice ? pieceBySession.get(localSessionNum) : undefined;
     if (projectSlice && !piece) {
       throw new Error(
         `[MicroInstrumentBuilder] Falta pieza PR 5.2 para Sesión ${micro.sessionNumber} en Bloque ${plan.blockIndex}.`

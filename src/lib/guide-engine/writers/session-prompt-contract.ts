@@ -4,6 +4,7 @@ import type {
 } from '@/lib/prompts/disciplinary-adapters';
 import type { SessionPlan, SessionProjectPiece } from '@/types/work-textbook';
 import { MAX_WORDS_PER_SESSION } from '../content-budget';
+import { toLocalProjectPieceSessionNumber } from '../project-backbone-integrity';
 
 export type CanonicalMissionType = 'foundation' | 'lab' | 'project' | 'evaluation';
 
@@ -715,21 +716,26 @@ export function buildProjectBackboneWriterDirective(
     blockDeliverableName: string;
     assemblySummary: string;
     assignedPieces: SessionProjectPiece[];
+    startSession?: number;
   } | undefined,
   targetSessions?: number[],
   options: { enforceExactArtifactName?: boolean } = {}
 ): string {
   if (!backbone) return '';
-  const filterSet = targetSessions && targetSessions.length > 0 ? new Set(targetSessions) : null;
+  const startSession = backbone.startSession ?? 1;
+  const filterSet =
+    targetSessions && targetSessions.length > 0
+      ? new Set(targetSessions.map((s) => toLocalProjectPieceSessionNumber(s, startSession)))
+      : null;
   const scopedPieces = filterSet
     ? backbone.assignedPieces.filter((p) => filterSet.has(p.sessionNumber))
     : backbone.assignedPieces;
 
   const pieceLines = scopedPieces
-    .map(
-      (p) =>
-        `  * Sesión ${p.sessionNumber}: insumo previo="${p.previousSessionInput}" -> avance="${p.dailyAdvance}" -> entregable="${p.productDeliverable}" (criterio: "${p.achievementCriterion}" | aporta al artefacto: "${p.finalArtifactContribution}")`
-    )
+    .map((p) => {
+      const displaySession = startSession > 1 ? startSession + p.sessionNumber - 1 : p.sessionNumber;
+      return `  * Sesión ${displaySession}: insumo previo="${p.previousSessionInput}" -> avance="${p.dailyAdvance}" -> entregable="${p.productDeliverable}" (criterio: "${p.achievementCriterion}" | aporta al artefacto: "${p.finalArtifactContribution}")`;
+    })
     .join('\n');
 
   const artifactRule = options.enforceExactArtifactName

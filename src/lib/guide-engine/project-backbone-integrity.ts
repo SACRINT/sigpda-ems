@@ -292,17 +292,62 @@ export function assertValidSemesterProjectBackbone(
   return backbone;
 }
 
+export function toLocalProjectPieceSessionNumber(
+  sessionNumber: number,
+  startSession = 1
+): number {
+  if (startSession > 1 && sessionNumber >= startSession) {
+    return sessionNumber - startSession + 1;
+  }
+  return sessionNumber;
+}
+
+export function resolveStartSessionFromMissions(
+  missions: ReadonlyArray<{ sessionNumbers?: number[]; coveredSessions?: number[] }>,
+  sessionsPerBlock: number,
+  startSessionOverride?: number
+): number {
+  if (
+    typeof startSessionOverride === 'number' &&
+    Number.isInteger(startSessionOverride) &&
+    startSessionOverride > 1
+  ) {
+    return startSessionOverride;
+  }
+  const nums: number[] = [];
+  for (const m of missions) {
+    const rawList =
+      Array.isArray(m.sessionNumbers) && m.sessionNumbers.length > 0
+        ? m.sessionNumbers
+        : Array.isArray(m.coveredSessions)
+          ? m.coveredSessions
+          : [];
+    for (const s of rawList) {
+      if (Number.isInteger(s) && s >= 1) nums.push(s);
+    }
+  }
+  if (nums.length === 0) return 1;
+  const minNum = Math.min(...nums);
+  const maxNum = Math.max(...nums);
+  if (minNum > 1 && maxNum > sessionsPerBlock) {
+    return minNum;
+  }
+  return 1;
+}
+
 /**
  * Audita la coherencia fail-closed en un bloque ensamblado:
  *  - Coincidencia 1:1 de `projectSection.artifactName` con `slice.blockDeliverableName`
- *  - Cobertura disjunta de las N piezas contra `missions[].coveredSessions` (sin huérfanos/duplicados)
- *  - Si PR 5.1 está ON (`diversifiedPlan`), paridad 1:1 con `closingInstrumentId` por `sessionNumber`.
+ *  - Igualdad exacta de conjuntos y cobertura disjunta entre `slice.pieces` y `missions[].coveredSessions`
+ *    (soporta numeración local `1..N` y semestral acumulada `startSession..endSession`)
+ *  - Si PR 5.1 está ON (`diversifiedPlan`), paridad 1:1 con `closingInstrumentId` por sesión.
  */
 export function assertBlockProjectBackboneCoherence(params: {
   slice: BlockProjectSlice;
   missions: MissionSection[];
   projectSection: ProjectSection;
   diversifiedPlan?: BlockEvaluationPlan | null;
+  startSession?: number;
 }): void {
   const { slice, missions, projectSection, diversifiedPlan } = params;
 
@@ -316,15 +361,28 @@ export function assertBlockProjectBackboneCoherence(params: {
     );
   }
 
-  // Verificar asignación dinámica disjunta contra misiones reales
-  const coveredCountBySession = new Map<number, number>();
+  // Verificar igualdad de conjuntos y partición disjunta contra misiones reales (local o acumulada)
+  const startSession = resolveStartSessionFromMissions(
+    missions,
+    slice.sessionsPerBlock,
+    params.startSession
+  );
+  const expectedLocalSet = new Set(slice.pieces.map((p) => p.sessionNumber));
+  const coveredCountByLocalSession = new Map<number, number>();
   for (const m of missions) {
-    for (const sNum of m.coveredSessions || []) {
-      coveredCountBySession.set(sNum, (coveredCountBySession.get(sNum) ?? 0) + 1);
+    for (const rawNum of m.coveredSessions || []) {
+      const localNum = toLocalProjectPieceSessionNumber(rawNum, startSession);
+      if (!expectedLocalSet.has(localNum)) {
+        throw new ProjectBackboneIntegrityError(
+          `[ProjectBackbone] Bloque ${slice.blockIndex}: la misión ${m.missionIndex} cubre una sesión extra S${rawNum} (local=${localNum}) fuera del slice (${slice.pieces.length} piezas).`,
+          'PROJECT_BACKBONE_EXTRA_COVERED_SESSION'
+        );
+      }
+      coveredCountByLocalSession.set(localNum, (coveredCountByLocalSession.get(localNum) ?? 0) + 1);
     }
   }
   for (const piece of slice.pieces) {
-    const hits = coveredCountBySession.get(piece.sessionNumber) ?? 0;
+    const hits = coveredCountByLocalSession.get(piece.sessionNumber) ?? 0;
     if (hits !== 1) {
       throw new ProjectBackboneIntegrityError(
         `[ProjectBackbone] Bloque ${slice.blockIndex}: pieza S${piece.sessionNumber} asignada ${hits} veces a misiones (debe ser exactamente 1).`,
@@ -334,12 +392,18 @@ export function assertBlockProjectBackboneCoherence(params: {
   }
 
   if (diversifiedPlan) {
-    const microBySession = new Map<number, string>();
+    const microStartSession = resolveStartSessionFromMissions(
+      [{ sessionNumbers: diversifiedPlan.sessionMicroInstruments.map((m) => m.sessionNumber) }],
+      slice.sessionsPerBlock,
+      params.startSession
+    );
+    const microByLocalSession = new Map<number, string>();
     for (const micro of diversifiedPlan.sessionMicroInstruments) {
-      microBySession.set(micro.sessionNumber, micro.instrumentId);
+      const localNum = toLocalProjectPieceSessionNumber(micro.sessionNumber, microStartSession);
+      microByLocalSession.set(localNum, micro.instrumentId);
     }
     for (const piece of slice.pieces) {
-      const microInstrumentId = microBySession.get(piece.sessionNumber);
+      const microInstrumentId = microByLocalSession.get(piece.sessionNumber);
       if (!microInstrumentId) {
         throw new ProjectBackboneIntegrityError(
           `[ProjectBackbone] Bloque ${slice.blockIndex}: falta micro-instrumento PR 5.1 para sesión ${piece.sessionNumber}.`,

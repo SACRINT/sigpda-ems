@@ -138,6 +138,7 @@ export interface WriterInput {
     blockDeliverableName: string;
     assemblySummary: string;
     assignedPieces: SessionProjectPiece[];
+    startSession?: number;
   };
   /**
    * Marca de tiempo absoluta (epoch ms) límite del presupuesto editorial del job.

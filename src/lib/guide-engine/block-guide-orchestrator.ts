@@ -457,6 +457,10 @@ export async function generateBlockWorkTextbook(
   let semesterBackbone: SemesterProjectBackbone | null = null;
   let activeProjectSlice: BlockProjectSlice | null = null;
   let piecesByMissionIndex = new Map<number, SessionProjectPiece[]>();
+  const blueprintStartSession =
+    blueprint.sessions.length > 0
+      ? Math.min(...blueprint.sessions.map((s) => s.sessionNum))
+      : 1;
 
   if (backboneRollout.enabled) {
     const backboneResult = await generateOrReuseSemesterProjectBackbone({
@@ -470,8 +474,14 @@ export async function generateBlockWorkTextbook(
     });
     semesterBackbone = backboneResult.backbone;
     const rawSlice = extractBlockProjectSlice(semesterBackbone, blockIndex);
-    activeProjectSlice = linkSliceWithEvaluationPlan(rawSlice, preWriterEvaluationPlan);
-    piecesByMissionIndex = assignProjectPiecesToMissions(blueprint.missions, activeProjectSlice);
+    activeProjectSlice = linkSliceWithEvaluationPlan(
+      rawSlice,
+      preWriterEvaluationPlan,
+      blueprintStartSession
+    );
+    piecesByMissionIndex = assignProjectPiecesToMissions(blueprint.missions, activeProjectSlice, {
+      startSession: blueprintStartSession,
+    });
   }
 
   // ── Fase 4: Semilla Canónica (opt-in, solo con semillas auditadas) ─────
@@ -571,6 +581,7 @@ export async function generateBlockWorkTextbook(
       blockDeliverableName: activeProjectSlice.blockDeliverableName,
       assemblySummary: activeProjectSlice.assemblySummary,
       assignedPieces,
+      startSession: blueprintStartSession,
     };
   };
 
@@ -1045,6 +1056,7 @@ export async function generateBlockWorkTextbook(
       missions,
       projectSection,
       diversifiedPlan: null,
+      startSession: blueprintStartSession,
     });
   }
 
@@ -1235,6 +1247,7 @@ export async function generateBlockWorkTextbook(
         missions,
         projectSection,
         diversifiedPlan: completeDiversifiedPlan,
+        startSession: blueprintStartSession,
       });
     }
     finalizedEvaluationSection = {

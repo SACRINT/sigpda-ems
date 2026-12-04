@@ -33,6 +33,8 @@ import {
   buildProjectBackboneRef,
   computeSemesterProjectBackboneHash,
   ProjectBackboneIntegrityError,
+  resolveStartSessionFromMissions,
+  toLocalProjectPieceSessionNumber,
 } from './project-backbone-integrity';
 import type {
   BlockEvaluationPlan,
@@ -92,7 +94,11 @@ export interface GenerateOrReuseBackboneInput {
   forceRegenerate?: boolean;
   /** Hooks inyectables para pruebas unitarias aisladas sin DB real. */
   loadFromDb?: (planningId: string) => Promise<SemesterProjectBackbone | null>;
-  saveToDb?: (planningId: string, backbone: SemesterProjectBackbone) => Promise<SemesterProjectBackbone>;
+  saveToDb?: (
+    planningId: string,
+    backbone: SemesterProjectBackbone,
+    options?: { forceOverwrite?: boolean }
+  ) => Promise<SemesterProjectBackbone>;
 }
 
 export interface GenerateOrReuseBackboneResult {
@@ -202,10 +208,20 @@ export async function generateOrReuseSemesterProjectBackbone(
   ];
   const loadBackbone = input.loadFromDb ?? getPlanningProjectBackbone;
   const saveBackbone = input.saveToDb ?? savePlanningProjectBackbone;
+  let shouldForceOverwrite = Boolean(input.forceRegenerate);
 
   // 1. Reutilización SSoT idempotente (Bloques 0, 1, 2 comparten exactamente el mismo backbone)
   if (!input.forceRegenerate) {
-    const candidate = input.existingBackbone ?? (await loadBackbone(planning.id));
+    let candidate: SemesterProjectBackbone | null = null;
+    try {
+      candidate = input.existingBackbone ?? (await loadBackbone(planning.id));
+    } catch (loadErr) {
+      shouldForceOverwrite = true;
+      logger.warn(
+        `[ProjectBackbone] Backbone almacenado corrupto/inválido al leer ${planning.id}; se regenerará con sobrescritura:`,
+        { error: loadErr instanceof Error ? loadErr.message : String(loadErr) }
+      );
+    }
     if (candidate) {
       try {
         const verified = assertValidSemesterProjectBackbone(candidate, {
@@ -215,6 +231,7 @@ export async function generateOrReuseSemesterProjectBackbone(
         });
         return { backbone: verified, source: 'reused' };
       } catch (reuseErr) {
+        shouldForceOverwrite = true;
         logger.warn(
           `[ProjectBackbone] Backbone existente inválido o incompatible para ${planning.id} (sesiones esperadas=${sessionsPerBlock}); se regenerará:`,
           { error: reuseErr instanceof Error ? reuseErr.message : String(reuseErr) }
@@ -354,8 +371,10 @@ export async function generateOrReuseSemesterProjectBackbone(
     verifyHash: true,
   });
 
-  // Persistencia SSoT atómica e idempotente (insert-if-absent)
-  const persisted = await saveBackbone(planning.id, verified);
+  // Persistencia SSoT atómica e idempotente (insert-if-absent, o sobrescritura si forceRegenerate / candidato inválido)
+  const persisted = await saveBackbone(planning.id, verified, {
+    forceOverwrite: shouldForceOverwrite,
+  });
   const persistedVerified = assertValidSemesterProjectBackbone(persisted, {
     expectedSessionsByBlock,
     expectedPlanningId: planning.id,
@@ -391,19 +410,26 @@ export function extractBlockProjectSlice(
  */
 export function linkSliceWithEvaluationPlan(
   slice: BlockProjectSlice,
-  evaluationPlan: BlockEvaluationPlan | null
+  evaluationPlan: BlockEvaluationPlan | null,
+  startSessionOverride?: number
 ): BlockProjectSlice {
   if (!evaluationPlan) return slice;
 
-  const microBySession = new Map<number, string>();
+  const microStartSession = resolveStartSessionFromMissions(
+    [{ sessionNumbers: evaluationPlan.sessionMicroInstruments.map((m) => m.sessionNumber) }],
+    slice.sessionsPerBlock,
+    startSessionOverride
+  );
+  const microByLocalSession = new Map<number, string>();
   for (const micro of evaluationPlan.sessionMicroInstruments) {
-    microBySession.set(micro.sessionNumber, micro.instrumentId);
+    const localNum = toLocalProjectPieceSessionNumber(micro.sessionNumber, microStartSession);
+    microByLocalSession.set(localNum, micro.instrumentId);
   }
 
   return {
     ...slice,
     pieces: slice.pieces.map((piece) => {
-      const matchedId = microBySession.get(piece.sessionNumber);
+      const matchedId = microByLocalSession.get(piece.sessionNumber);
       if (!matchedId) {
         throw new ProjectBackboneIntegrityError(
           `[ProjectBackbone] No se encontró SessionMicroInstrument de PR 5.1 para Bloque ${slice.blockIndex} S${piece.sessionNumber}.`,

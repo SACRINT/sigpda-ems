@@ -32,7 +32,7 @@ import {
   type StudentProjectSection,
   type StudentSession,
 } from './student-content-model';
-import { SemesterProjectBackboneSchema } from '@/lib/guide-engine/project-backbone-integrity';
+import { assertValidSemesterProjectBackbone } from '@/lib/guide-engine/project-backbone-integrity';
 import { evaluateSessionSemanticQualityV3 } from './semantic-quality-contract';
 import { enforceEditorialSoftMinimums } from './session-plan-minimums';
 import { findGenericContent } from '@/lib/guide-engine/quality/no-generic-content';
@@ -286,7 +286,7 @@ const MISSION_STAGE_LABELS = [
 interface RawWorkbookLike {
   blockName?: string;
   contractVersion?: string;
-  projectBackboneRef?: { hash?: string };
+  projectBackboneRef?: { hash?: string; blockIndex?: number };
   missions?: Array<Partial<MissionSection> & { sessionPlans?: SessionPlan[] }>;
   projectSection?: ProjectSection;
   evaluationSection?: EvaluationSection;
@@ -740,31 +740,48 @@ export function composeStudentSessionsFromWorkbooks(
     );
   }
 
-  // PR 5.2: Proyectar mapa compacto de piezas por bloque si existe `project_backbone_json` válido
+  // PR 5.2: Proyectar mapa compacto de piezas por bloque solo si `project_backbone_json` pasa integridad + hash SSoT real
   const projectMaps: BlockProjectMap[] = [];
   if (rawPlanning.project_backbone_json) {
-    const parsedBackbone = SemesterProjectBackboneSchema.safeParse(rawPlanning.project_backbone_json);
-    if (parsedBackbone.success) {
-      const backbone = parsedBackbone.data;
+    let verifiedBackbone: ReturnType<typeof assertValidSemesterProjectBackbone> | null = null;
+    try {
+      verifiedBackbone = assertValidSemesterProjectBackbone(rawPlanning.project_backbone_json, {
+        verifyHash: true,
+      });
+    } catch (err) {
+      logger.warn('[editorial/compose] project_backbone_json inválido o hash manipulado; se omite projectMaps fail-closed:', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    if (verifiedBackbone) {
       for (const blockIndex of blocksPresent) {
         const firstSession = blockFirstSession.get(blockIndex);
-        const slice = backbone.slices[blockIndex];
+        const slice = verifiedBackbone.slices[blockIndex];
         const wb = blockMetaMap.get(blockIndex);
         if (!firstSession || !slice) continue;
-        // Solo mostrar si el bloque fue generado con el backbone o comparte hash SSoT
-        if (wb?.projectBackboneRef?.hash && wb.projectBackboneRef.hash !== backbone.contentHash) {
+        if (!wb?.projectBackboneRef) continue;
+        if (wb.projectBackboneRef.hash !== verifiedBackbone.contentHash) {
           logger.warn('[editorial/compose] Hash divergente entre projectBackboneRef y project_backbone_json:', {
             blockIndex,
-            refHash: wb.projectBackboneRef.hash.slice(0, 12),
-            backboneHash: backbone.contentHash.slice(0, 12),
+            refHash: wb.projectBackboneRef.hash?.slice(0, 12) ?? null,
+            backboneHash: verifiedBackbone.contentHash.slice(0, 12),
           });
           continue;
         }
-        if (!wb?.projectBackboneRef) continue;
+        if (
+          wb.projectBackboneRef.blockIndex !== undefined &&
+          wb.projectBackboneRef.blockIndex !== blockIndex
+        ) {
+          logger.warn('[editorial/compose] blockIndex divergente en projectBackboneRef; se omite mapa del bloque:', {
+            expectedBlockIndex: blockIndex,
+            refBlockIndex: wb.projectBackboneRef.blockIndex,
+          });
+          continue;
+        }
         projectMaps.push({
           blockNumber: (blockIndex + 1) as 1 | 2 | 3,
           firstSession,
-          semesterProjectTitle: backbone.semesterProjectTitle,
+          semesterProjectTitle: verifiedBackbone.semesterProjectTitle,
           blockMilestoneTitle: slice.blockMilestoneTitle,
           blockDeliverableName: slice.blockDeliverableName,
           assemblySummary: slice.assemblySummary,

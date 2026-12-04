@@ -26,7 +26,31 @@ vi.mock('@/lib/ai-provider', () => ({
   resolveUserIsPremium: vi.fn().mockResolvedValue(false),
 }));
 
+const mockSql = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/db/client', () => ({
+  sql: () => mockSql,
+}));
+
+const mockGetAllBlockWorkbooks = vi.hoisted(() =>
+  vi.fn<(planningId: string) => Promise<Record<string, { current?: ActiveWorkTextbook }>>>(
+    async () => ({})
+  )
+);
+vi.mock('@/lib/db', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/db')>('@/lib/db');
+  return {
+    ...actual,
+    getAllBlockWorkbooks: (planningId: string) => mockGetAllBlockWorkbooks(planningId),
+  };
+});
+
 import { featureFlags } from '@/lib/platform/feature-flags';
+import {
+  getPlanningProjectBackbone,
+  savePlanningProjectBackbone,
+} from '@/lib/db/plannings';
+import * as materialExtractor from '@/lib/guide-engine/material-extractor';
+import { buildAulaPackageZip } from '@/lib/aula-package';
 import { resolveProjectBackboneRollout } from '@/lib/guide-engine/project-backbone-rollout';
 import {
   assertBlockProjectBackboneCoherence,
@@ -223,50 +247,53 @@ function makeMissionSplits(totalSessions: number): number[][] {
   return [[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12], [13, 14, 15, 16, 17, 18], [19, 20, 21, 22, 23, 24], [25, 26, 27, 28, 29, 30]];
 }
 
-function makeMissionsFixture(sessionsPerBlock: number): MissionSection[] {
+function makeMissionsFixture(sessionsPerBlock: number, startSession = 1): MissionSection[] {
   const splits = makeMissionSplits(sessionsPerBlock);
-  return splits.map((nums, idx) => ({
-    missionIndex: idx + 1,
-    title: `Mision ${idx + 1}: Monitoreo y Modelado Digital`,
-    coveredSessions: nums,
-    sessionTopic: `Analisis de datos hidricos fase ${idx + 1}`,
-    sessionFocus: `Construccion guiada de registros hidricos fase ${idx + 1}`,
-    phenomenonHook: {
-      story: 'El plantel detecto variaciones de presion en las cisternas tras el periodo de estiaje.',
-      detonatingQuestion: 'Como convertir mediciones diarias en decisiones comunitarias verificables?',
-    },
-    conceptZero: {
-      physicalAnalogy: 'El medidor de agua funciona como la caja negra de consumo de toda la escuela.',
-      coreExplanation: 'Fundamento conceptual de registro digital estructurado y trazabilidad de indicadores.',
-    },
-    iDoSection: {
-      stepByStepDemo: 'Paso 1: registrar lectura inicial. Paso 2: contrastar consumo esperado.',
-    },
-    weDoSection: {
-      guidedPractice: 'En equipo, tabula las lecturas de los sanitarios norte durante 15 minutos.',
-      workbookElements: [],
-    },
-    youDoSection: {
-      autonomousChallenge: 'Elabora tu hoja de validacion individual y formula dos alertas.',
-      workbookElements: [],
-    },
-    troubleshooting: [
-      {
-        id: `ts-${idx + 1}`,
-        symptom: 'Lectura duplicada en bitacora',
-        rootCause: 'Falta de sello horario por turno',
-        solutionSteps: ['Estandarizar formato HH:MM', 'Cruzar con responsable de brigada'],
-        preventionTip: 'Registrar fecha y turno antes de capturar cada medicion.',
+  return splits.map((localNums, idx) => {
+    const nums = localNums.map((n) => startSession + n - 1);
+    return {
+      missionIndex: idx + 1,
+      title: `Mision ${idx + 1}: Monitoreo y Modelado Digital`,
+      coveredSessions: nums,
+      sessionTopic: `Analisis de datos hidricos fase ${idx + 1}`,
+      sessionFocus: `Construccion guiada de registros hidricos fase ${idx + 1}`,
+      phenomenonHook: {
+        story: 'El plantel detecto variaciones de presion en las cisternas tras el periodo de estiaje.',
+        detonatingQuestion: 'Como convertir mediciones diarias en decisiones comunitarias verificables?',
       },
-    ],
-    formativeCheckpoint: {
-      question: 'Que indicador permite comprobar reduccion real de consumo?',
-      reflectionPrompts: ['Que dato previo requieres para comparar?'],
-      criteriaChecklist: ['Registro completo sin omisiones'],
-    },
-    wordCount: 450,
-    sessionPlans: nums.map((sNum) => makeCanonicalV3SessionPlan(sNum)),
-  }));
+      conceptZero: {
+        physicalAnalogy: 'El medidor de agua funciona como la caja negra de consumo de toda la escuela.',
+        coreExplanation: 'Fundamento conceptual de registro digital estructurado y trazabilidad de indicadores.',
+      },
+      iDoSection: {
+        stepByStepDemo: 'Paso 1: registrar lectura inicial. Paso 2: contrastar consumo esperado.',
+      },
+      weDoSection: {
+        guidedPractice: 'En equipo, tabula las lecturas de los sanitarios norte durante 15 minutos.',
+        workbookElements: [],
+      },
+      youDoSection: {
+        autonomousChallenge: 'Elabora tu hoja de validacion individual y formula dos alertas.',
+        workbookElements: [],
+      },
+      troubleshooting: [
+        {
+          id: `ts-${idx + 1}`,
+          symptom: 'Lectura duplicada en bitacora',
+          rootCause: 'Falta de sello horario por turno',
+          solutionSteps: ['Estandarizar formato HH:MM', 'Cruzar con responsable de brigada'],
+          preventionTip: 'Registrar fecha y turno antes de capturar cada medicion.',
+        },
+      ],
+      formativeCheckpoint: {
+        question: 'Que indicador permite comprobar reduccion real de consumo?',
+        reflectionPrompts: ['Que dato previo requieres para comparar?'],
+        criteriaChecklist: ['Registro completo sin omisiones'],
+      },
+      wordCount: 450,
+      sessionPlans: nums.map((sNum) => makeCanonicalV3SessionPlan(sNum)),
+    };
+  });
 }
 
 function makeProjectSectionFixture(artifactName: string): ProjectSection {
@@ -290,10 +317,12 @@ function makeWorkbookFixture(params: {
   blockIndex: 0 | 1 | 2;
   sessionsPerBlock: number;
   artifactName: string;
+  startSession?: number;
   diversifiedPlan?: BlockEvaluationPlan;
   projectBackboneRef?: ActiveWorkTextbook['projectBackboneRef'];
 }): ActiveWorkTextbook {
-  const { blockIndex, sessionsPerBlock, artifactName, diversifiedPlan, projectBackboneRef } = params;
+  const { blockIndex, sessionsPerBlock, artifactName, startSession = 1, diversifiedPlan, projectBackboneRef } = params;
+  const endSession = startSession + sessionsPerBlock - 1;
   return {
     id: `wb-${blockIndex}`,
     planningId: '00000000-0000-4000-8000-000000000101',
@@ -323,11 +352,11 @@ function makeWorkbookFixture(params: {
       {
         missionIndex: 1,
         title: 'Mision 1: Monitoreo y Modelado Digital',
-        sessionsRange: `1-${sessionsPerBlock}`,
+        sessionsRange: `${startSession}-${endSession}`,
         pageEstimate: 12,
       },
     ],
-    missions: makeMissionsFixture(sessionsPerBlock),
+    missions: makeMissionsFixture(sessionsPerBlock, startSession),
     projectSection: makeProjectSectionFixture(artifactName),
     evaluationSection: {
       source: 'generated_fresh',
@@ -441,6 +470,8 @@ describe('PR 5.2 · Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N)', () =
 
   beforeEach(() => {
     mockGenerateWithRotation.mockReset();
+    mockSql.mockReset();
+    mockGetAllBlockWorkbooks.mockReset().mockResolvedValue({});
     for (const k of envKeys) {
       envBackup[k] = process.env[k];
       delete process.env[k];
@@ -681,6 +712,71 @@ describe('PR 5.2 · Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N)', () =
       expect(result.backbone.contentHash).toBe(winnerBackbone.contentHash);
       expect(result.backbone.semesterProjectTitle).toBe(winnerBackbone.semesterProjectTitle);
     });
+
+    it('P1-2: forceRegenerate y candidatos v1 incompatibles propagan forceOverwrite:true y reemplazan SSoT en BD', async () => {
+      const planning = makePlanningFixture();
+      let dbStore: SemesterProjectBackbone | null = makeSignedBackbone(planning.id, 6);
+      const seenForceFlags: Array<boolean | undefined> = [];
+
+      // 1) Candidato existente v1 incompatible (6 sesiones vs 12 esperadas) -> regenera y fuerza sobrescritura
+      mockGenerateWithRotation.mockResolvedValueOnce(JSON.stringify(makeAiPayload(12)));
+      const upgraded = await generateOrReuseSemesterProjectBackbone({
+        planning,
+        sessionsPerBlockOverride: 12,
+        loadFromDb: async () => dbStore,
+        saveToDb: async (_id, b, opts) => {
+          seenForceFlags.push(opts?.forceOverwrite);
+          if (opts?.forceOverwrite || !dbStore) dbStore = b;
+          return dbStore;
+        },
+      });
+      expect(upgraded.source).toBe('generated_fresh');
+      expect(seenForceFlags[0]).toBe(true);
+      expect(upgraded.backbone.slices[0].sessionsPerBlock).toBe(12);
+
+      // 2) forceRegenerate explícito sobre v1 válido -> salta reuso y fuerza sobrescritura
+      const forcedPayload = makeAiPayload(12);
+      forcedPayload.semesterProjectTitle = 'Proyecto Regenerado Explicitamente PAEC V2';
+      mockGenerateWithRotation.mockResolvedValueOnce(JSON.stringify(forcedPayload));
+      const forced = await generateOrReuseSemesterProjectBackbone({
+        planning,
+        sessionsPerBlockOverride: 12,
+        forceRegenerate: true,
+        loadFromDb: async () => dbStore,
+        saveToDb: async (_id, b, opts) => {
+          seenForceFlags.push(opts?.forceOverwrite);
+          if (opts?.forceOverwrite || !dbStore) dbStore = b;
+          return dbStore;
+        },
+      });
+      expect(forced.source).toBe('generated_fresh');
+      expect(seenForceFlags[1]).toBe(true);
+      expect(forced.backbone.semesterProjectTitle).toBe('Proyecto Regenerado Explicitamente PAEC V2');
+
+      // 3) Verifica SQL real de savePlanningProjectBackbone (conditional insert-if-absent vs forceOverwrite UPDATE)
+      const valid12 = makeSignedBackbone(planning.id, 12);
+      const sqlStatements: string[] = [];
+      mockSql.mockImplementation(async (strings: TemplateStringsArray) => {
+        const sqlText = strings.join(' ? ');
+        sqlStatements.push(sqlText);
+        return [{ project_backbone_json: valid12 }];
+      });
+      await savePlanningProjectBackbone(planning.id, valid12, { forceOverwrite: false });
+      await savePlanningProjectBackbone(planning.id, valid12, { forceOverwrite: true });
+      expect(sqlStatements[0]).toContain("COALESCE(project_backbone_json->>'version', '') <> 'v1'");
+      expect(sqlStatements[1]).not.toContain("<> 'v1'");
+    });
+
+    it('P1-3: getPlanningProjectBackbone rechaza fail-closed payloads manipulados con contentHash stale', async () => {
+      const planning = makePlanningFixture();
+      const tampered = makeSignedBackbone(planning.id, 12);
+      tampered.slices[0].pieces[0]!.dailyAdvance = 'Texto alterado despues de firmar sin recalcular hash';
+
+      mockSql.mockResolvedValueOnce([{ project_backbone_json: tampered }]);
+      await expect(getPlanningProjectBackbone(planning.id)).rejects.toThrowError(
+        ProjectBackboneIntegrityError
+      );
+    });
   });
 
   describe('5. Asignación Dinámica por `mission.sessionNumbers`, Gates de Coherencia y Matriz 2×2 (PR 5.1 × PR 5.2)', () => {
@@ -803,6 +899,128 @@ describe('PR 5.2 · Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N)', () =
 
       // Caso C: 5.1 OFF × 5.2 OFF (sin directiva ni backbone)
       expect(buildProjectBackboneWriterDirective(undefined, [1, 2])).toBe('');
+
+      // P2 Set Equality: coveredSessions extra fuera del slice debe fallar cerrado
+      const extraMissions = structuredClone(missions);
+      extraMissions[extraMissions.length - 1]!.coveredSessions.push(n + 1);
+      expect(() =>
+        assertBlockProjectBackboneCoherence({
+          slice: slice51On,
+          missions: extraMissions,
+          projectSection: validProject,
+          diversifiedPlan,
+        })
+      ).toThrowError(/fuera del slice/i);
+    });
+
+    it('P1-1: soporta numeración semestral acumulada (B2 start=19 N=12 y B3 start=37 N=18) end-to-end', () => {
+      const n = 12;
+      const startB2 = 19;
+      const planningId = 'plan-acc-b2';
+      const backbone = makeSignedBackbone(planningId, n);
+      const rawSliceB2 = extractBlockProjectSlice(backbone, 1);
+
+      const splitsB2 = makeMissionSplits(n).map((arr) => arr.map((localNum) => startB2 + localNum - 1));
+      const blueprintsB2: PlannedMissionBlueprint[] = splitsB2.map((nums, idx) => ({
+        missionIndex: idx + 1,
+        title: `Mision ${idx + 1} B2`,
+        sessionNumbers: nums,
+        sessionTopic: `Tema acumulado ${nums.join(',')}`,
+        focus: 'Enfoque acumulado B2',
+        missionType: idx === 0 ? 'foundation' : idx === splitsB2.length - 1 ? 'evaluation' : 'lab',
+        targetPages: 4,
+        targetWords: 900,
+      }));
+      const assignedB2 = assignProjectPiecesToMissions(blueprintsB2, rawSliceB2, {
+        startSession: startB2,
+      });
+      expect(assignedB2.get(1)?.map((p) => p.sessionNumber)).toEqual([1, 2, 3, 4]);
+      expect(assignedB2.get(3)?.map((p) => p.sessionNumber)).toEqual([9, 10, 11, 12]);
+
+      // Directiva de writer filtra sesiones acumuladas [21, 22] contra piezas locales [1..4]/[5..8]
+      const directiveB2 = buildProjectBackboneWriterDirective(
+        {
+          semesterProjectTitle: backbone.semesterProjectTitle,
+          blockMilestoneTitle: rawSliceB2.blockMilestoneTitle,
+          blockDeliverableName: rawSliceB2.blockDeliverableName,
+          assemblySummary: rawSliceB2.assemblySummary,
+          assignedPieces: rawSliceB2.pieces,
+          startSession: startB2,
+        },
+        [21, 22],
+        { enforceExactArtifactName: true }
+      );
+      expect(directiveB2).toContain('Sesión 21:');
+      expect(directiveB2).toContain('Sesión 22:');
+      expect(directiveB2).not.toContain('Sesión 20:');
+
+      // Sinergia PR 5.1 con sessionMicroInstruments en numeración global 19..30
+      const basePlanB2 = makeDiversifiedPlanFixture(1, n);
+      const globalPlanB2: BlockEvaluationPlan = {
+        ...basePlanB2,
+        sessionMicroInstruments: basePlanB2.sessionMicroInstruments.map((m) => ({
+          ...m,
+          sessionNumber: startB2 + m.sessionNumber - 1,
+        })),
+      };
+      const sliceLinkedB2 = linkSliceWithEvaluationPlan(rawSliceB2, globalPlanB2, startB2);
+      const missionsB2 = makeMissionsFixture(n, startB2);
+      expect(() =>
+        assertBlockProjectBackboneCoherence({
+          slice: sliceLinkedB2,
+          missions: missionsB2,
+          projectSection: makeProjectSectionFixture(sliceLinkedB2.blockDeliverableName),
+          diversifiedPlan: globalPlanB2,
+          startSession: startB2,
+        })
+      ).not.toThrow();
+
+      // Propagación 02 y 03 para Bloque 2 acumulado (start=19, N=12 -> S19..S30)
+      const wbB2 = makeWorkbookFixture({
+        blockIndex: 1,
+        sessionsPerBlock: n,
+        startSession: startB2,
+        artifactName: sliceLinkedB2.blockDeliverableName,
+        diversifiedPlan: globalPlanB2,
+        projectBackboneRef: buildProjectBackboneRef(backbone, 1),
+      });
+      attachTransientBlockProjectSlice(wbB2, sliceLinkedB2);
+
+      const seqB2 = buildBlockSequenceFromWorkbook(wbB2, 1, 'Bloque 2');
+      expect(seqB2?.sessions).toHaveLength(n);
+      expect(seqB2!.sessions[0]!.sessionNum).toBe(19);
+      expect(seqB2!.sessions[11]!.sessionNum).toBe(30);
+      expect(seqB2!.sessions[0]!.learningActivity).toContain(sliceLinkedB2.pieces[0]!.productDeliverable);
+      expect(seqB2!.sessions[11]!.evidence).toContain(sliceLinkedB2.pieces[11]!.productDeliverable);
+      expect(seqB2!.sessions[11]!.evaluation).toContain(sliceLinkedB2.pieces[11]!.closingInstrumentId!);
+
+      const materialsB2 = extractMaterialsFromWorkbook(wbB2, seqB2);
+      expect(materialsB2.planesDeClase).toHaveLength(n);
+      expect(materialsB2.planesDeClase[0]!.numeroSesion).toBe(19);
+      expect(materialsB2.planesDeClase[0]!.desarrollo.actividadEstudiante).toContain(
+        sliceLinkedB2.pieces[0]!.productDeliverable
+      );
+      expect(materialsB2.planesDeClase[11]!.numeroSesion).toBe(30);
+      expect(materialsB2.planesDeClase[11]!.instrumentoEvaluacion).toContain(
+        sliceLinkedB2.pieces[11]!.achievementCriterion
+      );
+
+      // Bloque 3 acumulado (start=37, N=18 -> S37..S54)
+      const backbone18 = makeSignedBackbone('plan-acc-b3', 18);
+      const sliceB3 = extractBlockProjectSlice(backbone18, 2);
+      const wbB3 = makeWorkbookFixture({
+        blockIndex: 2,
+        sessionsPerBlock: 18,
+        startSession: 37,
+        artifactName: sliceB3.blockDeliverableName,
+        projectBackboneRef: buildProjectBackboneRef(backbone18, 2),
+      });
+      attachTransientBlockProjectSlice(wbB3, sliceB3);
+      const seqB3 = buildBlockSequenceFromWorkbook(wbB3, 2, 'Bloque 3');
+      expect(seqB3?.sessions).toHaveLength(18);
+      expect(seqB3!.sessions[0]!.sessionNum).toBe(37);
+      expect(seqB3!.sessions[17]!.sessionNum).toBe(54);
+      expect(seqB3!.sessions[17]!.learningActivity).toContain(sliceB3.pieces[17]!.productDeliverable);
     });
   });
 
@@ -909,6 +1127,89 @@ describe('PR 5.2 · Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N)', () =
         project_backbone_json: backbone,
       });
       expect(composedMismatch.projectMaps).toBeUndefined();
+
+      // P1-3: Payload manipulado manteniendo contentHash stale IDENTICO a ref.hash NO debe renderizarse
+      const tamperedBackbone = structuredClone(backbone);
+      tamperedBackbone.slices[0].pieces[0]!.productDeliverable = 'Pieza manipulada maliciosamente sin refirmar';
+      const composedTampered = composeStudentSessionsFromWorkbooks({
+        uac_name: planning.uacName,
+        workbooks_json: { block_0: { current: wb0 } },
+        project_backbone_json: tamperedBackbone,
+      });
+      expect(composedTampered.projectMaps).toBeUndefined();
+
+      // Mismatch de blockIndex en projectBackboneRef tampoco emite projectMaps
+      const composedWrongBlockRef = composeStudentSessionsFromWorkbooks({
+        uac_name: planning.uacName,
+        workbooks_json: {
+          block_0: { current: { ...wb0, projectBackboneRef: { ...ref0, blockIndex: 2 } } },
+        },
+        project_backbone_json: backbone,
+      });
+      expect(composedWrongBlockRef.projectMaps).toBeUndefined();
+    }, 30_000);
+
+    it('P2: buildAulaPackageZip propaga BlockProjectSlice hacia 03/material-extractor cuando workbooks tienen projectBackboneRef', async () => {
+      const n = 6;
+      const planning = makePlanningFixture({}, 1);
+      const backbone = makeSignedBackbone(planning.id, n);
+      const slice0 = extractBlockProjectSlice(backbone, 0);
+      const wb0 = makeWorkbookFixture({
+        blockIndex: 0,
+        sessionsPerBlock: n,
+        artifactName: slice0.blockDeliverableName,
+        projectBackboneRef: buildProjectBackboneRef(backbone, 0),
+      });
+      mockGetAllBlockWorkbooks.mockResolvedValueOnce({ block_0: { current: wb0 } });
+
+      const extractSpy = vi.spyOn(materialExtractor, 'extractMaterialsFromWorkbook');
+      try {
+        const aulaResult = await buildAulaPackageZip(
+          {
+            id: planning.id,
+            teacher_id: planning.teacherId,
+            uac_name: planning.uacName,
+            semester: planning.semester,
+            component: planning.component,
+            curriculum_name: planning.curriculumName,
+            paec_context: planning.paecContext,
+            extracted_data: {
+              schoolName: 'BGO Heroes de Puebla',
+              cct: '21EBH0001A',
+              uacName: planning.uacName,
+              learningOutcome: 'Meta PAEC',
+              totalHours: 18,
+              activities: [],
+              evidences: [],
+              parseConfidence: 'high',
+            },
+            content_json: {
+              sectionI: { uacName: planning.uacName, totalHoursWeekly: 1, totalHours: 18 },
+              sectionII: { purpose: 'Propósito PAEC', learningOutcomes: ['Resultado B1'], activities: [] },
+              sectionIII: { paecProjectName: backbone.semesterProjectTitle, fundamentalCurriculum: [], expandedCurriculum: [] },
+              sectionIV: { note: '', activities: [{ name: 'Act 1', hours: 6, apertura: { activities: 'a', processes: 'p', materials: 'm' }, ejecucion: { activities: 'e', processes: 'p', materials: 'm' }, conclusion: { activities: 'c', processes: 'p', materials: 'm' } }] },
+              sectionV: { evaluations: [] },
+              sectionVI: { studentMaterials: [], teacherMaterials: [], digital: [], spaces: [], references: [] },
+              sectionVII: {},
+            },
+            status: 'generated',
+            created_at: new Date('2026-12-01T12:00:00.000Z'),
+            updated_at: new Date('2026-12-01T12:00:00.000Z'),
+            project_backbone_json: backbone,
+          } as unknown as Parameters<typeof buildAulaPackageZip>[0],
+          []
+        );
+
+        expect(Buffer.isBuffer(aulaResult.buffer)).toBe(true);
+        const zip = await JSZip.loadAsync(aulaResult.buffer);
+        expect(zip.file('LEEME_PAQUETE_AULA.txt')).toBeTruthy();
+        expect(extractSpy).toHaveBeenCalled();
+        const callArgs = extractSpy.mock.calls.find((c) => c[3]?.blockIndex === 0);
+        expect(callArgs).toBeDefined();
+        expect(callArgs?.[3]?.blockDeliverableName).toBe(slice0.blockDeliverableName);
+      } finally {
+        extractSpy.mockRestore();
+      }
     }, 30_000);
 
     it('renderiza DOCX compacto en 2 columnas para N=18 piezas sin perder sesiones', async () => {

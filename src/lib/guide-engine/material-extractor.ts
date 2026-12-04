@@ -1,6 +1,9 @@
 import type { ActiveWorkTextbook, BlockProjectSlice, MissionSection, SessionPlan } from '@/types/work-textbook';
 import type { SecuenciaBloque } from '@/types/planning';
-import { getTransientBlockProjectSlice } from './project-backbone-integrity';
+import {
+  getTransientBlockProjectSlice,
+  toLocalProjectPieceSessionNumber,
+} from './project-backbone-integrity';
 import {
   isStemSubject,
   isHumanitiesSubject,
@@ -330,7 +333,15 @@ export function extractMaterialsFromWorkbook(
       for (const sNum of sessions) {
         if (sNum >= startSession && sNum <= endSession) {
           planesDeClase.push(
-            buildPlanDeClase(workbook, mission, sNum, blockSequence, curricularAnchor, resolvedProjectSlice)
+            buildPlanDeClase(
+              workbook,
+              mission,
+              sNum,
+              blockSequence,
+              curricularAnchor,
+              resolvedProjectSlice,
+              startSession
+            )
           );
         }
       }
@@ -346,7 +357,15 @@ export function extractMaterialsFromWorkbook(
       if (!presentSessions.has(sNum)) {
         const parentMission = missions[(sNum - startSession) % missions.length];
         planesDeClase.push(
-          buildPlanDeClase(workbook, parentMission, sNum, blockSequence, curricularAnchor, resolvedProjectSlice)
+          buildPlanDeClase(
+            workbook,
+            parentMission,
+            sNum,
+            blockSequence,
+            curricularAnchor,
+            resolvedProjectSlice,
+            startSession
+          )
         );
         presentSessions.add(sNum);
       }
@@ -419,7 +438,8 @@ function buildPlanDeClase(
   sessionNum: number,
   blockSequence?: SecuenciaBloque | null,
   curricularAnchor?: BlockCurricularAnchor | null,
-  projectSlice?: BlockProjectSlice | null
+  projectSlice?: BlockProjectSlice | null,
+  blockStartSession?: number
 ): PlanDeClaseDerivado {
   const paecText = workbook.coverData?.paecProjectName
     ? `Vinculación PAEC: ${workbook.coverData.paecProjectName}. Impacto escolar y comunitario.`
@@ -583,11 +603,20 @@ function buildPlanDeClase(
     mission.formativeCheckpoint?.reflectionPrompts?.join(' ') ||
     `Reflexión sobre el proceso de aprendizaje de "${missionTopicLabel}".`;
 
-  const diversifiedMicro = workbook.evaluationSection?.diversifiedPlan?.sessionMicroInstruments?.find(
-    (item) => item.sessionNumber === sessionNum
-  );
+  const resolvedStartSession =
+    blockStartSession ?? resolveBlockSessionRange(workbook, blockSequence).startSession;
+  const localSessionNum = toLocalProjectPieceSessionNumber(sessionNum, resolvedStartSession);
+  const diversifiedMicro =
+    workbook.evaluationSection?.diversifiedPlan?.sessionMicroInstruments?.find(
+      (item) => item.sessionNumber === sessionNum
+    ) ??
+    (localSessionNum !== sessionNum
+      ? workbook.evaluationSection?.diversifiedPlan?.sessionMicroInstruments?.find(
+          (item) => item.sessionNumber === localSessionNum
+        )
+      : undefined);
   const projectPiece = (projectSlice ?? getTransientBlockProjectSlice(workbook))?.pieces.find(
-    (piece) => piece.sessionNumber === sessionNum
+    (piece) => piece.sessionNumber === localSessionNum
   );
   if (projectPiece) {
     aperturaEstudiante = `${aperturaEstudiante} Retomar pieza previa de proyecto: ${projectPiece.previousSessionInput}.`.trim();

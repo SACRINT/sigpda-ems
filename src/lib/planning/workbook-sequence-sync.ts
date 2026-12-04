@@ -13,7 +13,10 @@ import {
   extractMaterialsFromWorkbook,
   resolveBlockSessionRange,
 } from '@/lib/guide-engine/material-extractor';
-import { getTransientBlockProjectSlice } from '@/lib/guide-engine/project-backbone-integrity';
+import {
+  getTransientBlockProjectSlice,
+  toLocalProjectPieceSessionNumber,
+} from '@/lib/guide-engine/project-backbone-integrity';
 import { stripMaterialTokens } from '@/lib/materials/material-tokens';
 
 function cleanText(raw: string | undefined | null): string {
@@ -226,7 +229,8 @@ export function buildBlockSequenceFromWorkbook(
           .join(' ');
       }
 
-      const projectPiece = projectPiecesBySession.get(sNum) ?? null;
+      const localSessionNum = toLocalProjectPieceSessionNumber(sNum, startSession);
+      const projectPiece = projectPiecesBySession.get(localSessionNum) ?? null;
       const baseLearningActivity = [
         practicePrompt ? `Práctica activa del libro: ${practicePrompt}` : '',
         applicationTask ? `Aplicación situada: ${applicationTask}` : '',
@@ -280,7 +284,8 @@ export function buildBlockSequenceFromWorkbook(
       const sNum = plan.numeroSesion;
       const phase = resolveSessionPhase(sNum, totalSessions, undefined, startSession);
       const phaseData = phase === 'Apertura' ? plan.apertura : phase === 'Cierre' ? plan.cierre : plan.desarrollo;
-      const projectPiece = projectPiecesBySession.get(sNum) ?? null;
+      const localSessionNum = toLocalProjectPieceSessionNumber(sNum, startSession);
+      const projectPiece = projectPiecesBySession.get(localSessionNum) ?? null;
       const baseLearning = cleanText(phaseData.actividadEstudiante);
       const learningActivity = projectPiece
         ? cleanText(`${baseLearning} Avance de proyecto (${projectPiece.productDeliverable}): ${projectPiece.dailyAdvance}`)

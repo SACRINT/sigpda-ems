@@ -1,6 +1,8 @@
 import { sql } from './client';
 import type { SemesterProjectBackbone } from '@/types/work-textbook';
-import { SemesterProjectBackboneSchema } from '@/lib/guide-engine/project-backbone-integrity';
+import {
+  assertValidSemesterProjectBackbone,
+} from '@/lib/guide-engine/project-backbone-integrity';
 
 // ─── Planning queries ───────────────────────────────────────────────────────
 
@@ -180,16 +182,10 @@ export async function getPlanningProjectBackbone(
   const raw = rows[0]?.project_backbone_json;
   if (!raw) return null;
 
-  const parsed = SemesterProjectBackboneSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new Error(
-      `[plannings] project_backbone_json inválido en planning ${planningId}: ${parsed.error.issues
-        .slice(0, 3)
-        .map((i) => `${i.path.join('.')}: ${i.message}`)
-        .join(' | ')}`
-    );
-  }
-  return parsed.data;
+  return assertValidSemesterProjectBackbone(raw, {
+    expectedPlanningId: planningId,
+    verifyHash: true,
+  });
 }
 
 /**
@@ -202,7 +198,10 @@ export async function savePlanningProjectBackbone(
   backbone: SemesterProjectBackbone,
   options: { forceOverwrite?: boolean } = {}
 ): Promise<SemesterProjectBackbone> {
-  const validated = SemesterProjectBackboneSchema.parse(backbone);
+  const validated = assertValidSemesterProjectBackbone(backbone, {
+    expectedPlanningId: planningId,
+    verifyHash: true,
+  });
   const client = sql();
   const payload = JSON.stringify(validated);
 
@@ -218,7 +217,10 @@ export async function savePlanningProjectBackbone(
     if (!saved) {
       throw new Error(`[plannings] No se encontró la planeación ${planningId} al guardar project_backbone_json.`);
     }
-    return SemesterProjectBackboneSchema.parse(saved);
+    return assertValidSemesterProjectBackbone(saved, {
+      expectedPlanningId: planningId,
+      verifyHash: true,
+    });
   }
 
   const inserted = await client`
@@ -234,7 +236,10 @@ export async function savePlanningProjectBackbone(
   `;
 
   if (inserted[0]?.project_backbone_json) {
-    return SemesterProjectBackboneSchema.parse(inserted[0].project_backbone_json);
+    return assertValidSemesterProjectBackbone(inserted[0].project_backbone_json, {
+      expectedPlanningId: planningId,
+      verifyHash: true,
+    });
   }
 
   const existing = await getPlanningProjectBackbone(planningId);

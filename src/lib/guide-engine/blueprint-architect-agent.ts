@@ -14,7 +14,11 @@ import { resolveCurricularBlocks } from '@/lib/curricular-blocks';
 import type { KeyActivityPlan, Planning, SecuenciaSesion } from '@/types/planning';
 import type { BlockProjectSlice, SessionProjectPiece } from '@/types/work-textbook';
 import type { CurriculumContext } from './curriculum-context-agent';
-import { ProjectBackboneIntegrityError } from './project-backbone-integrity';
+import {
+  ProjectBackboneIntegrityError,
+  resolveStartSessionFromMissions,
+  toLocalProjectPieceSessionNumber,
+} from './project-backbone-integrity';
 import { WORDS_PER_PAGE, computeMissionBudget, resolveSessionsPerBlock, resolveWeeklyHours } from './content-budget';
 import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
 
@@ -356,15 +360,38 @@ export function buildBlockBlueprint(params: {
  */
 export function assignProjectPiecesToMissions(
   missions: PlannedMissionBlueprint[],
-  slice: BlockProjectSlice
+  slice: BlockProjectSlice,
+  options: { startSession?: number } = {}
 ): Map<number, SessionProjectPiece[]> {
   const result = new Map<number, SessionProjectPiece[]>();
+  const startSession = resolveStartSessionFromMissions(
+    missions,
+    slice.sessionsPerBlock,
+    options.startSession
+  );
+  const expectedLocalSet = new Set(slice.pieces.map((p) => p.sessionNumber));
+  const localNumbersByMission = new Map<number, Set<number>>();
+
   for (const mission of missions) {
     result.set(mission.missionIndex, []);
+    const localSet = new Set<number>();
+    for (const rawNum of mission.sessionNumbers) {
+      const localNum = toLocalProjectPieceSessionNumber(rawNum, startSession);
+      if (!expectedLocalSet.has(localNum)) {
+        throw new ProjectBackboneIntegrityError(
+          `[BlueprintArchitect] Bloque ${slice.blockIndex}: misión ${mission.missionIndex} declara sesión extra S${rawNum} (local=${localNum}) fuera del slice (${slice.pieces.length} piezas).`,
+          'PROJECT_BACKBONE_EXTRA_COVERED_SESSION'
+        );
+      }
+      localSet.add(localNum);
+    }
+    localNumbersByMission.set(mission.missionIndex, localSet);
   }
 
   for (const piece of slice.pieces) {
-    const owners = missions.filter((m) => m.sessionNumbers.includes(piece.sessionNumber));
+    const owners = missions.filter((m) =>
+      localNumbersByMission.get(m.missionIndex)?.has(piece.sessionNumber)
+    );
     if (owners.length !== 1) {
       throw new ProjectBackboneIntegrityError(
         `[BlueprintArchitect] Bloque ${slice.blockIndex}: pieza S${piece.sessionNumber} tiene ${owners.length} misiones asignadas mediante sessionNumbers (debe ser exactamente 1).`,
