@@ -740,7 +740,9 @@ export function composeStudentSessionsFromWorkbooks(
     );
   }
 
-  // PR 5.2: Proyectar mapa compacto de piezas por bloque solo si `project_backbone_json` pasa integridad + hash SSoT real
+  // PR 5.2: Proyectar mapa compacto de piezas por bloque solo si `project_backbone_json` pasa integridad + hash SSoT real.
+  // Política fail-closed explícita ante corrupción/hash manipulado en `project_backbone_json`: se registra warning
+  // y se omite por completo `projectMaps` sin contaminar el libro ni bloquear la exportación de las sesiones ya validadas.
   const projectMaps: BlockProjectMap[] = [];
   if (rawPlanning.project_backbone_json) {
     let verifiedBackbone: ReturnType<typeof assertValidSemesterProjectBackbone> | null = null;

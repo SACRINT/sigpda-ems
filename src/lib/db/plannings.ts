@@ -170,7 +170,8 @@ export async function getAuditResultByPlanningId(planningId: string) {
  * Retorna `null` si aún no existe; lanza error si la columna contiene un payload corrupto.
  */
 export async function getPlanningProjectBackbone(
-  planningId: string
+  planningId: string,
+  options: { expectedSessionsByBlock?: [number, number, number] } = {}
 ): Promise<SemesterProjectBackbone | null> {
   const client = sql();
   const rows = await client`
@@ -185,18 +186,24 @@ export async function getPlanningProjectBackbone(
   return assertValidSemesterProjectBackbone(raw, {
     expectedPlanningId: planningId,
     verifyHash: true,
+    ...(options.expectedSessionsByBlock
+      ? { expectedSessionsByBlock: options.expectedSessionsByBlock }
+      : {}),
   });
 }
 
 /**
- * Persiste `project_backbone_json` de forma atómica e idempotente (insert-if-absent por defecto):
- * si dos bloques compiten al crearse, el ganador se conserva como SSoT y los demás reutilizan
- * exactamente el backbone persistido en BD sin sobreescribirlo ni divergir entre bloques.
+ * Persiste `project_backbone_json` de forma atómica e idempotente:
+ * - Por defecto (`forceOverwrite=false`): insert-if-absent cuando es NULL o distinto a `v1`.
+ * - En recuperación automática (`forceOverwrite=true` con `expectedPreviousHash`): usa CAS sobre
+ *   `COALESCE(project_backbone_json->>'contentHash', '') = expectedPreviousHash` para evitar
+ *   que dos bloques concurrentes se sobrescriban mutuamente al recuperar un `v1` inválido/incompatible.
+ * - En regeneración manual explícita (`forceOverwrite=true` sin `expectedPreviousHash`): reemplaza incondicionalmente.
  */
 export async function savePlanningProjectBackbone(
   planningId: string,
   backbone: SemesterProjectBackbone,
-  options: { forceOverwrite?: boolean } = {}
+  options: { forceOverwrite?: boolean; expectedPreviousHash?: string } = {}
 ): Promise<SemesterProjectBackbone> {
   const validated = assertValidSemesterProjectBackbone(backbone, {
     expectedPlanningId: planningId,
@@ -206,6 +213,34 @@ export async function savePlanningProjectBackbone(
   const payload = JSON.stringify(validated);
 
   if (options.forceOverwrite) {
+    if (options.expectedPreviousHash !== undefined) {
+      const casRows = await client`
+        UPDATE plannings
+        SET project_backbone_json = ${payload}::jsonb,
+            updated_at = NOW()
+        WHERE id = ${planningId}::uuid
+          AND (
+            project_backbone_json IS NULL
+            OR COALESCE(project_backbone_json->>'version', '') <> 'v1'
+            OR COALESCE(project_backbone_json->>'contentHash', '') = ${options.expectedPreviousHash}
+          )
+        RETURNING project_backbone_json
+      `;
+      if (casRows[0]?.project_backbone_json) {
+        return assertValidSemesterProjectBackbone(casRows[0].project_backbone_json, {
+          expectedPlanningId: planningId,
+          verifyHash: true,
+        });
+      }
+      const existingWinner = await getPlanningProjectBackbone(planningId);
+      if (existingWinner) {
+        return existingWinner;
+      }
+      throw new Error(
+        `[plannings] No se encontró la planeación ${planningId} o falló CAS al guardar project_backbone_json.`
+      );
+    }
+
     const rows = await client`
       UPDATE plannings
       SET project_backbone_json = ${payload}::jsonb,

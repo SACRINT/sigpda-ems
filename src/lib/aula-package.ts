@@ -324,12 +324,16 @@ export async function buildAulaPackageZip(
 
         let extracted: ExtractedBlockMaterials | undefined;
         try {
-          extracted = extractMaterialsFromWorkbook(
-            entry.workbook,
-            rawSequenceJson?.[entry.blockIndex] ?? null,
-            null,
-            projectSlice
-          );
+          // Solo inyectar rawSequenceJson cuando el bloque está vinculado al Proyecto Semestral PR 5.2;
+          // en libros sin backbone se preserva exactamente la llamada baseline de extractMaterialsFromWorkbook(workbook).
+          extracted = projectSlice
+            ? extractMaterialsFromWorkbook(
+                entry.workbook,
+                rawSequenceJson?.[entry.blockIndex] ?? null,
+                null,
+                projectSlice
+              )
+            : extractMaterialsFromWorkbook(entry.workbook);
         } catch {
           extracted = undefined;
         }

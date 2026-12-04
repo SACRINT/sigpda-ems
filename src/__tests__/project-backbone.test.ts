@@ -618,13 +618,21 @@ describe('PR 5.2 · Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N)', () =
         })
       ).not.toThrow();
 
-      // 1) Ruptura de continuidad S2 -> S3
+      // 1) Ruptura de continuidad S2 -> S3 (0 palabras clave compartidas)
       const brokenChain = structuredClone(valid);
       brokenChain.slices[0].pieces[2]!.previousSessionInput = 'Texto ajeno totalmente desconectado sin terminos previos.';
       brokenChain.contentHash = computeSemesterProjectBackboneHash(brokenChain);
       expect(() =>
         assertValidSemesterProjectBackbone(brokenChain, { expectedSessionsByBlock: [12, 12, 12] })
       ).toThrowError(ProjectBackboneIntegrityError);
+
+      // 1b) P3 alineación prompt/validador: solo 1 palabra clave compartida sin referencia S(n-1) rechaza (< 2 requeridas)
+      const weakSingleKeyword = structuredClone(valid);
+      weakSingleKeyword.slices[0].pieces[2]!.previousSessionInput = 'Trabaja solamente con registro sin enlazar el producto completo.';
+      weakSingleKeyword.contentHash = computeSemesterProjectBackboneHash(weakSingleKeyword);
+      expect(() =>
+        assertValidSemesterProjectBackbone(weakSingleKeyword, { expectedSessionsByBlock: [12, 12, 12] })
+      ).toThrowError(/ruptura de cadena|CHAIN_DISCONTINUITY/i);
 
       // 2) Huérfano / salto de sesión (espera 12 pero tiene 1..11,13)
       const gapped = structuredClone(valid);
@@ -767,7 +775,7 @@ describe('PR 5.2 · Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N)', () =
       expect(sqlStatements[1]).not.toContain("<> 'v1'");
     });
 
-    it('P1-3: getPlanningProjectBackbone rechaza fail-closed payloads manipulados con contentHash stale', async () => {
+    it('P1-3: getPlanningProjectBackbone rechaza fail-closed payloads manipulados con contentHash stale y valida expectedSessionsByBlock', async () => {
       const planning = makePlanningFixture();
       const tampered = makeSignedBackbone(planning.id, 12);
       tampered.slices[0].pieces[0]!.dailyAdvance = 'Texto alterado despues de firmar sin recalcular hash';
@@ -776,6 +784,101 @@ describe('PR 5.2 · Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N)', () =
       await expect(getPlanningProjectBackbone(planning.id)).rejects.toThrowError(
         ProjectBackboneIntegrityError
       );
+
+      const valid12 = makeSignedBackbone(planning.id, 12);
+      mockSql.mockResolvedValueOnce([{ project_backbone_json: valid12 }]);
+      await expect(
+        getPlanningProjectBackbone(planning.id, { expectedSessionsByBlock: [18, 18, 18] })
+      ).rejects.toThrowError(/SESSION_COUNT_MISMATCH|se esperaban exactamente 18/i);
+    });
+
+    it('P1: error DB/red en loadFromDb NO dispara IA ni forceOverwrite (propaga fallo sin sobrescribir SSoT)', async () => {
+      const planning = makePlanningFixture();
+      const saveSpy = vi.fn();
+
+      await expect(
+        generateOrReuseSemesterProjectBackbone({
+          planning,
+          sessionsPerBlockOverride: 12,
+          loadFromDb: async () => {
+            throw new Error('ECONNRESET: Neon pool timeout');
+          },
+          saveToDb: saveSpy,
+        })
+      ).rejects.toThrowError(/ECONNRESET/);
+
+      expect(mockGenerateWithRotation).not.toHaveBeenCalled();
+      expect(saveSpy).not.toHaveBeenCalled();
+    });
+
+    it('P1 CAS: dos recuperaciones concurrentes de v1 inválido/incompatible convergen a un único ganador SSoT', async () => {
+      const planning = makePlanningFixture();
+      const staleV1 = makeSignedBackbone(planning.id, 6);
+      const staleHash = staleV1.contentHash;
+      let dbStore: SemesterProjectBackbone = staleV1;
+
+      const aiA = makeAiPayload(12);
+      aiA.semesterProjectTitle = 'Proyecto Ganador CAS Bloque 0';
+      const aiB = makeAiPayload(12);
+      aiB.semesterProjectTitle = 'Proyecto Perdedor CAS Bloque 1';
+
+      let callOrder = 0;
+      mockGenerateWithRotation.mockImplementation(async () => {
+        callOrder++;
+        return JSON.stringify(callOrder === 1 ? aiA : aiB);
+      });
+
+      const observedCasOpts: Array<{ forceOverwrite?: boolean; expectedPreviousHash?: string } | undefined> = [];
+      const casSave = async (
+        _id: string,
+        candidate: SemesterProjectBackbone,
+        opts?: { forceOverwrite?: boolean; expectedPreviousHash?: string }
+      ) => {
+        observedCasOpts.push(opts);
+        // Solo sobrescribe si la BD todavía conserva expectedPreviousHash (CAS real)
+        if (
+          opts?.forceOverwrite &&
+          (opts.expectedPreviousHash === undefined || dbStore.contentHash === opts.expectedPreviousHash)
+        ) {
+          dbStore = candidate;
+        }
+        return dbStore;
+      };
+
+      const [resA, resB] = await Promise.all([
+        generateOrReuseSemesterProjectBackbone({
+          planning,
+          sessionsPerBlockOverride: 12,
+          loadFromDb: async () => dbStore,
+          saveToDb: casSave,
+        }),
+        generateOrReuseSemesterProjectBackbone({
+          planning,
+          sessionsPerBlockOverride: 12,
+          loadFromDb: async () => dbStore,
+          saveToDb: casSave,
+        }),
+      ]);
+
+      expect(observedCasOpts[0]).toEqual({ forceOverwrite: true, expectedPreviousHash: staleHash });
+      expect(observedCasOpts[1]).toEqual({ forceOverwrite: true, expectedPreviousHash: staleHash });
+      expect(resA.backbone.contentHash).toBe(resB.backbone.contentHash);
+      expect([resA.source, resB.source].sort()).toEqual(['generated_fresh', 'reused']);
+
+      // Verificar también el camino SQL CAS en savePlanningProjectBackbone cuando CAS pierde (0 filas -> re-lee ganador)
+      const winner = makeSignedBackbone(planning.id, 12);
+      const loser = makeSignedBackbone(planning.id, 12);
+      mockSql.mockImplementationOnce(async (strings: TemplateStringsArray) => {
+        const query = strings.join(' ? ');
+        expect(query).toContain("COALESCE(project_backbone_json->>'contentHash', '') =");
+        return []; // CAS perdió: otro bloque actualizó primero
+      });
+      mockSql.mockResolvedValueOnce([{ project_backbone_json: winner }]);
+      const converged = await savePlanningProjectBackbone(planning.id, loser, {
+        forceOverwrite: true,
+        expectedPreviousHash: staleHash,
+      });
+      expect(converged.contentHash).toBe(winner.contentHash);
     });
   });
 
@@ -1128,9 +1231,9 @@ describe('PR 5.2 · Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N)', () =
       });
       expect(composedMismatch.projectMaps).toBeUndefined();
 
-      // P1-3: Payload manipulado manteniendo contentHash stale IDENTICO a ref.hash NO debe renderizarse
+      // P1-3: Payload manipulado (sin romper Zod ni cadena) manteniendo contentHash stale IDENTICO a ref.hash NO debe renderizarse
       const tamperedBackbone = structuredClone(backbone);
-      tamperedBackbone.slices[0].pieces[0]!.productDeliverable = 'Pieza manipulada maliciosamente sin refirmar';
+      tamperedBackbone.semesterProjectTitle = 'Titulo manipulado maliciosamente sin refirmar';
       const composedTampered = composeStudentSessionsFromWorkbooks({
         uac_name: planning.uacName,
         workbooks_json: { block_0: { current: wb0 } },
@@ -1207,6 +1310,72 @@ describe('PR 5.2 · Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N)', () =
         const callArgs = extractSpy.mock.calls.find((c) => c[3]?.blockIndex === 0);
         expect(callArgs).toBeDefined();
         expect(callArgs?.[3]?.blockDeliverableName).toBe(slice0.blockDeliverableName);
+      } finally {
+        extractSpy.mockRestore();
+      }
+    }, 30_000);
+
+    it('P2 baseline: sin project_backbone ni projectBackboneRef, buildAulaPackageZip preserva extractMaterialsFromWorkbook(entry.workbook) sin sequence extra', async () => {
+      const n = 6;
+      const planning = makePlanningFixture({}, 1);
+      const wb0 = makeWorkbookFixture({
+        blockIndex: 0,
+        sessionsPerBlock: n,
+        artifactName: 'Producto de Bloque 1',
+      });
+      mockGetAllBlockWorkbooks.mockResolvedValueOnce({ block_0: { current: wb0 } });
+
+      const extractSpy = vi.spyOn(materialExtractor, 'extractMaterialsFromWorkbook');
+      try {
+        await buildAulaPackageZip(
+          {
+            id: planning.id,
+            teacher_id: planning.teacherId,
+            uac_name: planning.uacName,
+            semester: planning.semester,
+            component: planning.component,
+            curriculum_name: planning.curriculumName,
+            paec_context: planning.paecContext,
+            extracted_data: {
+              schoolName: 'BGO Heroes de Puebla',
+              cct: '21EBH0001A',
+              uacName: planning.uacName,
+              learningOutcome: 'Meta PAEC',
+              totalHours: 18,
+              activities: [],
+              evidences: [],
+              parseConfidence: 'high',
+            },
+            sequence_json: {
+              0: {
+                blockIndex: 0,
+                blockName: 'Bloque 1',
+                hours: 6,
+                sessions: [],
+                updatedAt: '2026-12-01T12:00:00.000Z',
+              },
+            },
+            content_json: {
+              sectionI: { uacName: planning.uacName, totalHoursWeekly: 1, totalHours: 18 },
+              sectionII: { purpose: 'Propósito PAEC', learningOutcomes: ['Resultado B1'], activities: [] },
+              sectionIII: { paecProjectName: 'Proyecto PAEC', fundamentalCurriculum: [], expandedCurriculum: [] },
+              sectionIV: { note: '', activities: [{ name: 'Act 1', hours: 6, apertura: { activities: 'a', processes: 'p', materials: 'm' }, ejecucion: { activities: 'e', processes: 'p', materials: 'm' }, conclusion: { activities: 'c', processes: 'p', materials: 'm' } }] },
+              sectionV: { evaluations: [] },
+              sectionVI: { studentMaterials: [], teacherMaterials: [], digital: [], spaces: [], references: [] },
+              sectionVII: {},
+            },
+            status: 'generated',
+            created_at: new Date('2026-12-01T12:00:00.000Z'),
+            updated_at: new Date('2026-12-01T12:00:00.000Z'),
+            project_backbone_json: null,
+          } as unknown as Parameters<typeof buildAulaPackageZip>[0],
+          []
+        );
+
+        expect(extractSpy).toHaveBeenCalled();
+        const baselineCall = extractSpy.mock.calls.find((c) => c[0]?.id === wb0.id);
+        expect(baselineCall).toBeDefined();
+        expect(baselineCall).toHaveLength(1);
       } finally {
         extractSpy.mockRestore();
       }

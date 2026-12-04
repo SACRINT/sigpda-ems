@@ -55,11 +55,19 @@ export const SemesterProjectBackboneSchema = z.object({
 
 export class ProjectBackboneIntegrityError extends Error {
   readonly code: string;
+  readonly observedContentHash?: string;
 
-  constructor(message: string, code = 'PROJECT_BACKBONE_INTEGRITY_ERROR') {
+  constructor(
+    message: string,
+    code = 'PROJECT_BACKBONE_INTEGRITY_ERROR',
+    observedContentHash?: string
+  ) {
     super(message);
     this.name = 'ProjectBackboneIntegrityError';
     this.code = code;
+    if (observedContentHash !== undefined) {
+      this.observedContentHash = observedContentHash;
+    }
   }
 }
 
@@ -110,11 +118,13 @@ function hasPreviousStepContinuity(prevDeliverable: string, currInput: string, p
   const prevTokens = significantTokens(prevDeliverable);
   const currSet = new Set(significantTokens(currInput));
   const shared = prevTokens.filter((t) => currSet.has(t));
-  if (shared.length >= 1) return true;
+  const requiredShared = prevTokens.length >= 2 ? 2 : 1;
+  if (shared.length >= requiredShared) return true;
 
-  // Acepta referencia explícita a la sesión previa solo si además describe continuidad concreta
+  // Acepta referencia explícita a la sesión previa solo si además retoma al menos 1 palabra clave técnica
+  // o describe continuidad concreta (>= 16 caracteres sin placeholders)
   const explicitSessionRef = new RegExp(`\\b(s${prevSessionNum}|sesion\\s+${prevSessionNum})\\b`, 'i');
-  return explicitSessionRef.test(normCurr) && normCurr.length >= 16;
+  return explicitSessionRef.test(normCurr) && normCurr.length >= 16 && (prevTokens.length === 0 || shared.length >= 1);
 }
 
 export function computeSemesterProjectBackboneHash(
@@ -175,9 +185,19 @@ export function assertValidSemesterProjectBackbone(
     verifyHash?: boolean;
   } = {}
 ): SemesterProjectBackbone {
+  const observedContentHash =
+    rawBackbone &&
+    typeof rawBackbone === 'object' &&
+    typeof (rawBackbone as { contentHash?: unknown }).contentHash === 'string'
+      ? (rawBackbone as { contentHash: string }).contentHash.trim()
+      : '';
+  const fail = (message: string, code: string): never => {
+    throw new ProjectBackboneIntegrityError(message, code, observedContentHash);
+  };
+
   const parsed = SemesterProjectBackboneSchema.safeParse(rawBackbone);
   if (!parsed.success) {
-    throw new ProjectBackboneIntegrityError(
+    fail(
       `[ProjectBackbone] Contrato Zod inválido: ${parsed.error.issues
         .slice(0, 4)
         .map((i) => `${i.path.join('.')}: ${i.message}`)
@@ -186,9 +206,9 @@ export function assertValidSemesterProjectBackbone(
     );
   }
 
-  const backbone = parsed.data;
+  const backbone = parsed.data!;
   if (options.expectedPlanningId && backbone.planningId !== options.expectedPlanningId) {
-    throw new ProjectBackboneIntegrityError(
+    fail(
       `[ProjectBackbone] planningId inconsistente (esperado ${options.expectedPlanningId}, recibido ${backbone.planningId}).`,
       'PROJECT_BACKBONE_PLANNING_MISMATCH'
     );
@@ -199,7 +219,7 @@ export function assertValidSemesterProjectBackbone(
     findPlaceholderToken(backbone.paecAlignmentSummary) ||
     backbone.semesterMilestones.map((m) => findPlaceholderToken(m)).find(Boolean);
   if (placeholderGlobal) {
-    throw new ProjectBackboneIntegrityError(
+    fail(
       `[ProjectBackbone] Placeholder prohibido detectado en nivel semestral ("${placeholderGlobal}").`,
       'PROJECT_BACKBONE_PLACEHOLDER'
     );
@@ -208,7 +228,7 @@ export function assertValidSemesterProjectBackbone(
   for (let blockIdx = 0; blockIdx < 3; blockIdx++) {
     const slice = backbone.slices[blockIdx];
     if (slice.blockIndex !== blockIdx) {
-      throw new ProjectBackboneIntegrityError(
+      fail(
         `[ProjectBackbone] Slice ${blockIdx} declara blockIndex=${slice.blockIndex} inválido.`,
         'PROJECT_BACKBONE_SLICE_INDEX'
       );
@@ -216,7 +236,7 @@ export function assertValidSemesterProjectBackbone(
 
     const expectedN = options.expectedSessionsByBlock?.[blockIdx] ?? slice.sessionsPerBlock;
     if (slice.sessionsPerBlock !== expectedN || slice.pieces.length !== expectedN) {
-      throw new ProjectBackboneIntegrityError(
+      fail(
         `[ProjectBackbone] Bloque ${blockIdx}: se esperaban exactamente ${expectedN} piezas (slice.sessionsPerBlock=${slice.sessionsPerBlock}, pieces=${slice.pieces.length}).`,
         'PROJECT_BACKBONE_SESSION_COUNT_MISMATCH'
       );
@@ -227,7 +247,7 @@ export function assertValidSemesterProjectBackbone(
       findPlaceholderToken(slice.blockDeliverableName) ||
       findPlaceholderToken(slice.assemblySummary);
     if (slicePlaceholder) {
-      throw new ProjectBackboneIntegrityError(
+      fail(
         `[ProjectBackbone] Placeholder prohibido en Bloque ${blockIdx} ("${slicePlaceholder}").`,
         'PROJECT_BACKBONE_PLACEHOLDER'
       );
@@ -240,13 +260,13 @@ export function assertValidSemesterProjectBackbone(
       const piece = sortedPieces[i];
       const expectedNum = i + 1;
       if (seenSessions.has(piece.sessionNumber)) {
-        throw new ProjectBackboneIntegrityError(
+        fail(
           `[ProjectBackbone] Bloque ${blockIdx}: sesión duplicada S${piece.sessionNumber}.`,
           'PROJECT_BACKBONE_DUPLICATE_SESSION'
         );
       }
       if (piece.sessionNumber !== expectedNum) {
-        throw new ProjectBackboneIntegrityError(
+        fail(
           `[ProjectBackbone] Bloque ${blockIdx}: secuencia discontinua (esperado S${expectedNum}, encontrado S${piece.sessionNumber}).`,
           'PROJECT_BACKBONE_ORPHAN_OR_GAP_SESSION'
         );
@@ -260,7 +280,7 @@ export function assertValidSemesterProjectBackbone(
         findPlaceholderToken(piece.achievementCriterion) ||
         findPlaceholderToken(piece.finalArtifactContribution);
       if (piecePlaceholder) {
-        throw new ProjectBackboneIntegrityError(
+        fail(
           `[ProjectBackbone] Bloque ${blockIdx} S${piece.sessionNumber}: placeholder prohibido ("${piecePlaceholder}").`,
           'PROJECT_BACKBONE_PLACEHOLDER'
         );
@@ -269,7 +289,7 @@ export function assertValidSemesterProjectBackbone(
       if (i > 0) {
         const prev = sortedPieces[i - 1];
         if (!hasPreviousStepContinuity(prev.productDeliverable, piece.previousSessionInput, prev.sessionNumber)) {
-          throw new ProjectBackboneIntegrityError(
+          fail(
             `[ProjectBackbone] Bloque ${blockIdx}: ruptura de cadena S${prev.sessionNumber} -> S${piece.sessionNumber}. ` +
               `previousSessionInput ("${piece.previousSessionInput.slice(0, 60)}") no retoma "${prev.productDeliverable.slice(0, 60)}".`,
             'PROJECT_BACKBONE_CHAIN_DISCONTINUITY'
@@ -282,7 +302,7 @@ export function assertValidSemesterProjectBackbone(
   if (options.verifyHash !== false) {
     const expectedHash = computeSemesterProjectBackboneHash(backbone);
     if (backbone.contentHash !== expectedHash) {
-      throw new ProjectBackboneIntegrityError(
+      fail(
         `[ProjectBackbone] contentHash inválido (esperado ${expectedHash.slice(0, 12)}, recibido ${backbone.contentHash.slice(0, 12)}).`,
         'PROJECT_BACKBONE_HASH_MISMATCH'
       );

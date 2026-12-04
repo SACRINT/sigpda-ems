@@ -97,7 +97,7 @@ export interface GenerateOrReuseBackboneInput {
   saveToDb?: (
     planningId: string,
     backbone: SemesterProjectBackbone,
-    options?: { forceOverwrite?: boolean }
+    options?: { forceOverwrite?: boolean; expectedPreviousHash?: string }
   ) => Promise<SemesterProjectBackbone>;
 }
 
@@ -209,6 +209,7 @@ export async function generateOrReuseSemesterProjectBackbone(
   const loadBackbone = input.loadFromDb ?? getPlanningProjectBackbone;
   const saveBackbone = input.saveToDb ?? savePlanningProjectBackbone;
   let shouldForceOverwrite = Boolean(input.forceRegenerate);
+  let expectedPreviousHash: string | undefined;
 
   // 1. Reutilización SSoT idempotente (Bloques 0, 1, 2 comparten exactamente el mismo backbone)
   if (!input.forceRegenerate) {
@@ -216,11 +217,17 @@ export async function generateOrReuseSemesterProjectBackbone(
     try {
       candidate = input.existingBackbone ?? (await loadBackbone(planning.id));
     } catch (loadErr) {
-      shouldForceOverwrite = true;
-      logger.warn(
-        `[ProjectBackbone] Backbone almacenado corrupto/inválido al leer ${planning.id}; se regenerará con sobrescritura:`,
-        { error: loadErr instanceof Error ? loadErr.message : String(loadErr) }
-      );
+      if (loadErr instanceof ProjectBackboneIntegrityError) {
+        shouldForceOverwrite = true;
+        expectedPreviousHash = loadErr.observedContentHash ?? '';
+        logger.warn(
+          `[ProjectBackbone] Backbone almacenado corrupto/inválido al leer ${planning.id}; se regenerará con CAS:`,
+          { error: loadErr.message, code: loadErr.code }
+        );
+      } else {
+        // Error transitorio de red/DB: JAMÁS disparar IA ni forceOverwrite; propagar fallo real.
+        throw loadErr;
+      }
     }
     if (candidate) {
       try {
@@ -232,8 +239,12 @@ export async function generateOrReuseSemesterProjectBackbone(
         return { backbone: verified, source: 'reused' };
       } catch (reuseErr) {
         shouldForceOverwrite = true;
+        expectedPreviousHash =
+          reuseErr instanceof ProjectBackboneIntegrityError && reuseErr.observedContentHash !== undefined
+            ? reuseErr.observedContentHash
+            : candidate.contentHash || '';
         logger.warn(
-          `[ProjectBackbone] Backbone existente inválido o incompatible para ${planning.id} (sesiones esperadas=${sessionsPerBlock}); se regenerará:`,
+          `[ProjectBackbone] Backbone existente inválido o incompatible para ${planning.id} (sesiones esperadas=${sessionsPerBlock}); se regenerará con CAS:`,
           { error: reuseErr instanceof Error ? reuseErr.message : String(reuseErr) }
         );
       }
@@ -371,9 +382,10 @@ export async function generateOrReuseSemesterProjectBackbone(
     verifyHash: true,
   });
 
-  // Persistencia SSoT atómica e idempotente (insert-if-absent, o sobrescritura si forceRegenerate / candidato inválido)
+  // Persistencia SSoT atómica e idempotente (insert-if-absent, CAS si recuperó candidato inválido, o forceOverwrite explícito)
   const persisted = await saveBackbone(planning.id, verified, {
     forceOverwrite: shouldForceOverwrite,
+    ...(expectedPreviousHash !== undefined ? { expectedPreviousHash } : {}),
   });
   const persistedVerified = assertValidSemesterProjectBackbone(persisted, {
     expectedSessionsByBlock,
