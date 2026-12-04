@@ -36,6 +36,7 @@ import {
   resolveLevel4TextHex,
 } from '@/lib/visual-engine/design-tokens';
 import { resolveHeaderBranding, type BrandingContext } from '@/lib/document-branding';
+import { isLandscapeEvaluationType } from '@/lib/planning-extras-types';
 import { getRuntimePlatformName } from '@/lib/platform/platform-name-shared';
 import { getExtraContentForRender } from '@/lib/materials/material-tokens';
 import { parseInlineMarkdownSegments } from '@/lib/utils/inline-markdown';
@@ -498,8 +499,7 @@ export function createTwoColumnItemList(
  */
 
 function isLandscapeExtra(extra: { type: string; title: string }): boolean {
-  const t = extra.title.toLowerCase();
-  return extra.type === 'rubric' || t.includes('rúbrica') || t.includes('rubrica');
+  return isLandscapeEvaluationType(extra.type, extra.title);
 }
 
 interface ExtraDocxLayout {

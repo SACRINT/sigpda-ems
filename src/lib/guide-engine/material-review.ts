@@ -37,6 +37,8 @@ import {
   type PlanDeClaseDerivado,
 } from './material-extractor';
 import { logger } from '@/lib/logger';
+import { isEvaluationExtraType } from '@/lib/planning-extras-types';
+import { computeEvaluationExtrasHash } from './session-micro-instrument-builder';
 import { detectFallbackWords } from './writers/writer-contract';
 import { hasIncompletePlaceholder } from './quality/no-generic-content';
 import { validateBlockCrossContamination } from './cross-contamination-guard';
@@ -171,9 +173,12 @@ export function mapExtraTypeToMaterialType(
     case 'study_guide':
     case 'student_guide':
       return 'student_guide';
-    case 'evaluation':
     case 'material':
+      return 'didactic_material';
     default:
+      if (isEvaluationExtraType(cleanType)) {
+        return 'rubric';
+      }
       return 'didactic_material';
   }
 }
@@ -267,7 +272,7 @@ export function findIncompleteInfographicBlock(spec: SacrintInfographicSpec | nu
   return null;
 }
 
-function findPlaceholderToken(text: string | null | undefined): string | null {
+export function findPlaceholderToken(text: string | null | undefined): string | null {
   if (!text) return null;
   for (const pattern of PLACEHOLDER_PATTERNS) {
     const match = text.match(pattern);
@@ -973,10 +978,19 @@ export function reviewBlockMaterials(input: ReviewBlockMaterialsInput): Material
     );
 
     const countByMaterial = new Map<MaterialType, number>();
+    const persistedDiversifiedEvalDocs: Array<{ extraType: string; title: string; contentText: string }> = [];
+    const hasDiversifiedPlan = Boolean(workbook.evaluationSection?.diversifiedPlan);
 
     for (const extra of persistedExtras) {
       const mType = mapExtraTypeToMaterialType(extra.type, extra.content_text, extra.title);
       countByMaterial.set(mType, (countByMaterial.get(mType) ?? 0) + 1);
+      if (isEvaluationExtraType(extra.type)) {
+        persistedDiversifiedEvalDocs.push({
+          extraType: extra.type,
+          title: extra.title || '',
+          contentText: extra.content_text ?? '',
+        });
+      }
 
       const rawText = extra.content_text ?? '';
       if (mType === 'visual_asset') {
@@ -1023,7 +1037,10 @@ export function reviewBlockMaterials(input: ReviewBlockMaterialsInput): Material
         });
       }
 
-      const minFloor = MIN_CHARS_BY_MATERIAL[mType].errorFloor;
+      const minFloor =
+        hasDiversifiedPlan && isEvaluationExtraType(extra.type)
+          ? 150
+          : MIN_CHARS_BY_MATERIAL[mType].errorFloor;
       if (rawText.trim().length < minFloor) {
         pushIssue({
           code: 'S7_TRUNCATED_MATERIAL',
@@ -1088,8 +1105,13 @@ export function reviewBlockMaterials(input: ReviewBlockMaterialsInput): Material
         continue;
       }
 
-      // Los instrumentos especializados del catálogo son independientes de la extracción singleton
-      if (extra.type === 'evaluation') {
+      // Los instrumentos especializados del catálogo (y todos los de un plan diversificado PR 5.1)
+      // son independientes de la extracción singleton heredada de rúbrica/lista de cotejo.
+      if (
+        extra.type === 'evaluation' ||
+        (hasDiversifiedPlan && isEvaluationExtraType(extra.type)) ||
+        (isEvaluationExtraType(extra.type) && extra.type !== 'rubric' && extra.type !== 'checklist')
+      ) {
         continue;
       }
 
@@ -1131,20 +1153,54 @@ export function reviewBlockMaterials(input: ReviewBlockMaterialsInput): Material
     }
 
     if (shouldCheckFullBlock) {
-      const requiredSingletons: MaterialType[] = [
-        'rubric',
-        'checklist',
-        'answer_key',
-        'didactic_material',
-      ];
-      for (const reqType of requiredSingletons) {
-        if ((countByMaterial.get(reqType) ?? 0) === 0) {
+      const diversifiedPlan = workbook.evaluationSection?.diversifiedPlan;
+      if (diversifiedPlan) {
+        const requiredNonEvalSingletons: MaterialType[] = ['answer_key', 'didactic_material'];
+        for (const reqType of requiredNonEvalSingletons) {
+          if ((countByMaterial.get(reqType) ?? 0) === 0) {
+            pushIssue({
+              code: 'S7_MISSING_PERSISTED_MATERIAL',
+              material: reqType,
+              severity: 'error',
+              message: `No se encontró el material obligatorio "${reqType}" persistido en planning_extras para este bloque.`,
+            });
+          }
+        }
+        const expectedEvalCount = 1 + diversifiedPlan.missionInstruments.length + 1;
+        if (persistedDiversifiedEvalDocs.length < expectedEvalCount) {
           pushIssue({
             code: 'S7_MISSING_PERSISTED_MATERIAL',
-            material: reqType,
+            material: 'rubric',
             severity: 'error',
-            message: `No se encontró el material obligatorio "${reqType}" persistido en planning_extras para este bloque.`,
+            message: `Se esperaban ${expectedEvalCount} instrumentos diversificados persistidos en planning_extras para este bloque (1 sumativo + ${diversifiedPlan.missionInstruments.length} de misión + 1 compendio micro), encontrados ${persistedDiversifiedEvalDocs.length}.`,
           });
+        } else if (diversifiedPlan.renderedExtrasHash) {
+          const actualHash = computeEvaluationExtrasHash(persistedDiversifiedEvalDocs);
+          if (actualHash !== diversifiedPlan.renderedExtrasHash) {
+            pushIssue({
+              code: 'S7_DIVERSIFIED_HASH_MISMATCH',
+              material: 'rubric',
+              severity: 'error',
+              message: `Los instrumentos diversificados persistidos en planning_extras no coinciden con el hash SSoT del libro (${actualHash.slice(0, 12)} vs ${diversifiedPlan.renderedExtrasHash.slice(0, 12)}).`,
+            });
+          }
+        }
+      } else {
+        const requiredSingletons: MaterialType[] = [
+          'rubric',
+          'checklist',
+          'answer_key',
+          'didactic_material',
+        ];
+        for (const reqType of requiredSingletons) {
+          if ((countByMaterial.get(reqType) ?? 0) === 0) {
+            pushIssue({
+              code: 'S7_MISSING_PERSISTED_MATERIAL',
+              material: reqType,
+              severity: 'error',
+              message: `No se encontró el material obligatorio "${reqType}" persistido en planning_extras para este bloque.`,
+            });
+          }
         }
       }
     }

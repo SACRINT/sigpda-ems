@@ -17,6 +17,7 @@
  */
 
 import type { FamiliaDisciplinar, TipoEvidencia } from '@/lib/curriculum-evidence-engine';
+import type { EvaluationExtraType } from '@/lib/planning-extras-types';
 
 export type CategoriaInstrumento =
   | 'producto_integrador'
@@ -32,7 +33,11 @@ export type CategoriaInstrumento =
   | 'analisis_situado'
   | 'validacion_ingenieria'
   | 'metacognicion_autorregulacion'
-  | 'regulacion_microsesion';
+  | 'regulacion_microsesion'
+  | 'evaluacion_objetiva'
+  | 'registro_cualitativo'
+  | 'seguridad_normativa'
+  | 'organizacion_visual';
 
 export type MomentoEvaluativo = 'diagnostica' | 'apertura' | 'desarrollo' | 'cierre' | 'sumativa';
 
@@ -47,6 +52,8 @@ export interface InstrumentoEvaluacionOficial {
   nombreCorto: string;
   /** Categoría funcional del instrumento */
   categoria: CategoriaInstrumento;
+  /** Tipo persistido exacto en planning_extras (SSoT 19 -> CHECK constraint) */
+  extraType: EvaluationExtraType;
   /** Momentos didácticos donde su aplicación es óptima */
   momentosOptimos: MomentoEvaluativo[];
   /** Agentes evaluadores compatibles en orden de prioridad */
@@ -80,6 +87,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Rúbrica analítica de proyecto integrador y artefacto PAEC',
     nombreCorto: 'Rúbrica analítica de proyecto',
     categoria: 'producto_integrador',
+    extraType: 'rubric',
     momentosOptimos: ['sumativa', 'cierre'],
     agentesSugeridos: ['Heteroevaluación', 'Coevaluación'],
     familiasAfines: ['todas'],
@@ -123,6 +131,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Rúbrica analítica de modelación matemática y resolución de problemas',
     nombreCorto: 'Rúbrica de modelación y problemas',
     categoria: 'desempeno_cognitivo',
+    extraType: 'rubric',
     momentosOptimos: ['desarrollo', 'cierre', 'sumativa'],
     agentesSugeridos: ['Heteroevaluación'],
     familiasAfines: ['pensamiento_variacional', 'fisica_quimica', 'economico_administrativo'],
@@ -167,6 +176,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Rúbrica analítica de ensayo crítico, disertación y producción textual',
     nombreCorto: 'Rúbrica de argumentación escrita',
     categoria: 'produccion_escrita_oral',
+    extraType: 'rubric',
     momentosOptimos: ['cierre', 'sumativa', 'desarrollo'],
     agentesSugeridos: ['Heteroevaluación', 'Coevaluación'],
     familiasAfines: ['humanidades_filosofia', 'lengua_comunicacion', 'economico_administrativo'],
@@ -210,6 +220,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Rúbrica holística de defensa pública, debate socrático y expresión oral',
     nombreCorto: 'Rúbrica holística de defensa oral',
     categoria: 'desempeno_comunicativo',
+    extraType: 'rubric',
     momentosOptimos: ['cierre', 'desarrollo'],
     agentesSugeridos: ['Heteroevaluación', 'Coevaluación'],
     familiasAfines: ['humanidades_filosofia', 'lengua_comunicacion', 'socioemocional', 'todas'],
@@ -252,6 +263,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Lista de cotejo de verificación técnica, gráfica y procedimental',
     nombreCorto: 'Lista de cotejo técnica',
     categoria: 'verificacion_tecnica',
+    extraType: 'checklist',
     momentosOptimos: ['desarrollo', 'cierre'],
     agentesSugeridos: ['Heteroevaluación', 'Coevaluación'],
     familiasAfines: ['dibujo_tecnico', 'pensamiento_variacional', 'formacion_laboral', 'cultura_digital', 'economico_administrativo'],
@@ -293,6 +305,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Guía de observación estructurada de práctica en aula, laboratorio o taller',
     nombreCorto: 'Guía de observación práctica',
     categoria: 'desempeno_procedimental',
+    extraType: 'observation_guide',
     momentosOptimos: ['desarrollo', 'cierre'],
     agentesSugeridos: ['Heteroevaluación'],
     familiasAfines: ['fisica_quimica', 'formacion_laboral', 'dibujo_tecnico', 'pensamiento_variacional'],
@@ -338,6 +351,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Escala estimativa de trabajo colaborativo, corresponsabilidad y saber ser',
     nombreCorto: 'Escala estimativa colaborativa',
     categoria: 'actitudinal_socioemocional',
+    extraType: 'scale',
     momentosOptimos: ['desarrollo', 'cierre'],
     agentesSugeridos: ['Coevaluación', 'Heteroevaluación'],
     familiasAfines: ['socioemocional', 'humanidades_filosofia', 'todas'],
@@ -382,6 +396,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Matriz de valoración de bitácora de indagación, campo o proceso técnico',
     nombreCorto: 'Matriz de bitácora formativa',
     categoria: 'seguimiento_proceso',
+    extraType: 'bitacora',
     momentosOptimos: ['desarrollo', 'cierre'],
     agentesSugeridos: ['Heteroevaluación', 'Autoevaluación'],
     familiasAfines: ['fisica_quimica', 'formacion_laboral', 'humanidades_filosofia', 'pensamiento_variacional'],
@@ -425,6 +440,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Matriz de valoración de portafolio de evidencias y evolución del aprendizaje',
     nombreCorto: 'Matriz de portafolio de evidencias',
     categoria: 'compendio_longitudinal',
+    extraType: 'portfolio',
     momentosOptimos: ['sumativa', 'cierre'],
     agentesSugeridos: ['Heteroevaluación', 'Autoevaluación'],
     familiasAfines: ['todas'],
@@ -467,6 +483,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Guía de evaluación diagnóstica y mapeo de saberes previos situados',
     nombreCorto: 'Diagnóstico de saberes previos',
     categoria: 'diagnostica_exploratoria',
+    extraType: 'evaluation',
     momentosOptimos: ['diagnostica', 'apertura'],
     agentesSugeridos: ['Heteroevaluación', 'Autoevaluación'],
     familiasAfines: ['todas'],
@@ -509,6 +526,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Matriz de valoración de estudio de caso, dilema situado y toma de decisiones',
     nombreCorto: 'Matriz de estudio de caso',
     categoria: 'analisis_situado',
+    extraType: 'case_guide',
     momentosOptimos: ['desarrollo', 'cierre'],
     agentesSugeridos: ['Heteroevaluación', 'Coevaluación'],
     familiasAfines: ['economico_administrativo', 'humanidades_filosofia', 'pensamiento_variacional', 'fisica_quimica', 'formacion_laboral'],
@@ -552,6 +570,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Protocolo y matriz de validación funcional de prototipo, modelo o código',
     nombreCorto: 'Matriz de validación de prototipo',
     categoria: 'validacion_ingenieria',
+    extraType: 'validation_matrix',
     momentosOptimos: ['cierre', 'desarrollo'],
     agentesSugeridos: ['Heteroevaluación', 'Coevaluación'],
     familiasAfines: ['cultura_digital', 'formacion_laboral', 'fisica_quimica', 'dibujo_tecnico', 'pensamiento_variacional'],
@@ -595,6 +614,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Formato de autoevaluación reflexiva y escalera de metacognición NEM',
     nombreCorto: 'Autoevaluación y metacognición',
     categoria: 'metacognicion_autorregulacion',
+    extraType: 'metacognitive_diary',
     momentosOptimos: ['cierre'],
     agentesSugeridos: ['Autoevaluación'],
     familiasAfines: ['todas'],
@@ -638,6 +658,7 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     nombre: 'Ticket de salida y matriz rápida de verificación de cierre de sesión',
     nombreCorto: 'Ticket de salida formativo',
     categoria: 'regulacion_microsesion',
+    extraType: 'exit_ticket',
     momentosOptimos: ['cierre', 'desarrollo'],
     agentesSugeridos: ['Heteroevaluación', 'Autoevaluación'],
     familiasAfines: ['todas'],
@@ -668,6 +689,203 @@ export const CATALOGO_INSTRUMENTOS_EVALUACION: InstrumentoEvaluacionOficial[] = 
     ],
     instruccionEstructuraMarkdown:
       'Presenta una tabla Markdown de Ticket de Salida con semáforo formativo (Consolidado, En Tránsito, Requiere Refuerzo) y 3 reactivos breves de verificación cognitiva y metacognitiva.',
+  },
+  // 15. Prueba objetiva mixta contextualizada
+  {
+    id: 'prueba_objetiva_mixta',
+    nombre: 'Prueba objetiva mixta contextualizada (selección, relación y análisis)',
+    nombreCorto: 'Prueba objetiva mixta',
+    categoria: 'evaluacion_objetiva',
+    extraType: 'exam',
+    momentosOptimos: ['sumativa', 'cierre'],
+    agentesSugeridos: ['Heteroevaluación'],
+    familiasAfines: [
+      'pensamiento_variacional',
+      'fisica_quimica',
+      'cultura_digital',
+      'economico_administrativo',
+      'lengua_comunicacion',
+    ],
+    tiposEvidenciaCompatibles: ['reporte', 'producto', 'ficha_tecnica'],
+    palabrasClaveArtefacto: [
+      'examen', 'prueba objetiva', 'cuestionario sumativo', 'evaluacion escrita',
+      'reactivos mixtos', 'opcion multiple', 'resolucion de reactivos',
+    ],
+    metodologiasAfines: ['indagacion', 'abp', 'tradicional_activa', '*'],
+    definicionPedagogica:
+      'Instrumento estructurado que combina reactivos de opción múltiple contextualizados, correspondencia conceptual y resolución abierta breve para verificar dominio teórico y transferencia cuantitativa/analítica al cierre de un corte o bloque.',
+    escalaValoracion: [
+      'Dominio Sobresaliente (90–100%)',
+      'Dominio Esperado (75–89%)',
+      'Dominio Básico en Consolidación (60–74%)',
+      'Requiere Refuerzo Focalizado (<60%)',
+    ],
+    columnasTabla: [
+      'Reactivo / Caso Situado',
+      'Tipo de Reactivo',
+      'Saber / Aprendizaje Esperado Evaluado',
+      'Respuesta Esperada y Criterio de Calificación',
+      'Puntaje',
+    ],
+    dimensionesBase: [
+      'Comprensión conceptual e interpretación de definiciones disciplinarias',
+      'Aplicación de procedimientos o análisis sobre casos situados',
+      'Justificación breve o interpretación crítica del resultado',
+    ],
+    instruccionEstructuraMarkdown:
+      'Incluye una tabla de especificaciones con reactivos de opción múltiple contextualizada, correspondencia y desarrollo breve, indicando aprendizaje evaluado, clave de respuesta y puntaje exacto.',
+  },
+  // 16. Registro anecdótico de desempeño y convivencia situada
+  {
+    id: 'registro_anecdotico',
+    nombre: 'Registro anecdótico de incidentes críticos y desempeño en campo',
+    nombreCorto: 'Registro anecdótico',
+    categoria: 'registro_cualitativo',
+    extraType: 'anecdotal_record',
+    momentosOptimos: ['desarrollo', 'cierre'],
+    agentesSugeridos: ['Heteroevaluación', 'Autoevaluación'],
+    familiasAfines: ['socioemocional', 'humanidades_filosofia', 'formacion_laboral', 'todas'],
+    tiposEvidenciaCompatibles: ['bitacora', 'portafolio', 'producto'],
+    palabrasClaveArtefacto: [
+      'registro anecdotico', 'anecdota', 'incidente critico', 'observacion cualitativa',
+      'convivencia', 'etica aplicada', 'mediacion comunitaria',
+    ],
+    metodologiasAfines: ['as', 'abp', 'aprendizaje_servicio', '*'],
+    definicionPedagogica:
+      'Instrumento narrativo-descriptivo para documentar evidencias cualitativas significativas, toma de decisiones éticas, incidentes críticos en taller/comunidad y progresos actitudinales no capturables mediante listas dicotómicas.',
+    escalaValoracion: [
+      'Actuación Autónoma y Prosocial Consolidada',
+      'Actuación Adecuada con Seguimiento Puntual',
+      'Incidente Formativo que Requiere Acompañamiento',
+    ],
+    columnasTabla: [
+      'Fecha / Sesión y Contexto',
+      'Descripción Objetiva del Hecho / Desempeño Observado',
+      'Categoría Formativa o Socioemocional',
+      'Interpretación Pedagógica Docente',
+      'Acuerdo de Seguimiento con el Estudiante',
+    ],
+    dimensionesBase: [
+      'Actuación responsable ante incidentes reales en aula, taller o comunidad',
+      'Comunicación asertiva y toma de acuerdos colaborativos',
+      'Compromiso ético con la tarea y mejora posterior observada',
+    ],
+    instruccionEstructuraMarkdown:
+      'Genera una ficha estructurada de Registro Anecdótico con separación estricta entre descripción objetiva del hecho observado, interpretación pedagógica y acuerdo formativo de seguimiento.',
+  },
+  // 17. Guía de debate, foro deliberativo y disertación argumentada
+  {
+    id: 'guia_debate_foro',
+    nombre: 'Guía de evaluación para debate, foro deliberativo y disertación',
+    nombreCorto: 'Guía de debate y foro',
+    categoria: 'desempeno_comunicativo',
+    extraType: 'debate_guide',
+    momentosOptimos: ['desarrollo', 'cierre', 'sumativa'],
+    agentesSugeridos: ['Heteroevaluación', 'Coevaluación'],
+    familiasAfines: ['humanidades_filosofia', 'lengua_comunicacion', 'socioemocional'],
+    tiposEvidenciaCompatibles: ['disertacion', 'reporte', 'antologia'],
+    palabrasClaveArtefacto: [
+      'debate', 'foro', 'mesa redonda', 'argumentacion oral', 'contrarréplica',
+      'disertacion', 'dialogo filosofico', 'juicio critico',
+    ],
+    metodologiasAfines: ['abp', 'estudio_casos', 'semiosis', 'filosofia_ninos'],
+    definicionPedagogica:
+      'Evalúa la calidad de las tesis defendidas, solidez de evidencias empíricas o textuales, pertinencia de la contrarréplica respetuosa y regulación comunicativa durante debates, foros comunitarios o seminarios socráticos.',
+    escalaValoracion: [
+      '4 · Argumentación Sólida y Dialógica',
+      '3 · Argumentación Pertinente con Evidencia Básica',
+      '2 · Opinión Poco Fundamentada o Réplica Limitada',
+      '1 · Sin Postura Fundamentada',
+    ],
+    columnasTabla: [
+      'Criterio de Desempeño Dialógico',
+      'Evidencia Verbal / Escrita Observada',
+      'Nivel Alcanzado (1–4)',
+      'Fortaleza y Recomendación Argumentativa',
+    ],
+    dimensionesBase: [
+      'Claridad de postura inicial e integración de fuentes confiables',
+      'Pertinencia y rigor lógico en la refutación y contrarréplica',
+      'Escucha activa, respeto a la diversidad y síntesis comunitaria',
+    ],
+    instruccionEstructuraMarkdown:
+      'Estructura la tabla evaluativa en fases de apertura, réplica y conclusión con rúbrica de 4 niveles centrada en evidencia argumentativa y diálogo respetuoso.',
+  },
+  // 18. Lista de verificación de seguridad, higiene y normas NOM
+  {
+    id: 'lista_verificacion_seguridad_nom',
+    nombre: 'Lista de verificación de seguridad, higiene industrial y normatividad NOM',
+    nombreCorto: 'Lista seguridad y NOM',
+    categoria: 'seguridad_normativa',
+    extraType: 'safety_checklist',
+    momentosOptimos: ['apertura', 'desarrollo', 'cierre'],
+    agentesSugeridos: ['Heteroevaluación', 'Coevaluación'],
+    familiasAfines: ['formacion_laboral', 'fisica_quimica', 'dibujo_tecnico'],
+    tiposEvidenciaCompatibles: ['prototipo', 'manual', 'ficha_tecnica', 'bitacora'],
+    palabrasClaveArtefacto: [
+      'seguridad', 'epp', 'nom', 'normativa', 'higiene', 'bioseguridad',
+      'taller', 'laboratorio seguro', 'protocolo', 'riego', 'riesgo',
+    ],
+    metodologiasAfines: ['dual', 'abp', 'stem', 'taller_practico'],
+    definicionPedagogica:
+      'Instrumento de verificación obligatoria previa y durante prácticas de taller o laboratorio técnico para auditar uso de Equipo de Protección Personal (EPP), calibración segura, disposición de residuos y apego a normas NOM aplicables.',
+    escalaValoracion: [
+      'Cumple íntegramente antes de operar',
+      'Cumple con observación preventiva (Requiere ajuste)',
+      'Incumplimiento Crítico (Detiene operación hasta corregir)',
+    ],
+    columnasTabla: [
+      'Aspecto Normativo / Referencia NOM y EPP',
+      'Indicador Verificable en Estación de Trabajo',
+      'Cumple / No Aplica',
+      'Acción Correctiva Inmediata',
+    ],
+    dimensionesBase: [
+      'Portación correcta de EPP y verificación previa del área e insumos',
+      'Operación segura de herramientas, instrumentos o reactivos conforme a manual',
+      'Orden, limpieza y disposición responsable de residuos y energía al cierre',
+    ],
+    instruccionEstructuraMarkdown:
+      'Redacta una Lista de Verificación de Seguridad con bloque crítico de autorización previa al trabajo en taller/laboratorio, referencia explícita a EPP/normas aplicables y casilla de acción correctiva.',
+  },
+  // 19. Matriz de evaluación para organizadores gráficos y modelado conceptual
+  {
+    id: 'matriz_organizador_grafico',
+    nombre: 'Matriz para evaluación de organizadores gráficos, mapas conceptuales y diagramas',
+    nombreCorto: 'Matriz organizador gráfico',
+    categoria: 'organizacion_visual',
+    extraType: 'graphic_organizer_matrix',
+    momentosOptimos: ['apertura', 'desarrollo', 'cierre'],
+    agentesSugeridos: ['Heteroevaluación', 'Coevaluación', 'Autoevaluación'],
+    familiasAfines: ['todas'],
+    tiposEvidenciaCompatibles: ['modelo', 'croquis', 'ficha_tecnica', 'producto', 'antologia'],
+    palabrasClaveArtefacto: [
+      'mapa conceptual', 'mapa mental', 'cuadro comparativo', 'infografia',
+      'diagrama de flujo', 'esquema', 'linea del tiempo', 'organizador grafico',
+    ],
+    metodologiasAfines: ['*'],
+    definicionPedagogica:
+      'Instrumento analítico para valorar precisión conceptual, jerarquización lógica, conectores semánticos y claridad visual en mapas conceptuales, diagramas de flujo, cuadros comparativos e infografías disciplinares.',
+    escalaValoracion: [
+      '4 · Síntesis Conceptual Rigurosa y Jerarquía Clara',
+      '3 · Organización Coherente con Detalles Menores',
+      '2 · Jerarquía Parcial o Conectores Imprecisos',
+      '1 · Ideas Aisladas sin Estructura Conceptual',
+    ],
+    columnasTabla: [
+      'Dimensión del Organizador Gráfico',
+      'Excelente (4)',
+      'Satisfactorio (3)',
+      'En Desarrollo (2)',
+      'Inicial (1)',
+    ],
+    dimensionesBase: [
+      'Selección fiel y rigurosa de conceptos centrales y subordinados',
+      'Jerarquización, conectores semánticos o flujo lógico comprensible',
+      'Síntesis visual, ortografía técnica y ejemplificación situada',
+    ],
+    instruccionEstructuraMarkdown:
+      'Construye una matriz de 4 niveles enfocada en precisión conceptual, enlaces jerárquicos, legibilidad visual y transferencia contextual del esquema.',
   },
 ];
 
@@ -794,12 +1012,16 @@ export function sugerirInstrumentoParaEvidencia(
   }
 
   if (agenteNorm.includes('coevaluacion') && !usadosSet.has('escala_estimativa_colaboracion')) {
-    if (/\b(equipo|colabora|pares|coevaluacion|proyecto|comunidad|debate)\b/.test(corpus) || (ctx.indiceRotacion ?? 0) % 2 === 1) {
+    if (
+      !/\b(debate|foro|mesa redonda|disertacion|seguridad|nom|epp|bioseguridad)\b/.test(corpus) &&
+      (/\b(equipo|colabora|pares|coevaluacion|proyecto|comunidad)\b/.test(corpus) ||
+        (ctx.indiceRotacion ?? 0) % 2 === 1)
+    ) {
       return obtenerInstrumentoPorId('escala_estimativa_colaboracion')!;
     }
   }
 
-  // Calcular puntaje multicriterio para cada uno de los 14 instrumentos
+  // Calcular puntaje multicriterio para cada uno de los 19 instrumentos
   const candidatos = CATALOGO_INSTRUMENTOS_EVALUACION.map((inst) => {
     let score = 0;
 
@@ -897,7 +1119,33 @@ export function obtenerInstrumentoPorId(idONombre?: string | null): InstrumentoE
   );
   if (exact) return exact;
 
-  // Coincidencia semántica parcial
+  // Coincidencia semántica parcial (cubre los 19 instrumentos sin colisiones)
+  if (norm.includes('seguridad') || norm.includes('norma nom') || norm.includes('epp') || norm.includes('bioseguridad')) {
+    return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'lista_verificacion_seguridad_nom');
+  }
+  if (norm.includes('registro anecdotico') || norm.includes('anecdotic') || norm.includes('incidente critico')) {
+    return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'registro_anecdotico');
+  }
+  if (norm.includes('guia de debate') || norm.includes('foro') || norm.includes('mesa redonda') || norm.includes('debate')) {
+    return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'guia_debate_foro');
+  }
+  if (
+    norm.includes('prueba objetiva') ||
+    norm.includes('examen') ||
+    norm.includes('reactivos mixtos') ||
+    norm.includes('cuestionario sumativo')
+  ) {
+    return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'prueba_objetiva_mixta');
+  }
+  if (
+    norm.includes('organizador grafico') ||
+    norm.includes('mapa conceptual') ||
+    norm.includes('mapa mental') ||
+    norm.includes('diagrama de flujo') ||
+    norm.includes('cuadro comparativo')
+  ) {
+    return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'matriz_organizador_grafico');
+  }
   if (norm.includes('guia de observacion') || norm.includes('observacion')) {
     return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'guia_observacion_laboratorio_taller');
   }
@@ -907,7 +1155,7 @@ export function obtenerInstrumentoPorId(idONombre?: string | null): InstrumentoE
   if (norm.includes('estudio de caso') || norm.includes('dilema')) {
     return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'guia_analisis_estudio_caso');
   }
-  if (norm.includes('bitacora') || norm.includes('diario de campo') || norm.includes('registro anecdotico')) {
+  if (norm.includes('bitacora') || norm.includes('diario de campo')) {
     return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'bitacora_registro_experimental');
   }
   if (norm.includes('portafolio')) {
@@ -925,7 +1173,7 @@ export function obtenerInstrumentoPorId(idONombre?: string | null): InstrumentoE
   if (norm.includes('prototipo') || norm.includes('prueba funcional')) {
     return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'matriz_validacion_prototipo_steam');
   }
-  if (norm.includes('holistica') || norm.includes('defensa') || norm.includes('debate') || norm.includes('exposicion')) {
+  if (norm.includes('holistica') || norm.includes('defensa') || norm.includes('exposicion')) {
     return CATALOGO_INSTRUMENTOS_EVALUACION.find((i) => i.id === 'rubrica_holistica_defensa_oral');
   }
   if (norm.includes('ensayo') || norm.includes('disertacion') || norm.includes('argumenta')) {

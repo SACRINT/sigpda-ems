@@ -11,6 +11,14 @@
 
 import type { NeonQueryFunction } from '@neondatabase/serverless';
 import { sql, WorkerLeaseLostError } from '@/lib/db';
+import {
+  prepareNextBlockWorkbookEntry,
+  type BlockWorkbookHistoryEntry,
+} from '@/lib/db/workbook-entry';
+import {
+  EVALUATION_EXTRA_TYPES,
+  isEvaluationExtraType,
+} from '@/lib/planning-extras-types';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
 import type { SecuenciaBloque } from '@/types/planning';
 import {
@@ -30,6 +38,12 @@ import {
   collectOmittedFromReview,
   type ValidVisualEntry,
 } from './material-persistence-plan';
+import {
+  computeEvaluationExtrasHash,
+  sha256Utf8,
+  type EvaluationExtraDocumentDraft,
+} from './session-micro-instrument-builder';
+import { getTransientEvaluationDocuments } from './evaluation-instrument-generator';
 import { buildBlockSequenceFromWorkbook } from '@/lib/planning/workbook-sequence-sync';
 import { resolveVisualForMission } from '@/lib/visual-engine/visual-asset-manager';
 import { stripMaterialTokens } from '@/lib/materials/material-tokens';
@@ -71,6 +85,7 @@ export interface CascadeResult {
   review?: MaterialReviewReport;
   omitted?: MaterialType[];
   syncedSequence?: SecuenciaBloque | null;
+  workbookVersion?: number;
   error?: string;
 }
 
@@ -303,6 +318,12 @@ export interface CascadeBlockMaterialsOptions {
   curriculumName?: string;
   careerOrProgramName?: string;
   failOnAnyError?: boolean;
+  /**
+   * Cuando es true, persiste `workbooks_json -> block_N` dentro de la MISMA transacción SQL
+   * junto a `sequence_json` y `planning_extras` (atomicidad SSoT para PR 5.1).
+   */
+  persistWorkbookAtomically?: boolean;
+  diversifiedEvaluationDocuments?: EvaluationExtraDocumentDraft[];
 }
 
 export async function cascadeBlockMaterials(
@@ -345,9 +366,10 @@ export async function cascadeBlockMaterials(
     let dbUacName = '';
     let dbComponent = '';
     let dbCurriculumName = '';
+    let dbWorkbooksJson: Record<string, Partial<BlockWorkbookHistoryEntry>> | null = null;
     try {
       const planningRows = await db`
-        SELECT uac_name, component, curriculum_name, sequence_json, content_json, extracted_data
+        SELECT uac_name, component, curriculum_name, sequence_json, content_json, extracted_data, workbooks_json
         FROM plannings
         WHERE id = ${planningId}::uuid
       `;
@@ -356,6 +378,10 @@ export async function cascadeBlockMaterials(
         dbUacName = typeof row.uac_name === 'string' ? row.uac_name : '';
         dbComponent = typeof row.component === 'string' ? row.component : '';
         dbCurriculumName = typeof row.curriculum_name === 'string' ? row.curriculum_name : '';
+        dbWorkbooksJson = (row.workbooks_json || null) as Record<
+          string,
+          Partial<BlockWorkbookHistoryEntry>
+        > | null;
         if (row.sequence_json) {
           const rawSeq = row.sequence_json as Record<string | number, SecuenciaBloque>;
           blockSequence = rawSeq[blockIndex] ?? rawSeq[String(blockIndex)] ?? null;
@@ -553,6 +579,65 @@ export async function cascadeBlockMaterials(
       );
     }
 
+    const diversifiedPlan = workbook.evaluationSection?.diversifiedPlan;
+    let resolvedDiversifiedDocs: EvaluationExtraDocumentDraft[] | undefined;
+
+    if (diversifiedPlan) {
+      const candidateDocs =
+        options?.diversifiedEvaluationDocuments ?? getTransientEvaluationDocuments(workbook);
+
+      if (candidateDocs && candidateDocs.length > 0) {
+        resolvedDiversifiedDocs = candidateDocs;
+      } else {
+        const existingEvalRows = (await db`
+          SELECT type, title, content_text
+          FROM planning_extras
+          WHERE planning_id = ${planningId}::uuid
+            AND key_index = ${blockIndex}
+            AND type = ANY(${[...EVALUATION_EXTRA_TYPES]}::text[])
+          ORDER BY created_at ASC, id ASC
+        `) as Array<{ type?: unknown; title?: unknown; content_text?: unknown }>;
+
+        resolvedDiversifiedDocs = existingEvalRows
+          .filter(
+            (r) =>
+              typeof r.type === 'string' &&
+              typeof r.content_text === 'string' &&
+              r.content_text.trim().length > 0
+          )
+          .map((r, idx) => {
+            const extraType = r.type as EvaluationExtraDocumentDraft['extraType'];
+            const contentText = r.content_text as string;
+            return {
+              specId: `persisted-${blockIndex}-${idx}`,
+              scope: (extraType === 'exit_ticket'
+                ? 'session_micro_compendium'
+                : 'mission_formative') as EvaluationExtraDocumentDraft['scope'],
+              extraType,
+              title: String(r.title || extraType),
+              contentText,
+              contentHash: sha256Utf8(contentText),
+            };
+          });
+      }
+
+      const expectedEvalCount = 1 + diversifiedPlan.missionInstruments.length + 1;
+      if (!resolvedDiversifiedDocs || resolvedDiversifiedDocs.length < expectedEvalCount) {
+        throw new Error(
+          `[cascadeBlockMaterials] Instrumentos diversificados incompletos para el bloque ${blockIndex} ` +
+            `(${resolvedDiversifiedDocs?.length ?? 0}/${expectedEvalCount}). Abortando fail-closed sin fallback silencioso.`
+        );
+      }
+
+      const docsHash = computeEvaluationExtrasHash(resolvedDiversifiedDocs);
+      if (diversifiedPlan.renderedExtrasHash && docsHash !== diversifiedPlan.renderedExtrasHash) {
+        throw new Error(
+          `[cascadeBlockMaterials] Hash SSoT divergente en instrumentos diversificados del bloque ${blockIndex} ` +
+            `(${docsHash.slice(0, 12)} !== ${diversifiedPlan.renderedExtrasHash.slice(0, 12)}). Abortando fail-closed.`
+        );
+      }
+    }
+
     const persistencePlan = buildMaterialPersistencePlan({
       review,
       extracted,
@@ -564,7 +649,26 @@ export async function cascadeBlockMaterials(
       planMarkdownBySession,
       validVisuals,
       omittedVisualMissions,
+      diversifiedPlan,
+      diversifiedEvaluationDocuments: resolvedDiversifiedDocs,
     });
+
+    if (diversifiedPlan?.renderedExtrasHash) {
+      const evalInserts = persistencePlan.inserts.filter((item) =>
+        isEvaluationExtraType(item.extraType)
+      );
+      const insertHash = computeEvaluationExtrasHash(evalInserts);
+      if (insertHash !== diversifiedPlan.renderedExtrasHash) {
+        throw new Error(
+          `[cascadeBlockMaterials] Hash final previo a transacción inválido para el bloque ${blockIndex} ` +
+            `(${insertHash.slice(0, 12)} !== ${diversifiedPlan.renderedExtrasHash.slice(0, 12)}). Rollback preventivo.`
+        );
+      }
+    }
+
+    const preparedWorkbook = options?.persistWorkbookAtomically
+      ? prepareNextBlockWorkbookEntry(dbWorkbooksJson, blockIndex, workbook, options.jobId)
+      : null;
 
     // 2.6 Persistir el bloque en una transacción no interactiva
     await assertLeaseValid('persist');
@@ -572,7 +676,47 @@ export async function cascadeBlockMaterials(
     const buildQueries = (exec: QueryFn): QueryPromise[] => {
       const queries: QueryPromise[] = [];
 
-      if (syncedBlockSeq) {
+      if (preparedWorkbook && !preparedWorkbook.alreadyPersistedForJob && syncedBlockSeq) {
+        queries.push(exec`
+          UPDATE plannings
+          SET workbooks_json = jsonb_set(
+            COALESCE(workbooks_json, '{}'::jsonb),
+            ARRAY[${preparedWorkbook.blockKey}],
+            ${JSON.stringify(preparedWorkbook.blockEntry)}::jsonb,
+            true
+          ),
+          sequence_json = jsonb_set(
+            COALESCE(sequence_json, '{}'::jsonb),
+            ARRAY[${String(blockIndex)}],
+            ${JSON.stringify(syncedBlockSeq)}::jsonb,
+            true
+          ),
+          updated_at = NOW()
+          WHERE id = ${planningId}::uuid
+            AND (
+              workbooks_json IS NULL
+              OR workbooks_json->${preparedWorkbook.blockKey} IS NULL
+              OR COALESCE((workbooks_json->${preparedWorkbook.blockKey}->>'version')::int, 0) = ${preparedWorkbook.expectedVersion}
+            )
+        `);
+      } else if (preparedWorkbook && !preparedWorkbook.alreadyPersistedForJob) {
+        queries.push(exec`
+          UPDATE plannings
+          SET workbooks_json = jsonb_set(
+            COALESCE(workbooks_json, '{}'::jsonb),
+            ARRAY[${preparedWorkbook.blockKey}],
+            ${JSON.stringify(preparedWorkbook.blockEntry)}::jsonb,
+            true
+          ),
+          updated_at = NOW()
+          WHERE id = ${planningId}::uuid
+            AND (
+              workbooks_json IS NULL
+              OR workbooks_json->${preparedWorkbook.blockKey} IS NULL
+              OR COALESCE((workbooks_json->${preparedWorkbook.blockKey}->>'version')::int, 0) = ${preparedWorkbook.expectedVersion}
+            )
+        `);
+      } else if (syncedBlockSeq) {
         queries.push(exec`
           UPDATE plannings
           SET sequence_json = jsonb_set(
@@ -639,6 +783,7 @@ export async function cascadeBlockMaterials(
     };
 
     const hasPersistenceWork =
+      Boolean(preparedWorkbook && !preparedWorkbook.alreadyPersistedForJob) ||
       Boolean(syncedBlockSeq) ||
       persistencePlan.deletes.length > 0 ||
       persistencePlan.inserts.length > 0;
@@ -671,6 +816,7 @@ export async function cascadeBlockMaterials(
       review,
       omitted,
       syncedSequence: syncedBlockSeq,
+      workbookVersion: preparedWorkbook?.newVersion ?? workbook.version,
     };
   } catch (error: unknown) {
     if (error instanceof WorkerLeaseLostError) {

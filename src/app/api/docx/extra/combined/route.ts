@@ -12,8 +12,12 @@ import { isStructuredVisualPayload } from '@/lib/materials/material-tokens';
 import { sanitizeDocFilename, type BrandingContext } from '@/lib/document-branding';
 import { shortSubjectCode } from '@/lib/short-filename';
 import { logger } from '@/lib/logger';
-import { resolveBlockNumber, resolveCurricularBlocks } from '@/lib/curricular-blocks';
-import { selectExtrasForBlock, selectAllExtrasCombined } from '@/lib/planning-extras-for-block';
+import { resolveBlockNumber } from '@/lib/curricular-blocks';
+import {
+  selectExtrasForBlock,
+  selectAllExtrasCombined,
+  selectEvaluationExtrasOrdered,
+} from '@/lib/planning-extras-for-block';
 import {
   mapExtraTypeToMaterialType,
   reviewBlockMaterials,
@@ -118,44 +122,11 @@ async function handleCombinedDocx(request: NextRequest) {
     let allExtras: Awaited<ReturnType<typeof getPlanningExtrasByType>>;
     if (isEvaluationType) {
       const fullList = await getPlanningExtras(planningId, teacher.id);
-      allExtras = fullList.filter(
-        (ex) =>
-          !isStructuredVisualPayload(ex.content_text) &&
-          (['rubric', 'checklist', 'scale', 'observation_guide', 'portfolio', 'exam'].includes(ex.type) ||
-            ex.type.startsWith('evaluation') ||
-            ex.type.startsWith('instrument'))
-      );
+      const contentJson = planning.content_json as GeneratedPlanningContent | null;
+      allExtras = selectEvaluationExtrasOrdered(fullList, contentJson, blockIndex);
     } else {
       const fetched = await getPlanningExtrasByType(planningId, teacher.id, cleanType);
       allExtras = fetched.filter((ex) => !isStructuredVisualPayload(ex.content_text));
-    }
-
-    // Descarga unificada de UN bloque o de TODOS los bloques:
-    // filtrado determinista, deduplicación y orden numérico estricto de sesiones
-    if (isEvaluationType) {
-      const contentJson = planning.content_json as GeneratedPlanningContent | null;
-      if (blockIndex !== null) {
-        const rubrics = selectExtrasForBlock(allExtras.filter((e) => e.type === 'rubric'), contentJson, blockIndex, 'rubric');
-        const checklists = selectExtrasForBlock(allExtras.filter((e) => e.type === 'checklist'), contentJson, blockIndex, 'checklist');
-        const others = allExtras.filter((e) => e.type !== 'rubric' && e.type !== 'checklist' && (e.key_index === blockIndex || (e.key_index !== null && resolveBlockNumber(e.key_index) === blockIndex + 1)));
-        allExtras = [...rubrics, ...checklists, ...others];
-      } else {
-        const blocks = resolveCurricularBlocks(contentJson);
-        const combined: typeof allExtras = [];
-        const blockList = blocks && blocks.length > 0 ? blocks : [{ blockIndex: 0 }, { blockIndex: 1 }, { blockIndex: 2 }];
-        for (const b of blockList) {
-          const bRubrics = selectExtrasForBlock(allExtras.filter((e) => e.type === 'rubric'), contentJson, b.blockIndex, 'rubric');
-          const bChecklists = selectExtrasForBlock(allExtras.filter((e) => e.type === 'checklist'), contentJson, b.blockIndex, 'checklist');
-          const bOthers = allExtras.filter((e) => e.type !== 'rubric' && e.type !== 'checklist' && (e.key_index === b.blockIndex || (e.key_index !== null && resolveBlockNumber(e.key_index) === b.blockIndex + 1)));
-          combined.push(...bRubrics, ...bChecklists, ...bOthers);
-        }
-        const seenIds = new Set(combined.map((e) => e.id));
-        for (const ex of allExtras) {
-          if (!seenIds.has(ex.id)) combined.push(ex);
-        }
-        allExtras = combined;
-      }
-    } else {
       if (blockIndex !== null) {
         allExtras = selectExtrasForBlock(
           allExtras,

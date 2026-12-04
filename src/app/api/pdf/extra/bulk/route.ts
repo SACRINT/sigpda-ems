@@ -36,8 +36,12 @@ import {
 import { isStructuredVisualPayload } from '@/lib/materials/material-tokens';
 import { sanitizeDocFilenameWithBlock, type BrandingContext } from '@/lib/document-branding';
 import { shortSubjectCode } from '@/lib/short-filename';
-import { resolveBlockNumber, resolveCurricularBlocks } from '@/lib/curricular-blocks';
-import { selectExtrasForBlock, selectAllExtrasCombined } from '@/lib/planning-extras-for-block';
+import { resolveBlockNumber } from '@/lib/curricular-blocks';
+import {
+  selectExtrasForBlock,
+  selectAllExtrasCombined,
+  selectEvaluationExtrasOrdered,
+} from '@/lib/planning-extras-for-block';
 import type { GeneratedPlanningContent, Planning, SecuenciaBloque } from '@/types/planning';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
 import {
@@ -444,25 +448,7 @@ async function handleBulkPdf(request: NextRequest) {
       }
 
       // 7. Instrumentos de Evaluación Formativa y Sumativa — Todos los bloques compilados en 1 solo PDF
-      const evalBlocks = resolveCurricularBlocks(contentJson);
-      const evalBlockList = evalBlocks && evalBlocks.length > 0 ? evalBlocks : [{ blockIndex: 0 }, { blockIndex: 1 }, { blockIndex: 2 }];
-      const combinedEvalExtras: typeof extras = [];
-      for (const b of evalBlockList) {
-        const bRubrics = selectExtrasForBlock(extras.filter((e) => e.type === 'rubric'), contentJson, b.blockIndex, 'rubric');
-        const bChecklists = selectExtrasForBlock(extras.filter((e) => e.type === 'checklist'), contentJson, b.blockIndex, 'checklist');
-        const bOthers = extras.filter((e) =>
-          ['scale', 'observation_guide', 'portfolio', 'exam'].includes(e.type) ||
-          e.type.startsWith('evaluation') ||
-          e.type.startsWith('instrument')
-        ).filter((e) => e.key_index === b.blockIndex);
-        combinedEvalExtras.push(...bRubrics, ...bChecklists, ...bOthers);
-      }
-      const seenEvalIds = new Set(combinedEvalExtras.map((e) => e.id));
-      for (const e of extras) {
-        if (!seenEvalIds.has(e.id) && (['rubric', 'checklist', 'scale', 'observation_guide', 'portfolio', 'exam'].includes(e.type) || e.type.startsWith('evaluation') || e.type.startsWith('instrument'))) {
-          combinedEvalExtras.push(e);
-        }
-      }
+      const combinedEvalExtras = selectEvaluationExtrasOrdered(extras, contentJson);
 
       if (combinedEvalExtras.length > 0) {
         const pdfBuf = await mergeExtrasToPdf(combinedEvalExtras, brandingCtx, 'INSTRUMENTOS DE EVALUACIÓN COMPILADOS');

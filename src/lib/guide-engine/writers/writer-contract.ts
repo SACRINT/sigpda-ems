@@ -121,6 +121,16 @@ export interface WriterInput {
    */
   institutionalContext?: string;
   /**
+   * Sugerencia liviana pre-writer del selector determinista (PR 5.1) para alinear al redactor
+   * con el instrumento sumativo elegido sin inflar el prompt.
+   */
+  diversifiedEvaluationHint?: {
+    blockSummativeId: string;
+    blockSummativeName: string;
+    blockSummativeType: string;
+    dimensiones: string[];
+  };
+  /**
    * Marca de tiempo absoluta (epoch ms) límite del presupuesto editorial del job.
    */
   budgetDeadlineMs?: number;

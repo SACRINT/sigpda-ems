@@ -3,6 +3,7 @@
 import React from 'react';
 import type { Planning, PlanningExtra, SecuenciaBloque } from '@/types/planning';
 import type { MaterialReviewReport } from '@/lib/guide-engine/material-review';
+import { isEvaluationExtraType } from '@/lib/planning-extras-types';
 import { summarizeMaterialReviewStatus } from '@/hooks/useBlockMaterialReviews';
 import { buildPlanningPackageSpec } from '@/lib/planning-package-items';
 import { BulkDownloadButton } from '@/components/planeacion/BulkDownloadButton';
@@ -66,9 +67,18 @@ export default function PlanningDownloadsHub({
   const generatedLessonPlans = extras.filter((ex) => ex.type === 'lesson_plan').length;
   const generatedGuidesCount = extras.filter((ex) => ex.type === 'teacher_guide').length;
   const generatedPracticeGuidesCount = extras.filter((ex) => ex.type === 'practice_guide').length;
-  const generatedRubricsCount = extras.filter((ex) => ex.type === 'rubric').length;
-  const generatedChecklistsCount = extras.filter((ex) => ex.type === 'checklist').length;
-  const hasEvaluationReady = generatedRubricsCount > 0 || generatedChecklistsCount > 0;
+  const evaluationExtras = extras.filter((ex) => isEvaluationExtraType(ex.type));
+  const generatedRubricsCount = evaluationExtras.filter((ex) => ex.type === 'rubric').length;
+  const generatedChecklistsCount = evaluationExtras.filter((ex) => ex.type === 'checklist').length;
+  const hasOnlyLegacyEvaluation =
+    evaluationExtras.length === generatedRubricsCount + generatedChecklistsCount;
+  const distinctEvaluationTypes = new Set(evaluationExtras.map((ex) => ex.type)).size;
+  const evaluationBlocksCount = new Set(
+    evaluationExtras
+      .map((ex) => ex.keyIndex)
+      .filter((k): k is number => typeof k === 'number' && Number.isFinite(k))
+  ).size;
+  const hasEvaluationReady = evaluationExtras.length > 0;
   const hasPresentations = generatedWorkbookCount > 0;
 
   const lessonPlansStatus = summarizeMaterialReviewStatus(
@@ -424,12 +434,18 @@ export default function PlanningDownloadsHub({
             testId="hub-card-instrumentos"
             icon={<ClipboardList size={16} />}
             title="Instrumentos de Evaluación"
-            subtitle="Rúbricas analíticas, listas de cotejo y herramientas formativas unificadas por bloque."
-            metaBadge={hasEvaluationReady ? `${Math.max(generatedRubricsCount, generatedChecklistsCount)} bloques` : undefined}
+            subtitle="Instrumentos diversificados (rúbricas, guías de observación, bitácoras, listas de cotejo, portafolios y tickets) unificados por bloque."
+            metaBadge={
+              hasEvaluationReady
+                ? `${Math.max(evaluationBlocksCount, generatedRubricsCount, generatedChecklistsCount)} bloques`
+                : undefined
+            }
             statusBadge={{
               status: hasEvaluationReady ? 'ok' : 'pending',
               label: hasEvaluationReady
-                ? `${generatedRubricsCount} rúbricas · ${generatedChecklistsCount} listas`
+                ? hasOnlyLegacyEvaluation
+                  ? `${generatedRubricsCount} rúbricas · ${generatedChecklistsCount} listas`
+                  : `${evaluationExtras.length} instrumentos (${distinctEvaluationTypes} tipos)`
                 : 'Por derivar',
             }}
             actions={[

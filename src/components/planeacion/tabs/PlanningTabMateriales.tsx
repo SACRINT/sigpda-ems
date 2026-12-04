@@ -12,6 +12,11 @@ import {
 import { parseMaterialTokensWithFallback, isStructuredVisualPayload } from '@/lib/materials/material-tokens';
 import { resolveCurricularBlocks } from '@/lib/curricular-blocks';
 import { useBlockMaterialReviews } from '@/hooks/useBlockMaterialReviews';
+import {
+  isEvaluationExtraType,
+  isValidPlanningExtraType,
+  PLANNING_EXTRA_TYPE_UI_LABELS,
+} from '@/lib/planning-extras-types';
 
 export interface BlockWorkbookItem {
   blockIndex: number;
@@ -675,6 +680,14 @@ export default function PlanningTabMateriales({
             // Buscar recursos derivados de este bloque
             const rubricExtra = findExtra('rubric', block.blockIndex);
             const checklistExtra = findExtra('checklist', block.blockIndex);
+            const blockEvaluationExtras = extras.filter(
+              (ex) => ex.keyIndex === block.blockIndex && isEvaluationExtraType(ex.type)
+            );
+            const diversifiedExtras = blockEvaluationExtras.filter(
+              (ex) => ex.id !== rubricExtra?.id && ex.id !== checklistExtra?.id
+            );
+            const hasDiversifiedEvaluations = diversifiedExtras.length > 0;
+            const totalEvalCount = blockEvaluationExtras.length;
             const materialExtra = findExtra('material', block.blockIndex);
             const practiceGuideExtra = findExtra('practice_guide', block.blockIndex);
             const guideExtra = findExtra('teacher_guide', block.blockIndex);
@@ -684,7 +697,7 @@ export default function PlanningTabMateriales({
             });
 
             const hasWorkbook = Boolean(blockWorkbooks[block.blockIndex]?.workbook);
-            const hasAnyMaterial = Boolean(rubricExtra || checklistExtra || materialExtra || practiceGuideExtra || guideExtra || visualExtras.length > 0);
+            const hasAnyMaterial = Boolean(totalEvalCount > 0 || materialExtra || practiceGuideExtra || guideExtra || visualExtras.length > 0);
             const blockReview = blockReviews[block.blockIndex];
             const rubricBlocked = blockReview ? !blockReview.byMaterial.rubric.ok : false;
             const rubricTooltip = blockReview?.byMaterial.rubric.issues.map((i) => `${i.code}: ${i.message}`).join('\n') || undefined;
@@ -905,17 +918,23 @@ export default function PlanningTabMateriales({
                                 fontWeight: 700,
                                 padding: '1px 7px',
                                 borderRadius: '10px',
-                                background: (rubricExtra || checklistExtra) ? 'rgba(16, 185, 129, 0.15)' : 'rgba(148, 163, 184, 0.12)',
-                                color: (rubricExtra || checklistExtra) ? '#34d399' : '#94a3b8',
-                                border: `1px solid ${(rubricExtra || checklistExtra) ? 'rgba(16, 185, 129, 0.3)' : 'rgba(148, 163, 184, 0.2)'}`,
+                                background: totalEvalCount > 0 ? 'rgba(16, 185, 129, 0.15)' : 'rgba(148, 163, 184, 0.12)',
+                                color: totalEvalCount > 0 ? '#34d399' : '#94a3b8',
+                                border: `1px solid ${totalEvalCount > 0 ? 'rgba(16, 185, 129, 0.3)' : 'rgba(148, 163, 184, 0.2)'}`,
                               }}
                             >
-                              {(rubricExtra && checklistExtra) ? '2 listos' : (rubricExtra || checklistExtra) ? '1 listo' : 'Pendientes'}
+                              {hasDiversifiedEvaluations
+                                ? `${totalEvalCount} instrumentos`
+                                : (rubricExtra && checklistExtra)
+                                  ? '2 listos'
+                                  : (rubricExtra || checklistExtra)
+                                    ? '1 listo'
+                                    : 'Pendientes'}
                             </span>
                           </div>
 
                           {/* Acciones de descarga compilada de instrumentos del bloque */}
-                          {(rubricExtra || checklistExtra) && (
+                          {totalEvalCount > 0 && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                               <span style={{ fontSize: '10.5px', color: 'var(--c-text-muted)' }}>
                                 Compendio bloque:
@@ -926,7 +945,7 @@ export default function PlanningTabMateriales({
                                 style={{ padding: '3px 8px', fontSize: '10.5px', borderRadius: '4px', textDecoration: 'none', fontWeight: 600 }}
                                 title="Descargar todos los instrumentos de este bloque en un solo archivo Word"
                               >
-                                ↓ Word ({rubricExtra && checklistExtra ? '2 en 1' : '1'})
+                                ↓ Word ({totalEvalCount > 1 ? `${totalEvalCount} en 1` : '1'})
                               </a>
                               <a
                                 href={`/api/pdf/extra/combined?planningId=${planning.id}&type=evaluation&blockIndex=${block.blockIndex}`}
@@ -936,7 +955,7 @@ export default function PlanningTabMateriales({
                                 style={{ padding: '3px 8px', fontSize: '10.5px', borderRadius: '4px', textDecoration: 'none', background: '#dc2626', color: '#fff', fontWeight: 600 }}
                                 title="Descargar todos los instrumentos de este bloque en un solo archivo PDF"
                               >
-                                ↓ PDF ({rubricExtra && checklistExtra ? '2 en 1' : '1'})
+                                ↓ PDF ({totalEvalCount > 1 ? `${totalEvalCount} en 1` : '1'})
                               </a>
                             </div>
                           )}
@@ -1097,6 +1116,65 @@ export default function PlanningTabMateriales({
                               )}
                             </div>
                           </div>
+
+                          {/* 3+. Instrumentos diversificados adicionales del bloque (PR 5.1) */}
+                          {diversifiedExtras.map((extraItem) => {
+                            const extraTypeLabel = isValidPlanningExtraType(extraItem.type)
+                              ? PLANNING_EXTRA_TYPE_UI_LABELS[extraItem.type]
+                              : extraItem.type;
+                            return (
+                              <div
+                                key={extraItem.id}
+                                style={{
+                                  padding: '10px 12px',
+                                  background: 'var(--c-bg-surface)',
+                                  border: '1px solid var(--c-border)',
+                                  borderRadius: '8px',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  justifyContent: 'space-between',
+                                  gap: '8px',
+                                }}
+                              >
+                                <div>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                                    <span style={{ fontSize: '10px', fontWeight: 700, color: '#06b6d4', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                                      {extraTypeLabel}
+                                    </span>
+                                  </div>
+                                  <h4 style={{ margin: '2px 0 3px 0', fontSize: '12.5px', fontWeight: 700, color: 'var(--c-text)' }}>
+                                    🎯 {extraItem.title}
+                                  </h4>
+                                </div>
+                                <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                  <button
+                                    onClick={() => setPreviewExtra(extraItem)}
+                                    className="btn"
+                                    style={{ padding: '4px 8px', fontSize: '11px', background: 'var(--c-blue-pale)', border: '1px solid var(--c-blue-mid)', color: 'var(--c-blue-mid)', borderRadius: '4px', fontWeight: 600 }}
+                                  >
+                                    👁️ Ver
+                                  </button>
+                                  <a
+                                    href={`/api/docx/extra/${extraItem.id}`}
+                                    className="btn btn-amber"
+                                    style={{ padding: '4px 8px', fontSize: '11px', borderRadius: '4px', textDecoration: 'none', fontWeight: 600 }}
+                                  >
+                                    ↓ Word
+                                  </a>
+                                  <a
+                                    href={`/api/pdf/extra/${extraItem.id}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="btn"
+                                    style={{ padding: '4px 8px', fontSize: '11px', borderRadius: '4px', textDecoration: 'none', background: '#dc2626', color: '#fff', fontWeight: 600 }}
+                                  >
+                                    ↓ PDF
+                                  </a>
+                                  {renderDeleteControl(extraItem.id, `Eliminar ${extraTypeLabel.toLowerCase()}`, 'small')}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
 

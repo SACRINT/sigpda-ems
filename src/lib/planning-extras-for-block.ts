@@ -10,7 +10,9 @@
  *    se asigna al bloque cuyo `activityIndices` lo contiene.
  */
 
-import { resolveCurricularBlocks } from '@/lib/curricular-blocks';
+import { resolveCurricularBlocks, resolveBlockNumber } from '@/lib/curricular-blocks';
+import { isEvaluationExtraType } from '@/lib/planning-extras-types';
+import { isStructuredVisualPayload } from '@/lib/materials/material-tokens';
 import type { GeneratedPlanningContent } from '@/types/planning';
 
 export interface BlockExtraLike {
@@ -214,5 +216,108 @@ export function selectAllExtrasCombined<T extends BlockExtraLike>(
 
   return result;
 }
+
+function resolveEvaluationOrderRank(extra: Pick<BlockExtraLike, 'type' | 'title'>): number {
+  const title = extra.title || '';
+  if (/Evaluaci[oó]n\s+Sumativa|Sumativo|Integrador[a]?/i.test(title)) {
+    return 0;
+  }
+  const missionMatch = /Misi[oó]n\s+(\d+)/i.exec(title);
+  if (missionMatch) {
+    return 10 + Number.parseInt(missionMatch[1], 10);
+  }
+  if (extra.type === 'exit_ticket' || /Micro-Instrumentos/i.test(title)) {
+    return 900;
+  }
+  if (extra.type === 'rubric') return 1;
+  if (extra.type === 'checklist') return 2;
+  return 500;
+}
+
+function belongsToBlock(extra: BlockExtraLike, targetBlockIndex: number): boolean {
+  if (extra.key_index === targetBlockIndex) return true;
+  if (extra.key_index !== null && extra.key_index !== undefined) {
+    const resolved = resolveBlockNumber(extra.key_index);
+    if (resolved !== null && resolved - 1 === targetBlockIndex) return true;
+  }
+  return false;
+}
+
+/**
+ * Selecciona y ordena todos los instrumentos de evaluación (legacy + diversificados PR 5.1)
+ * para `07_Instrumentos` (bloque específico o compilado semestral), excluyendo payloads visuales JSON
+ * y conservando el orden canónico: Sumativo de bloque -> Misión 1..N -> Micro-instrumentos.
+ */
+export function selectEvaluationExtrasOrdered<T extends BlockExtraLike>(
+  allExtras: T[],
+  contentJson: GeneratedPlanningContent | null | undefined,
+  blockIndex?: number | null
+): T[] {
+  const evalPool = allExtras.filter(
+    (ex) => !isStructuredVisualPayload(ex.content_text) && isEvaluationExtraType(ex.type)
+  );
+  if (evalPool.length === 0) return [];
+
+  const blocks = resolveCurricularBlocks(contentJson);
+  const blockList =
+    blocks && blocks.length > 0
+      ? blocks.map((b) => b.blockIndex)
+      : [0, 1, 2];
+
+  const sortBlockSlice = (items: T[]): T[] => {
+    // Deduplicar legacy rubric/checklist por más reciente cuando NO coexisten con otros tipos del plan diversificado,
+    // preservando todos los instrumentos del bloque diversificado.
+    return [...items].sort((a, b) => {
+      const rankDiff = resolveEvaluationOrderRank(a) - resolveEvaluationOrderRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      const timeDiff = createdAtMs(a) - createdAtMs(b);
+      if (timeDiff !== 0) return timeDiff;
+      return a.id.localeCompare(b.id);
+    });
+  };
+
+  if (blockIndex !== null && blockIndex !== undefined) {
+    const legacyRubrics = selectExtrasForBlock(
+      evalPool.filter((e) => e.type === 'rubric'),
+      contentJson,
+      blockIndex,
+      'rubric'
+    );
+    const legacyChecklists = selectExtrasForBlock(
+      evalPool.filter((e) => e.type === 'checklist'),
+      contentJson,
+      blockIndex,
+      'checklist'
+    );
+    const blockDiversified = evalPool.filter(
+      (e) => e.type !== 'rubric' && e.type !== 'checklist' && belongsToBlock(e, blockIndex)
+    );
+    const merged = [...legacyRubrics, ...legacyChecklists, ...blockDiversified];
+    const deduped = new Map<string, T>();
+    for (const item of merged) deduped.set(item.id, item);
+    return sortBlockSlice(Array.from(deduped.values()));
+  }
+
+  const combined: T[] = [];
+  const seen = new Set<string>();
+  for (const bIdx of blockList) {
+    const blockItems = selectEvaluationExtrasOrdered(evalPool, contentJson, bIdx);
+    for (const item of blockItems) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        combined.push(item);
+      }
+    }
+  }
+  const leftovers = evalPool
+    .filter((item) => !seen.has(item.id))
+    .sort((a, b) => (a.key_index ?? 999) - (b.key_index ?? 999) || createdAtMs(a) - createdAtMs(b) || a.id.localeCompare(b.id));
+  for (const item of leftovers) {
+    seen.add(item.id);
+    combined.push(item);
+  }
+  return combined;
+}
+
 
 

@@ -575,6 +575,15 @@ function buildPlanDeClase(
     mission.formativeCheckpoint?.reflectionPrompts?.join(' ') ||
     `Reflexión sobre el proceso de aprendizaje de "${missionTopicLabel}".`;
 
+  const diversifiedMicro = workbook.evaluationSection?.diversifiedPlan?.sessionMicroInstruments?.find(
+    (item) => item.sessionNumber === sessionNum
+  );
+  const resolvedInstrumentoEvaluacion = diversifiedMicro
+    ? `${diversifiedMicro.instrumentName} (${diversifiedMicro.moment} · ${diversifiedMicro.agent}, ${diversifiedMicro.estimatedMinutes} min) · Evidencia: ${diversifiedMicro.evidenceTarget} · Sesión ${sessionNum}`
+    : sessionFromSeq?.evaluation
+      ? `${sessionFromSeq.evaluation.replace(/\s*·\s*Sesi[oó]n\s*\d+\s*[:.\-–—].*$/i, '').trim()} · Sesión ${sessionNum}`
+      : `Rúbrica de Desempeño y Lista de Cotejo · ${missionTopicLabel} · Sesión ${sessionNum}`;
+
   return {
     numeroSesion: sessionNum,
     duracionMinutos: 50,
@@ -605,9 +614,7 @@ function buildPlanDeClase(
       productoEsperado,
       tiempoMinutos: tiempoCierre,
     },
-    instrumentoEvaluacion: sessionFromSeq?.evaluation
-      ? `${sessionFromSeq.evaluation.replace(/\s*·\s*Sesi[oó]n\s*\d+\s*[:.\-–—].*$/i, '').trim()} · Sesión ${sessionNum}`
-      : `Rúbrica de Desempeño y Lista de Cotejo · ${missionTopicLabel} · Sesión ${sessionNum}`,
+    instrumentoEvaluacion: resolvedInstrumentoEvaluacion,
   };
 }
 

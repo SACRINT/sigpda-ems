@@ -4,8 +4,10 @@ import { generateDocx, generateSecuenciaDocx } from '@/lib/docx-generator';
 import { buildCombinedExtraDocx } from '@/lib/docx-helpers';
 import { mergeCompiledExtrasPdf } from '@/lib/pdf-extra-renderer';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
-import { selectAllExtrasCombined, selectExtrasForBlock } from '@/lib/planning-extras-for-block';
-import { resolveCurricularBlocks } from '@/lib/curricular-blocks';
+import {
+  selectAllExtrasCombined,
+  selectEvaluationExtrasOrdered,
+} from '@/lib/planning-extras-for-block';
 import { getAllBlockWorkbooks } from '@/lib/db';
 import {
   buildSacrintDeck,
@@ -50,38 +52,7 @@ async function mergeExtraPdfs(
 }
 
 function evaluationExtras(extras: ExtraRow[], content: GeneratedPlanningContent | null): ExtraRow[] {
-  const blocks = resolveCurricularBlocks(content);
-  const blockList = blocks && blocks.length > 0
-    ? blocks
-    : [{ blockIndex: 0 }, { blockIndex: 1 }, { blockIndex: 2 }];
-  const combined: ExtraRow[] = [];
-
-  for (const block of blockList) {
-    combined.push(
-      ...selectExtrasForBlock(extras.filter((item) => item.type === 'rubric'), content, block.blockIndex, 'rubric'),
-      ...selectExtrasForBlock(extras.filter((item) => item.type === 'checklist'), content, block.blockIndex, 'checklist'),
-      ...extras
-        .filter((item) =>
-          ['scale', 'observation_guide', 'portfolio', 'exam'].includes(item.type) ||
-          item.type.startsWith('evaluation') ||
-          item.type.startsWith('instrument')
-        )
-        .filter((item) => item.key_index === block.blockIndex)
-    );
-  }
-
-  const seen = new Set(combined.map((item) => item.id));
-  for (const item of extras) {
-    if (seen.has(item.id)) continue;
-    if (
-      ['rubric', 'checklist', 'scale', 'observation_guide', 'portfolio', 'exam'].includes(item.type) ||
-      item.type.startsWith('evaluation') ||
-      item.type.startsWith('instrument')
-    ) {
-      combined.push(item);
-    }
-  }
-  return combined;
+  return selectEvaluationExtrasOrdered(extras, content);
 }
 
 function workbookEntries(workbooks: Record<string, { current?: ActiveWorkTextbook }>) {

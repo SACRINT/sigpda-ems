@@ -3,6 +3,7 @@ import type {
   DocenteOverride,
   ProductoIntegrador,
 } from '@/lib/curriculum-evidence-engine';
+import type { PlanningExtraType } from '@/lib/planning-extras-types';
 
 export type PlanningStatus = 'draft' | 'generated' | 'downloaded';
 
@@ -358,7 +359,7 @@ export interface CreatePlanningInput {
 export interface PlanningExtra {
   id: string;
   planningId: string;
-  type: 'rubric' | 'checklist' | 'material' | 'lesson_plan' | 'practice_guide' | 'teacher_guide' | 'visual' | 'evaluation';
+  type: PlanningExtraType;
   title: string;
   keyIndex: number | null;
   contentText: string;

@@ -672,29 +672,57 @@ export async function processGenerationJob(
       );
     }
 
-    // 1. Persistir el workbook en la planeación (idempotente por jobId y protegido por leaseId)
-    const saveResult = await saveBlockWorkbook(job.planning_id, job.block_index, workbook, jobId, leaseId);
-    if (!saveResult.success) {
-      throw new Error(`Fallo al persistir workbook: ${saveResult.error || 'error de concurrencia'}`);
-    }
-
-    // 2. Cascada automática de materiales derivados a planning_extras (verificando lease)
-    const { cascadeBlockMaterials } = await import('@/lib/guide-engine/cascade-block-materials');
-    const cascadeResult = await cascadeBlockMaterials(job.planning_id, job.block_index, workbook, job.teacher_id, {
-      jobId,
-      leaseId,
-      uacName: workbook.coverData?.subjectName || '',
-    });
-    if (
-      !cascadeResult.success ||
-      (cascadeResult.omitted && cascadeResult.omitted.length > 0) ||
-      (cascadeResult.review && !cascadeResult.review.ok)
-    ) {
-      const errorCodes = (cascadeResult.review?.errors ?? []).map((e) => e.code).join(', ');
-      logger.error(
-        `[job-worker] Revisión R1 detectó inconsistencias en materiales del bloque ${job.block_index} (job ${jobId}): ` +
-          `omitidos=[${(cascadeResult.omitted ?? []).join(', ')}], errores=[${errorCodes || cascadeResult.error || 'desconocido'}].`
+    // 1 y 2. Persistencia atómica por bloque cuando hay Evaluación Diversificada PR 5.1;
+    //        en ruta legacy conserva exactamente saveBlockWorkbook + cascadeBlockMaterials.
+    if (workbook.evaluationSection?.diversifiedPlan) {
+      const [{ cascadeBlockMaterials }, { getTransientEvaluationDocuments }] = await Promise.all([
+        import('@/lib/guide-engine/cascade-block-materials'),
+        import('@/lib/guide-engine/evaluation-instrument-generator'),
+      ]);
+      const atomicResult = await cascadeBlockMaterials(
+        job.planning_id,
+        job.block_index,
+        workbook,
+        job.teacher_id,
+        {
+          jobId,
+          leaseId,
+          uacName: workbook.coverData?.subjectName || '',
+          failOnAnyError: true,
+          persistWorkbookAtomically: true,
+          diversifiedEvaluationDocuments: getTransientEvaluationDocuments(workbook),
+        }
       );
+      if (!atomicResult.success || (atomicResult.review && !atomicResult.review.ok)) {
+        const errorCodes = (atomicResult.review?.errors ?? []).map((e) => e.code).join(', ');
+        throw new Error(
+          `[job-worker] Persistencia atómica PR 5.1 abortada en bloque ${job.block_index} (job ${jobId}): ` +
+            `${errorCodes || atomicResult.error || 'error estructural'}`
+        );
+      }
+    } else {
+      const saveResult = await saveBlockWorkbook(job.planning_id, job.block_index, workbook, jobId, leaseId);
+      if (!saveResult.success) {
+        throw new Error(`Fallo al persistir workbook: ${saveResult.error || 'error de concurrencia'}`);
+      }
+
+      const { cascadeBlockMaterials } = await import('@/lib/guide-engine/cascade-block-materials');
+      const cascadeResult = await cascadeBlockMaterials(job.planning_id, job.block_index, workbook, job.teacher_id, {
+        jobId,
+        leaseId,
+        uacName: workbook.coverData?.subjectName || '',
+      });
+      if (
+        !cascadeResult.success ||
+        (cascadeResult.omitted && cascadeResult.omitted.length > 0) ||
+        (cascadeResult.review && !cascadeResult.review.ok)
+      ) {
+        const errorCodes = (cascadeResult.review?.errors ?? []).map((e) => e.code).join(', ');
+        logger.error(
+          `[job-worker] Revisión R1 detectó inconsistencias en materiales del bloque ${job.block_index} (job ${jobId}): ` +
+            `omitidos=[${(cascadeResult.omitted ?? []).join(', ')}], errores=[${errorCodes || cascadeResult.error || 'desconocido'}].`
+        );
+      }
     }
 
     // 3. Marcar el job como completado con fencing de leaseId

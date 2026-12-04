@@ -309,6 +309,57 @@ export interface TieredExerciseLevel {
   exercises: TieredExercise[];
 }
 
+export interface DiversifiedEvaluationInstrumentSpec {
+  id: string;
+  instrumentId: string;
+  instrumentName: string;
+  instrumentShortName: string;
+  extraType: import('@/lib/planning-extras-types').EvaluationExtraType;
+  scope: 'block_summative' | 'mission_formative';
+  missionIndex?: number;
+  missionTitle?: string;
+  sessionNumbers: number[];
+  moment: 'diagnostica' | 'apertura' | 'desarrollo' | 'cierre' | 'sumativa';
+  agent: 'Heteroevaluación' | 'Coevaluación' | 'Autoevaluación';
+  rationale: string;
+  targetEvidence?: string;
+  weightingPercent: number;
+  criteriaCount?: number;
+  title?: string;
+  /** SHA-256 del Markdown renderizado en `planning_extras` (SSoT sin duplicar Markdown aquí). */
+  contentHash?: string;
+}
+
+export interface SessionMicroInstrument {
+  sessionNumber: number;
+  missionIndex: number;
+  phase: 'Apertura' | 'Desarrollo' | 'Cierre';
+  instrumentId: string;
+  instrumentName: string;
+  extraType: import('@/lib/planning-extras-types').EvaluationExtraType;
+  moment: 'diagnostica' | 'apertura' | 'desarrollo' | 'cierre' | 'sumativa';
+  agent: 'Heteroevaluación' | 'Coevaluación' | 'Autoevaluación';
+  estimatedMinutes: number; // 5..10 min
+  evidenceTarget: string;
+  observableItems: string[]; // 3..5 indicadores concretos
+}
+
+export interface BlockEvaluationPlan {
+  version: 'diversified_v1';
+  blockIndex: number;
+  sessionsPerBlock: number;
+  distinctFamiliesCount: number;
+  hasNonRubricNonChecklistInstrument: boolean;
+  blockSummative: DiversifiedEvaluationInstrumentSpec;
+  missionInstruments: DiversifiedEvaluationInstrumentSpec[];
+  sessionMicroInstruments: SessionMicroInstrument[];
+  microCompendiumTitle?: string;
+  microCompendiumHash?: string;
+  /** Hash canónico del conjunto de filas evaluativas en `planning_extras` (verificación SSoT). */
+  renderedExtrasHash?: string;
+  generatedAt: string;
+}
+
 export interface EvaluationSection {
   source: 'reused_from_extras' | 'generated_fresh';
   rubric: EvaluationRubricCriterion[];
@@ -331,6 +382,8 @@ export interface EvaluationSection {
       description: string;
     }[];
   };
+  /** Trazabilidad ligera PR 5.1; el Markdown imprimible completo vive en `planning_extras`. */
+  diversifiedPlan?: BlockEvaluationPlan;
 }
 
 export interface ActiveWorkTextbook {

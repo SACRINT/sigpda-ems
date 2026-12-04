@@ -66,8 +66,24 @@ import {
 } from './planning-content-alignment';
 import { detectFallbackWords, type WriterInput, type WriterOutput, type PlanningActivities } from './writers/writer-contract';
 import { validateBlockCrossContamination } from './cross-contamination-guard';
+import { resolveDiversifiedEvaluationRollout } from './evaluation-rollout';
+import {
+  selectBlockEvaluationPlan,
+  assertValidBlockEvaluationPlan,
+} from './evaluation-plan-selector';
+import {
+  generateDiversifiedEvaluationInstruments,
+  attachTransientEvaluationDocuments,
+} from './evaluation-instrument-generator';
+import {
+  buildSessionMicroInstrumentsAndCompendium,
+  computeEvaluationExtrasHash,
+  type EvaluationExtraDocumentDraft,
+} from './session-micro-instrument-builder';
+import { obtenerInstrumentoPorId } from '@/lib/catalogo-instrumentos';
 import type {
   ActiveWorkTextbook,
+  BlockEvaluationPlan,
   CanonicalSeed,
   GenerationProgressState,
   ProjectSection,
@@ -152,6 +168,8 @@ export interface OrchestratorOptions {
     writerType: WriterOutput['type'],
     rawNarrativeJson: string
   ) => void | Promise<void>;
+  /** Override opcional del rollout de evaluación diversificada (PR 5.1; respeta kill-switch env). */
+  diversifiedEvaluation?: boolean;
 }
 
 /**
@@ -367,6 +385,24 @@ export async function generateBlockWorkTextbook(
     hasExistingExtras: false,
   });
 
+  // ── Fase 3.5 (PR 5.1): Selector determinista pre-writers ($0 IA) ─────────
+  const diversifiedRollout = resolveDiversifiedEvaluationRollout({
+    planningId,
+    teacherId: planning.teacherId,
+    uacName: planning.uacName,
+    explicitOverride: options.diversifiedEvaluation,
+  });
+  const preWriterEvaluationPlan = diversifiedRollout.enabled
+    ? selectBlockEvaluationPlan({
+        blueprint,
+        planning,
+        curriculum: curriculumContext,
+      })
+    : null;
+  const preWriterSummativeCatalog = preWriterEvaluationPlan
+    ? obtenerInstrumentoPorId(preWriterEvaluationPlan.blockSummative.instrumentId)
+    : undefined;
+
   // ── Fase 4: Semilla Canónica (opt-in, solo con semillas auditadas) ─────
   // Por defecto NO se reutilizan semillas: una semilla vieja puede reinyectar
   // contenido contaminado aunque el writer genere el resto del bloque.
@@ -458,6 +494,15 @@ export async function generateBlockWorkTextbook(
     requiredTerms,
     alignmentDirective: options.retryDirectivesByWriter?.[writerType],
     cachedSessionPlans: options.previousPartialSessionPlans?.[writerType],
+    diversifiedEvaluationHint:
+      writerType === 'evaluation' && preWriterEvaluationPlan
+        ? {
+            blockSummativeId: preWriterEvaluationPlan.blockSummative.instrumentId,
+            blockSummativeName: preWriterEvaluationPlan.blockSummative.instrumentName,
+            blockSummativeType: preWriterEvaluationPlan.blockSummative.extraType,
+            dimensiones: preWriterSummativeCatalog?.dimensionesBase ?? [],
+          }
+        : undefined,
     onPartialSessionPlans: options.onPartialSessionPlansCheckpoint
       ? (plans) => options.onPartialSessionPlansCheckpoint!(writerType, plans)
       : undefined,
@@ -1034,6 +1079,66 @@ export async function generateBlockWorkTextbook(
       ? 'v3'
       : 'v2';
 
+  let diversifiedEvaluationDocs: EvaluationExtraDocumentDraft[] = [];
+  let finalizedEvaluationSection: EvaluationSection = evaluationSection;
+
+  if (diversifiedRollout.enabled && preWriterEvaluationPlan) {
+    await notifyProgress({
+      phase: 'validating',
+      currentStep: 'Generando instrumentos diversificados y micro-evaluaciones de sesión...',
+      percent: 96,
+    });
+
+    const isPremiumTeacher =
+      typeof aiProvider.resolveUserIsPremium === 'function'
+        ? await aiProvider.resolveUserIsPremium(planning.teacherId).catch(() => false)
+        : false;
+
+    const generatedInstruments = await generateDiversifiedEvaluationInstruments({
+      plan: preWriterEvaluationPlan,
+      missions,
+      projectSection,
+      evaluationSection,
+      planning,
+      curriculum: curriculumContext,
+      teacherId: planning.teacherId,
+      isPremium: isPremiumTeacher,
+      signal,
+      budgetDeadlineMs,
+    });
+
+    const microResult = buildSessionMicroInstrumentsAndCompendium({
+      plan: generatedInstruments.plan,
+      missions,
+      sessionPlans: allSessionPlans,
+      blockName,
+      uacName: planning.uacName,
+      schoolName: identidadEscolar.schoolName,
+    });
+
+    diversifiedEvaluationDocs = [
+      ...generatedInstruments.documents,
+      microResult.compendiumDocument,
+    ];
+    const renderedExtrasHash = computeEvaluationExtrasHash(diversifiedEvaluationDocs);
+
+    const completeDiversifiedPlan: BlockEvaluationPlan = {
+      ...generatedInstruments.plan,
+      sessionMicroInstruments: microResult.microInstruments,
+      microCompendiumTitle: microResult.compendiumDocument.title,
+      microCompendiumHash: microResult.compendiumDocument.contentHash,
+      renderedExtrasHash,
+      generatedAt: new Date().toISOString(),
+    };
+
+    assertValidBlockEvaluationPlan(completeDiversifiedPlan, budget.sessionsPerBlock, missions.length);
+    finalizedEvaluationSection = {
+      ...evaluationSection,
+      source: 'generated_fresh',
+      diversifiedPlan: completeDiversifiedPlan,
+    };
+  }
+
   const activeWorkTextbook: ActiveWorkTextbook = {
     id: `wtb-${planningId}-b${blockIndex}`,
     planningId,
@@ -1086,7 +1191,7 @@ export async function generateBlockWorkTextbook(
     tableOfContents,
     missions,
     projectSection,
-    evaluationSection,
+    evaluationSection: finalizedEvaluationSection,
   };
 
   activeWorkTextbook.planningAlignment = {
@@ -1104,6 +1209,9 @@ export async function generateBlockWorkTextbook(
     );
   }
   const finalizedWorkbook = sanitizedWorkbook;
+  if (diversifiedEvaluationDocs.length > 0) {
+    attachTransientEvaluationDocuments(finalizedWorkbook, diversifiedEvaluationDocs);
+  }
 
   // ── Fase 10: Persistencia en DB con Versionamiento ─────────────────────
   // Si persistWorkbook es false (ej. ejecutado por el worker con persistencia única), el worker guardará al completar.
@@ -1115,7 +1223,30 @@ export async function generateBlockWorkTextbook(
       );
       finalizedWorkbook.qualityWarning = true;
     }
-    if (jobId) {
+    if (finalizedWorkbook.evaluationSection?.diversifiedPlan) {
+      const { cascadeBlockMaterials } = await import('./cascade-block-materials');
+      const cascadeRes = await cascadeBlockMaterials(
+        planningId,
+        blockIndex,
+        finalizedWorkbook,
+        planning.teacherId,
+        {
+          jobId,
+          leaseId,
+          uacName: planning.uacName,
+          component: planning.component,
+          curriculumName: planning.curriculumName || undefined,
+          failOnAnyError: true,
+          persistWorkbookAtomically: true,
+          diversifiedEvaluationDocuments: diversifiedEvaluationDocs,
+        }
+      );
+      if (!cascadeRes.success) {
+        throw new Error(
+          `[Orchestrator] Persistencia atómica fail-closed abortada en bloque ${blockIndex}: ${cascadeRes.error || 'error desconocido'}`
+        );
+      }
+    } else if (jobId) {
       await saveBlockWorkbook(planningId, blockIndex, finalizedWorkbook, jobId, leaseId);
     } else {
       await saveBlockWorkbook(planningId, blockIndex, finalizedWorkbook);
