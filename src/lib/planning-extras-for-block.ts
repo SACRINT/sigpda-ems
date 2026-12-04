@@ -4,13 +4,14 @@
  *
  * Funciones puras (sin BD) para poder probarlas de forma aislada.
  *
- * Esquemas de `key_index` soportados (nunca se mezclan, para no contaminar bloques):
- *  - CANÓNICO: key_index ∈ {0,1,2,null} → es el índice de bloque. Coincidencia exacta.
- *  - HEREDADO: aparece algún key_index > 2 → es el índice de actividad/progresión;
- *    se asigna al bloque cuyo `activityIndices` lo contiene.
+ * Esquemas de `key_index` soportados (resolución por extra sin contaminar pools mixtos):
+ *  - CANÓNICO (`key_index ∈ {0, 1, 2}`): coincidencia exacta con `blockIndex` (a menos que TODO el pool
+ *    represente un esquema denso 0..N-1 heredado por actividad con todas las actividades presentes).
+ *  - HEREDADO (`key_index > 2`): se asigna al bloque cuyo `activityIndices` lo contiene,
+ *    con fallback defensivo a `resolveBlockNumber` si `contentJson` no define actividades.
  */
 
-import { resolveCurricularBlocks, resolveBlockNumber } from '@/lib/curricular-blocks';
+import { resolveCurricularBlocks, resolveBlockNumber, type CurricularBlock } from '@/lib/curricular-blocks';
 import { isEvaluationExtraType } from '@/lib/planning-extras-types';
 import { isStructuredVisualPayload } from '@/lib/materials/material-tokens';
 import type { GeneratedPlanningContent } from '@/types/planning';
@@ -44,6 +45,72 @@ function createdAtMs(extra: BlockExtraLike): number {
   return Number.isFinite(t) ? t : 0;
 }
 
+function isDenseLegacyActivityPool(
+  extras: readonly Pick<BlockExtraLike, 'key_index'>[],
+  blocks: readonly CurricularBlock[]
+): boolean {
+  if (blocks.length === 0) return false;
+  const totalActivityIndices = blocks.reduce((acc, b) => acc + b.activityIndices.length, 0);
+  if (totalActivityIndices <= 3) return false;
+  const presentKeys = new Set<number>();
+  for (const e of extras) {
+    if (e.key_index !== null && e.key_index !== undefined) {
+      presentKeys.add(e.key_index);
+    }
+  }
+  return blocks.every(
+    (b) =>
+      b.activityIndices.length > 0 &&
+      b.activityIndices.every((idx) => presentKeys.has(idx))
+  );
+}
+
+function matchesBlockExtraKey(
+  extra: Pick<BlockExtraLike, 'key_index'>,
+  targetBlockIndex: number,
+  block: { activityIndices: number[] } | undefined,
+  options: { denseLegacyActivityMode?: boolean; allowResolveBlockNumberFallback?: boolean } = {}
+): boolean {
+  const key = extra.key_index;
+  if (key === null || key === undefined) return false;
+
+  if (options.denseLegacyActivityMode && block && block.activityIndices.length > 0) {
+    return block.activityIndices.includes(key);
+  }
+
+  // Canónico {0, 1, 2}: match exacto contra blockIndex incluso en pools mixtos con > 2.
+  if (key >= 0 && key <= 2) {
+    return key === targetBlockIndex;
+  }
+
+  // Heredado (> 2): resolver vía activityIndices del bloque si están definidos.
+  if (block && block.activityIndices.length > 0) {
+    return block.activityIndices.includes(key);
+  }
+
+  // Fallback defensivo cuando contentJson no provee actividades mapeadas.
+  if (options.allowResolveBlockNumberFallback) {
+    const resolved = resolveBlockNumber(key);
+    return resolved !== null && resolved - 1 === targetBlockIndex;
+  }
+  return false;
+}
+
+function selectRawExtrasForBlock<T extends BlockExtraLike>(
+  ofType: T[],
+  blocks: readonly CurricularBlock[],
+  blockIndex: number
+): T[] {
+  const block = blocks.find((b) => b.blockIndex === blockIndex);
+  const denseLegacyActivityMode = isDenseLegacyActivityPool(ofType, blocks);
+  return ofType.filter((e) =>
+    matchesBlockExtraKey(e, blockIndex, block, {
+      denseLegacyActivityMode,
+      allowResolveBlockNumberFallback: true,
+    })
+  );
+}
+
 /**
  * Devuelve los extras que pertenecen al bloque indicado, sin duplicados.
  * Para `lesson_plan`: una sola entrada por número de sesión (la más reciente)
@@ -57,17 +124,7 @@ export function selectExtrasForBlock<T extends BlockExtraLike>(
 ): T[] {
   const ofType = allExtras.filter((e) => isNotQuarantinedExtra(e) && e.type === type);
   const blocks = resolveCurricularBlocks(contentJson);
-  const block = blocks.find((b) => b.blockIndex === blockIndex);
-
-  const hasLegacyKeys = ofType.some((e) => e.key_index !== null && e.key_index > 2);
-
-  let belonging: T[];
-  if (hasLegacyKeys && block) {
-    const activityIndices = new Set(block.activityIndices);
-    belonging = ofType.filter((e) => e.key_index !== null && activityIndices.has(e.key_index));
-  } else {
-    belonging = ofType.filter((e) => e.key_index === blockIndex);
-  }
+  const belonging = selectRawExtrasForBlock(ofType, blocks, blockIndex);
 
   // Deduplicar por id
   const byId = new Map<string, T>();
@@ -124,14 +181,7 @@ export function selectAllExtrasCombined<T extends BlockExtraLike>(
 
   if (blocks && blocks.length > 0) {
     for (const block of blocks) {
-      const hasLegacyKeys = ofType.some((e) => e.key_index !== null && e.key_index > 2);
-      let belonging: T[];
-      if (hasLegacyKeys) {
-        const activityIndices = new Set(block.activityIndices);
-        belonging = ofType.filter((e) => e.key_index !== null && activityIndices.has(e.key_index));
-      } else {
-        belonging = ofType.filter((e) => e.key_index === block.blockIndex);
-      }
+      const belonging = selectRawExtrasForBlock(ofType, blocks, block.blockIndex);
       for (const b of belonging) {
         processedBlockExtraIds.add(b.id);
       }
@@ -250,18 +300,11 @@ function resolveEvaluationOrderRank(extra: Pick<BlockExtraLike, 'type' | 'title'
 function belongsToBlock(
   extra: BlockExtraLike,
   targetBlockIndex: number,
-  block: { activityIndices: number[] } | undefined,
-  hasLegacyKeys: boolean
+  block: { activityIndices: number[] } | undefined
 ): boolean {
-  if (hasLegacyKeys && block) {
-    return extra.key_index !== null && block.activityIndices.includes(extra.key_index);
-  }
-  if (extra.key_index === targetBlockIndex) return true;
-  if (extra.key_index !== null && extra.key_index !== undefined) {
-    const resolved = resolveBlockNumber(extra.key_index);
-    if (resolved !== null && resolved - 1 === targetBlockIndex) return true;
-  }
-  return false;
+  return matchesBlockExtraKey(extra, targetBlockIndex, block, {
+    allowResolveBlockNumberFallback: true,
+  });
 }
 
 /**
@@ -269,8 +312,8 @@ function belongsToBlock(
  * para `07_Instrumentos` (bloque específico o compilado semestral), excluyendo payloads visuales JSON
  * y registros puestos en cuarentena por tipo desconocido, y conservando el orden canónico:
  * Sumativo de bloque -> Misión 1..N -> Micro-instrumentos.
- * Nota: PR 5.1 persiste siempre `key_index` canónico en `{0, 1, 2}`; cuando existen extras
- * heredados con `key_index > 2`, `belongsToBlock` resuelve por `activityIndices` igual que `selectExtrasForBlock`.
+ * Nota: cada extra se resuelve individualmente (`0..2` exacto por bloque, `> 2` por `activityIndices`
+ * con fallback a `resolveBlockNumber`), permitiendo convivir en pools mixtos sin descartar canónicos.
  */
 export function selectEvaluationExtrasOrdered<T extends BlockExtraLike>(
   allExtras: T[],
@@ -316,15 +359,12 @@ export function selectEvaluationExtrasOrdered<T extends BlockExtraLike>(
       blockIndex,
       'checklist'
     );
-    const hasLegacyDiversifiedKeys = evalPool.some(
-      (e) => e.key_index !== null && e.key_index > 2
-    );
     const targetBlock = blocks.find((b) => b.blockIndex === blockIndex);
     const blockDiversified = evalPool.filter(
       (e) =>
         e.type !== 'rubric' &&
         e.type !== 'checklist' &&
-        belongsToBlock(e, blockIndex, targetBlock, hasLegacyDiversifiedKeys)
+        belongsToBlock(e, blockIndex, targetBlock)
     );
     const merged = [...legacyRubrics, ...legacyChecklists, ...blockDiversified];
     const deduped = new Map<string, T>();

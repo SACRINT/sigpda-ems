@@ -33,6 +33,10 @@ import { GET as GET_COMBINED_PDF } from '@/app/api/pdf/extra/combined/route';
 import { GET as GET_COMBINED_DOCX } from '@/app/api/docx/extra/combined/route';
 import { reviewCombinedExtrasBeforeExport } from '@/lib/guide-engine/combined-extras-review';
 import { computeEvaluationExtrasHash } from '@/lib/guide-engine/session-micro-instrument-builder';
+import {
+  selectEvaluationExtrasOrdered,
+  selectExtrasForBlock,
+} from '@/lib/planning-extras-for-block';
 import type { GeneratedPlanningContent } from '@/types/planning';
 
 const planningId = '11111111-1111-4111-8111-111111111111';
@@ -454,6 +458,247 @@ describe('Combined PDF/DOCX evaluation S7 fail-closed para bloques con 0 extras'
     });
     expect(
       missingFromB2Audit.errors.some((e) => e.code === 'S7_MISSING_PERSISTED_MATERIAL')
+    ).toBe(true);
+  });
+
+  it('P1-fix: pools mixtos (canónico 0..2 + heredado > 2) no descartan extras canónicos por bloque ni en S7', async () => {
+    const content6 = {
+      sectionIV: {
+        activities: [
+          { name: 'Progresión 1' },
+          { name: 'Progresión 2' },
+          { name: 'Progresión 3' },
+          { name: 'Progresión 4' },
+          { name: 'Progresión 5' },
+          { name: 'Progresión 6' },
+        ],
+      },
+    } as unknown as GeneratedPlanningContent;
+
+    // 1. Repro selectEvaluationExtrasOrdered: canon-b1 (exam, key_index=1) + legacy-rubric (rubric, key_index=5) -> B1 recibe canon-b1
+    const mixedEval = selectEvaluationExtrasOrdered(
+      [
+        {
+          id: 'canon-b1',
+          type: 'exam',
+          title: 'Evaluación Sumativa — Examen Bloque II',
+          key_index: 1,
+          content_text: 'Examen sumativo Bloque II',
+        },
+        {
+          id: 'legacy-rubric',
+          type: 'rubric',
+          title: 'Rúbrica heredada Bloque III',
+          key_index: 5,
+          content_text: 'Rúbrica Bloque III',
+        },
+      ],
+      content6,
+      1
+    );
+    expect(mixedEval.map((e) => e.id)).toEqual(['canon-b1']);
+
+    // 2. Repro selectExtrasForBlock con mismo tipo ('rubric'): rubric key=1 + rubric key=5 -> B1 recibe rubric-b1 y B2 recibe rubric-b2
+    const mixedRubrics = [
+      {
+        id: 'rubric-b1-canon',
+        type: 'rubric',
+        title: 'Rúbrica canónica Bloque II',
+        key_index: 1,
+        content_text: 'Criterios B2',
+      },
+      {
+        id: 'rubric-b2-legacy',
+        type: 'rubric',
+        title: 'Rúbrica heredada Bloque III',
+        key_index: 5,
+        content_text: 'Criterios B3',
+      },
+    ];
+    expect(selectExtrasForBlock(mixedRubrics, content6, 1, 'rubric').map((e) => e.id)).toEqual([
+      'rubric-b1-canon',
+    ]);
+    expect(selectExtrasForBlock(mixedRubrics, content6, 2, 'rubric').map((e) => e.id)).toEqual([
+      'rubric-b2-legacy',
+    ]);
+
+    // 3. Auditoría S7 combinada con Bloque 1 canónico (key_index=1) + Bloque 2 heredado (key_index=4,5) sin perder Bloque 1
+    const b1Docs = [
+      {
+        extraType: 'exam',
+        title: 'Evaluación Sumativa — Examen Bloque II',
+        contentText:
+          'Evaluación sumativa auténtica de Bloque II con criterios observables e instrumentos completos para superar el mínimo de extensión.'.repeat(
+            2
+          ),
+      },
+      {
+        extraType: 'bitacora',
+        title: 'Misión 1 — Bitácora Bloque II',
+        contentText:
+          'Bitácora de registro de Bloque II con hipótesis, desarrollo, evidencias verificables y conclusiones completas para S7.'.repeat(
+            2
+          ),
+      },
+      {
+        extraType: 'exit_ticket',
+        title: 'Micro-Instrumentos Formativos de Sesión — Bloque II',
+        contentText:
+          'Compendio de micro-instrumentos de sesión para verificar avance conceptual y reflexión metacognitiva en cada sesión del Bloque II.'.repeat(
+            2
+          ),
+      },
+    ];
+    const b2Docs = [
+      {
+        extraType: 'rubric',
+        title: 'Evaluación Sumativa — Rúbrica Bloque III',
+        contentText:
+          'Rúbrica sumativa heredada de Bloque III con criterios ponderados y niveles de desempeño completos para superar validación S7.'.repeat(
+            2
+          ),
+      },
+      {
+        extraType: 'checklist',
+        title: 'Misión 1 — Lista de Cotejo Bloque III',
+        contentText:
+          'Lista de cotejo de Bloque III con indicadores observables, verificación de equipo y evidencia de desempeño del estudiante.'.repeat(
+            2
+          ),
+      },
+      {
+        extraType: 'exit_ticket',
+        title: 'Micro-Instrumentos Formativos de Sesión — Bloque III',
+        contentText:
+          'Compendio de micro-instrumentos de Bloque III con reactivos de verificación rápida al cierre de cada sesión del corte.'.repeat(
+            2
+          ),
+      },
+    ];
+    const makeValidWorkbookForS7 = (
+      bIdx: number,
+      docs: Array<{ extraType: string; title: string; contentText: string }>
+    ) => {
+      const base = makeWorkbookWithDiversifiedPlan(bIdx);
+      return {
+        ...base,
+        missions: [
+          {
+            missionIndex: 1,
+            title: `Misión 1 — Análisis Químico Comunitario Bloque ${bIdx + 1}`,
+            coveredSessions: [1, 2, 3],
+            sessionTopic: 'Estequiometría aplicada al análisis escolar de agua',
+            sessionFocus: 'Cálculo molar y protocolo de muestreo comunitario PAEC',
+            phenomenonHook: {
+              story: 'Muestreo de calidad del agua en cisterna escolar comunitaria.',
+              detonatingQuestion: '¿Cómo determinar la concentración molar de solutos en la muestra?',
+            },
+            conceptZero: {
+              physicalAnalogy: 'Preparación de disolución estándar para calibración de laboratorio.',
+              coreExplanation: 'La concentración molar relaciona cantidad de sustancia con volumen en litros.',
+            },
+            iDoSection: {
+              stepByStepDemo: 'Demostración de pesaje en balanza analítica y aforo a matraz volumétrico.',
+            },
+            weDoSection: {
+              guidedPractice: 'Medición por equipos con diluciones seriadas y registro experimental.',
+              workbookElements: [],
+            },
+            sessionPlans: [],
+          },
+        ],
+        evaluationSection: {
+          ...base.evaluationSection,
+          rubric: [
+            {
+              criterion: 'Aplica estequiometría y análisis de muestras de agua escolar en Química I',
+              weightPercent: 50,
+              levels: [
+                { levelName: 'Excelente' as const, points: 10, descriptor: 'Realiza cálculos molares exactos y fundamenta su interpretación con evidencias del laboratorio comunitario.' },
+                { levelName: 'Bueno' as const, points: 8, descriptor: 'Realiza cálculos molares correctos con apoyo parcial en la interpretación comunitaria.' },
+                { levelName: 'Suficiente' as const, points: 6, descriptor: 'Resuelve procedimientos básicos con omisiones menores de unidades.' },
+                { levelName: 'Requiere Apoyo' as const, points: 4, descriptor: 'Presenta dificultades para plantear relaciones estequiométricas básicas.' },
+              ],
+            },
+            {
+              criterion: 'Documenta hallazgos y normas de seguridad NOM en bitácora experimental de equipo',
+              weightPercent: 50,
+              levels: [
+                { levelName: 'Excelente' as const, points: 10, descriptor: 'Registra mediciones trazables, EPP completo y conclusiones argumentadas en equipo.' },
+                { levelName: 'Bueno' as const, points: 8, descriptor: 'Registra la mayoría de las mediciones y normas de seguridad establecidas.' },
+                { levelName: 'Suficiente' as const, points: 6, descriptor: 'Registra resultados elementales sin contraste completo con hipótesis.' },
+                { levelName: 'Requiere Apoyo' as const, points: 4, descriptor: 'Registro incompleto que omite condiciones de seguridad básicas.' },
+              ],
+            },
+          ],
+          checklist: [
+            { item: 'Verifica equipo de protección personal (bata, lentes y guantes) antes de manipular reactivos escolares.', category: 'Seguridad NOM' },
+            { item: 'Entrega bitácora experimental del bloque con registros de pH, masa molar y balance de materia completo.', category: 'Evidencia de producto' },
+          ],
+          diversifiedPlan: {
+            ...base.evaluationSection.diversifiedPlan!,
+            renderedExtrasHash: computeEvaluationExtrasHash(docs),
+          },
+        },
+      };
+    };
+    const wbB1 = makeValidWorkbookForS7(1, b1Docs);
+    const wbB2 = makeValidWorkbookForS7(2, b2Docs);
+
+    const mixedAudit = await reviewCombinedExtrasBeforeExport({
+      planningId,
+      planning: {
+        uac_name: 'Química I',
+        component: 'fundamental',
+        curriculum_name: 'MCCEMS',
+        content_json: content6,
+        workbooks_json: {
+          block_1: { version: 1, current: wbB1 },
+          block_2: { version: 1, current: wbB2 },
+        },
+      },
+      cleanType: 'evaluation',
+      isEvaluationType: true,
+      blockIndex: null,
+      allExtras: [
+        { id: 'b1-sum', type: 'exam', title: b1Docs[0].title, key_index: 1, content_text: b1Docs[0].contentText },
+        { id: 'b1-m1', type: 'bitacora', title: b1Docs[1].title, key_index: 1, content_text: b1Docs[1].contentText },
+        { id: 'b1-micro', type: 'exit_ticket', title: b1Docs[2].title, key_index: 1, content_text: b1Docs[2].contentText },
+        { id: 'b2-sum', type: 'rubric', title: b2Docs[0].title, key_index: 4, content_text: b2Docs[0].contentText },
+        { id: 'b2-m1', type: 'checklist', title: b2Docs[1].title, key_index: 5, content_text: b2Docs[1].contentText },
+        { id: 'b2-micro', type: 'exit_ticket', title: b2Docs[2].title, key_index: 5, content_text: b2Docs[2].contentText },
+      ],
+      getBlockWorkbook: async () => null,
+    });
+    expect(mixedAudit.errors).toEqual([]);
+
+    // Si falta el instrumento sumativo canónico (key_index=1) de Bloque 1 pero Bloque 2 (4/5) está completo, S7 debe bloquear con error real
+    const missingMixedAudit = await reviewCombinedExtrasBeforeExport({
+      planningId,
+      planning: {
+        uac_name: 'Química I',
+        component: 'fundamental',
+        curriculum_name: 'MCCEMS',
+        content_json: content6,
+        workbooks_json: {
+          block_1: { version: 1, current: wbB1 },
+          block_2: { version: 1, current: wbB2 },
+        },
+      },
+      cleanType: 'evaluation',
+      isEvaluationType: true,
+      blockIndex: null,
+      allExtras: [
+        { id: 'b1-m1', type: 'bitacora', title: b1Docs[1].title, key_index: 1, content_text: b1Docs[1].contentText },
+        { id: 'b1-micro', type: 'exit_ticket', title: b1Docs[2].title, key_index: 1, content_text: b1Docs[2].contentText },
+        { id: 'b2-sum', type: 'rubric', title: b2Docs[0].title, key_index: 4, content_text: b2Docs[0].contentText },
+        { id: 'b2-m1', type: 'checklist', title: b2Docs[1].title, key_index: 5, content_text: b2Docs[1].contentText },
+        { id: 'b2-micro', type: 'exit_ticket', title: b2Docs[2].title, key_index: 5, content_text: b2Docs[2].contentText },
+      ],
+      getBlockWorkbook: async () => null,
+    });
+    expect(
+      missingMixedAudit.errors.some((e) => e.code === 'S7_MISSING_PERSISTED_MATERIAL')
     ).toBe(true);
   });
 });
