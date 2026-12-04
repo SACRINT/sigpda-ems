@@ -1,15 +1,21 @@
 /**
  * combined-extras-review.ts — Auditoría R1/S7 compartida para rutas combinadas PDF y DOCX.
- * Verifica también bloques con `evaluationSection.diversifiedPlan` que tengan 0 extras persistidos.
+ * Verifica también bloques con `evaluationSection.diversifiedPlan` que tengan 0 extras persistidos,
+ * usando la misma resolución de bloques (incluyendo `activityIndices` para `key_index > 2`)
+ * que los selectores de descarga y evitando auditar bloques legacy sin extras ni `diversifiedPlan`.
  */
 
-import { resolveBlockNumber, resolveCurricularBlocks } from '@/lib/curricular-blocks';
+import { resolveCurricularBlocks } from '@/lib/curricular-blocks';
 import {
   mapExtraTypeToMaterialType,
   reviewBlockMaterials,
   type MaterialType,
   type ReviewIssue,
 } from '@/lib/guide-engine/material-review';
+import {
+  selectEvaluationExtrasOrdered,
+  selectExtrasForBlock,
+} from '@/lib/planning-extras-for-block';
 import type { GeneratedPlanningContent, SecuenciaBloque } from '@/types/planning';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
 
@@ -46,12 +52,6 @@ export interface ReviewCombinedExtrasResult {
   warnings: ReviewIssue[];
 }
 
-function normalizeExtraBlockIndex(rawIdx: number | null | undefined): number | null {
-  if (rawIdx === null || rawIdx === undefined) return null;
-  const resolved = resolveBlockNumber(rawIdx);
-  return resolved !== null ? resolved - 1 : rawIdx;
-}
-
 function extractWorkbookFromPlanningJson(
   workbooksJson: unknown,
   blockIdx: number
@@ -69,6 +69,11 @@ export async function reviewCombinedExtrasBeforeExport(
   const { planningId, planning, cleanType, isEvaluationType, blockIndex, allExtras, getBlockWorkbook } =
     input;
 
+  if (!isEvaluationType && allExtras.length === 0) {
+    return { errors: [], warnings: [] };
+  }
+
+  const contentJson = (planning.content_json ?? null) as GeneratedPlanningContent | null;
   const mTypesToCheck: MaterialType[] = isEvaluationType
     ? ['rubric', 'checklist']
     : [mapExtraTypeToMaterialType(cleanType)];
@@ -77,34 +82,23 @@ export async function reviewCombinedExtrasBeforeExport(
   if (blockIndex !== null) {
     candidateIndices.add(blockIndex);
   } else {
-    for (const ex of allExtras) {
-      const idx = normalizeExtraBlockIndex(ex.key_index);
-      if (typeof idx === 'number' && idx >= 0 && idx <= 2) {
-        candidateIndices.add(idx);
+    const curricularBlocks = resolveCurricularBlocks(contentJson);
+    for (const blk of curricularBlocks) {
+      if (blk.blockIndex >= 0 && blk.blockIndex <= 2) {
+        candidateIndices.add(blk.blockIndex);
       }
     }
-    if (isEvaluationType) {
-      const curricularBlocks = resolveCurricularBlocks(
-        (planning.content_json ?? null) as GeneratedPlanningContent | null
-      );
-      for (const blk of curricularBlocks) {
-        if (blk.blockIndex >= 0 && blk.blockIndex <= 2) {
-          candidateIndices.add(blk.blockIndex);
+    if (planning.workbooks_json && typeof planning.workbooks_json === 'object') {
+      for (const key of Object.keys(planning.workbooks_json as Record<string, unknown>)) {
+        const match = /^block_(\d+)$/.exec(key);
+        if (match) {
+          const idx = Number.parseInt(match[1], 10);
+          if (idx >= 0 && idx <= 2) candidateIndices.add(idx);
         }
       }
-      if (planning.workbooks_json && typeof planning.workbooks_json === 'object') {
-        for (const key of Object.keys(planning.workbooks_json as Record<string, unknown>)) {
-          const match = /^block_(\d+)$/.exec(key);
-          if (match) {
-            const idx = Number.parseInt(match[1], 10);
-            if (idx >= 0 && idx <= 2) candidateIndices.add(idx);
-          }
-        }
-      }
-      //Fallback defensivo si planning.workbooks_json no viene poblado (p. ej. mocks mínimos)
-      for (const idx of [0, 1, 2]) {
-        candidateIndices.add(idx);
-      }
+    }
+    for (const idx of [0, 1, 2]) {
+      candidateIndices.add(idx);
     }
   }
 
@@ -113,19 +107,24 @@ export async function reviewCombinedExtrasBeforeExport(
   const warnings: ReviewIssue[] = [];
 
   for (const bIdx of blockIndicesToCheck) {
+    const blockExtras =
+      blockIndex !== null
+        ? allExtras
+        : isEvaluationType
+          ? selectEvaluationExtrasOrdered(allExtras, contentJson, bIdx)
+          : selectExtrasForBlock(allExtras, contentJson, bIdx, cleanType);
+
     const workbook =
       extractWorkbookFromPlanningJson(planning.workbooks_json, bIdx) ??
       (await getBlockWorkbook(planningId, bIdx));
     if (!workbook) continue;
 
-    // Cuando un bloque con diversifiedPlan tiene 0 extras en `allExtras`, `blockExtras` será `[]`
-    // y S7 reportará `S7_MISSING_PERSISTED_MATERIAL` en vez de omitir el bloque silenciosamente.
-    if (!isEvaluationType && allExtras.length === 0) continue;
-
-    const blockExtras =
-      blockIndex !== null
-        ? allExtras
-        : allExtras.filter((ex) => normalizeExtraBlockIndex(ex.key_index) === bIdx);
+    // P2: En compilado/combinado solo auditar bloques que tengan extras en la exportación
+    // o un plan diversificado activo (cuyo 0-extras sí debe disparar S7 fail-closed).
+    const hasDiversifiedPlan = Boolean(workbook.evaluationSection?.diversifiedPlan);
+    const shouldAuditBlock =
+      blockExtras.length > 0 || (isEvaluationType && hasDiversifiedPlan);
+    if (!shouldAuditBlock) continue;
 
     const rawSeq = planning.sequence_json as Record<string | number, SecuenciaBloque> | undefined;
     const blockSeq = rawSeq?.[bIdx] ?? rawSeq?.[String(bIdx)] ?? null;

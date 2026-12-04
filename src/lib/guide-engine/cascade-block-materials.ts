@@ -89,6 +89,8 @@ async function executePersistencePlan(
   }
 
   const steps = buildSteps(db as unknown as QueryFn);
+  // Nota: sin db.transaction() (fallback secuencial en tests legacy), el Paso 0 con guard aborta antes de DELETE/INSERT,
+  // pero un guard final no revierte mutaciones previas; la atomicidad transaccional completa recae en db.transaction() de Neon HTTP.
   for (let idx = 0; idx < steps.length; idx++) {
     const res = await steps[idx]();
     if (options.hasWorkbookGuard && idx === 0 && Array.isArray(res) && res.length === 0) {
@@ -770,12 +772,13 @@ export async function cascadeBlockMaterials(
           RETURNING id
         `);
       } else if (hasWorkbookGuard && preparedWorkbook) {
-        // Retry idempotente (alreadyPersistedForJob=true) sin sequence_json: verificar guard como Paso 0 antes de mutar extras
+        // Retry idempotente (alreadyPersistedForJob=true) sin sequence_json: verificar guard con FOR UPDATE como Paso 0 antes de mutar extras
         steps.push(() => exec`
           SELECT id FROM plannings
           WHERE id = ${planningId}::uuid
             AND COALESCE(workbooks_json->${guardBlockKey}->>'lastWriteToken', '') = ${guardWriteToken}
             AND COALESCE((workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
+          FOR UPDATE
         `);
       } else if (syncedBlockSeq) {
         steps.push(() => exec`

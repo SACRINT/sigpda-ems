@@ -112,10 +112,14 @@ async function main() {
     txOpen = true;
     await client.query(innerSql);
 
+    const expectedSet = new Set(EXPECTED_21_TYPES);
     const updated = await readConstraintState(client);
     const missingAfter = EXPECTED_21_TYPES.filter((t) => !updated.types.includes(t));
-    if (missingAfter.length > 0 || updated.types.length !== 21) {
-      throw new Error(`Constraint tras DDL inválido: encontrados ${updated.types.length} tipos; faltan [${missingAfter.join(', ')}]`);
+    const unexpectedAfter = updated.types.filter((t) => !expectedSet.has(t));
+    if (missingAfter.length > 0 || unexpectedAfter.length > 0 || updated.types.length !== EXPECTED_21_TYPES.length) {
+      throw new Error(
+        `Constraint tras DDL inválido: encontrados ${updated.types.length} tipos; faltan [${missingAfter.join(', ')}]; sobran [${unexpectedAfter.join(', ')}]`
+      );
     }
 
     if (isTestRollback) {
@@ -158,8 +162,14 @@ async function main() {
       if (rowCountAfter !== rowCountBefore) {
         throw new Error(`Rollback inconsistente: rowCountBefore=${rowCountBefore} !== rowCountAfter=${rowCountAfter}`);
       }
-      if (afterRollback.types.length !== before.types.length) {
-        throw new Error(`Rollback inconsistente: typesBefore=${before.types.length} !== typesAfter=${afterRollback.types.length}`);
+      const beforeSet = new Set(before.types);
+      const afterSet = new Set(afterRollback.types);
+      const rollbackSetMatches =
+        beforeSet.size === afterSet.size && [...beforeSet].every((t) => afterSet.has(t));
+      if (!rollbackSetMatches) {
+        throw new Error(
+          `Rollback inconsistente en set de tipos: before=[${before.types.join(', ')}] !== after=[${afterRollback.types.join(', ')}]`
+        );
       }
       console.log('✅ ROLLBACK OK · Constraint y filas preservados sin cambios en Neon:', {
         validTypesTested: EXPECTED_21_TYPES.length,
@@ -174,6 +184,13 @@ async function main() {
     await client.query('COMMIT');
     txOpen = false;
     const afterCommit = await readConstraintState(client);
+    const commitMissing = EXPECTED_21_TYPES.filter((t) => !afterCommit.types.includes(t));
+    const commitExtra = afterCommit.types.filter((t) => !expectedSet.has(t));
+    if (commitMissing.length > 0 || commitExtra.length > 0) {
+      throw new Error(
+        `Constraint tras COMMIT no coincide 1:1 con 21 tipos: faltan [${commitMissing.join(', ')}]; sobran [${commitExtra.join(', ')}]`
+      );
+    }
     console.log('✅ MIGRACIÓN APLICADA Y VERIFICADA:', {
       typesCount: afterCommit.types.length,
       types: afterCommit.types,

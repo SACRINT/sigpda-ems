@@ -17,6 +17,7 @@ import {
 } from '@/lib/guide-engine/session-micro-instrument-builder';
 import { extractMaterialsFromWorkbook } from '@/lib/guide-engine/material-extractor';
 import { buildBlockSequenceFromWorkbook } from '@/lib/planning/workbook-sequence-sync';
+import * as workbookSequenceSync from '@/lib/planning/workbook-sequence-sync';
 import { reviewBlockMaterials } from '@/lib/guide-engine/material-review';
 import { reviewCombinedExtrasBeforeExport } from '@/lib/guide-engine/combined-extras-review';
 import {
@@ -857,7 +858,7 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
             workbooks_json: {
               block_0: {
                 version: 4,
-                jobId: retryJobId,
+                lastJobId: retryJobId,
                 lastWriteToken: retryToken,
                 current: { ...workbook, version: 4 },
               },
@@ -886,6 +887,9 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
     });
     expect(retryTxConflict.success).toBe(false);
     expect(retryTxConflict.error).toContain('0 filas');
+    expect(retryTxQueries[0]).not.toContain('SET workbooks_json');
+    expect(retryTxQueries[0]).toContain('SET sequence_json');
+    expect(retryTxQueries[0]).toContain('lastWriteToken');
     const retryMutations = retryTxQueries.filter(
       (q) => q.includes('DELETE FROM planning_extras') || q.includes('INSERT INTO planning_extras')
     );
@@ -921,7 +925,7 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
               workbooks_json: {
                 block_0: {
                   version: 4,
-                  jobId: retryJobId,
+                  lastJobId: retryJobId,
                   lastWriteToken: retryToken,
                   current: { ...workbook, version: 4 },
                 },
@@ -939,11 +943,73 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
       diversifiedEvaluationDocuments: allEvalDocs,
     });
     expect(retrySeqConflict.success).toBe(false);
+    expect(retrySeqQueries.some((q) => q.includes('SET workbooks_json'))).toBe(false);
     expect(
       retrySeqQueries.some(
         (q) => q.includes('DELETE FROM planning_extras') || q.includes('INSERT INTO planning_extras')
       )
     ).toBe(false);
+
+    // P1 (Reauditoría): retry con alreadyPersistedForJob = true SIN syncedBlockSeq usa SELECT ... FOR UPDATE en Paso 0
+    const seqSyncSpy = vi
+      .spyOn(workbookSequenceSync, 'buildBlockSequenceFromWorkbook')
+      .mockReturnValueOnce({
+        blockIndex: 0,
+        blockName: workbook.blockName,
+        hours: 0,
+        sessions: [],
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      });
+    const noSeqTxQueries: string[] = [];
+    mockSqlFn.mockImplementation(async (strings: TemplateStringsArray) => {
+      const joined = strings.join(' ? ');
+      if (joined.includes('FROM plannings')) {
+        return [
+          {
+            uac_name: planning.uacName,
+            component: planning.component,
+            curriculum_name: planning.curriculumName,
+            sequence_json: { 0: syncedSeq },
+            content_json: null,
+            extracted_data: null,
+            workbooks_json: {
+              block_0: {
+                version: 4,
+                lastJobId: retryJobId,
+                lastWriteToken: retryToken,
+                current: { ...workbook, version: 4 },
+              },
+            },
+          },
+        ];
+      }
+      return [];
+    });
+    (mockSqlFn as unknown as { transaction: unknown }).transaction = vi.fn(
+      async (build: (exec: typeof mockSqlFn) => Promise<unknown>[]) => {
+        const exec = ((strings: TemplateStringsArray) => {
+          const joined = strings.join(' ? ');
+          noSeqTxQueries.push(joined);
+          return Promise.resolve([]); // Simula lock liberado tras mutación concurrente: 0 filas en SELECT ... FOR UPDATE
+        }) as unknown as typeof mockSqlFn;
+        return Promise.all(build(exec));
+      }
+    );
+    const noSeqConflict = await cascadeBlockMaterials(planning.id, 0, workbook, planning.teacherId, {
+      jobId: retryJobId,
+      failOnAnyError: true,
+      persistWorkbookAtomically: true,
+      diversifiedEvaluationDocuments: allEvalDocs,
+    });
+    seqSyncSpy.mockRestore();
+    expect(noSeqConflict.success).toBe(false);
+    expect(noSeqConflict.error).toContain('0 filas');
+    expect(noSeqTxQueries.length).toBeGreaterThan(1);
+    expect(noSeqTxQueries[0]).not.toContain('UPDATE plannings');
+    expect(noSeqTxQueries[0]).toContain('SELECT id FROM plannings');
+    expect(noSeqTxQueries[0]).toContain('FOR UPDATE');
+    expect(noSeqTxQueries[0]).toContain('lastWriteToken');
+    expect(noSeqTxQueries[noSeqTxQueries.length - 1]).toContain('WORKBOOK_VERSION_CONFLICT');
 
     // S7 vivo en descarga scoped (checkFullBlockPersistence:false + checkDiversifiedEvaluationSuite:true)
     const tamperedDocs = [...allEvalDocs];

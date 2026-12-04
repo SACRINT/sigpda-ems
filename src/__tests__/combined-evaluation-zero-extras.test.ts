@@ -31,6 +31,8 @@ vi.mock('@/lib/logger', () => ({
 
 import { GET as GET_COMBINED_PDF } from '@/app/api/pdf/extra/combined/route';
 import { GET as GET_COMBINED_DOCX } from '@/app/api/docx/extra/combined/route';
+import { reviewCombinedExtrasBeforeExport } from '@/lib/guide-engine/combined-extras-review';
+import type { GeneratedPlanningContent } from '@/types/planning';
 
 const planningId = '11111111-1111-4111-8111-111111111111';
 const teacherId = '22222222-2222-4222-8222-222222222222';
@@ -186,7 +188,7 @@ describe('Combined PDF/DOCX evaluation S7 fail-closed para bloques con 0 extras'
     expect(docxBody.issues.some((i) => i.code === 'S7_MISSING_PERSISTED_MATERIAL')).toBe(true);
   });
 
-  it('preserva HTTP 404 para planeaciones legacy sin diversifiedPlan ni extras', async () => {
+  it('preserva HTTP 404 para planeaciones legacy sin diversifiedPlan ni extras (con y sin workbook)', async () => {
     mockGetPlanningById.mockResolvedValue({
       id: planningId,
       teacher_id: teacherId,
@@ -211,5 +213,128 @@ describe('Combined PDF/DOCX evaluation S7 fail-closed para bloques con 0 extras'
       new NextRequest(`http://localhost/api/docx/extra/combined?planningId=${planningId}&type=evaluation`)
     );
     expect(docxRes.status).toBe(404);
+
+    // P2: Con workbook legacy SIN diversifiedPlan y SIN extras también debe responder 404 (no 422 espurio)
+    const baseWb = makeWorkbookWithDiversifiedPlan(0);
+    const legacyWorkbookWithoutDiversifiedPlan = {
+      ...baseWb,
+      evaluationSection: {
+        source: 'generated_fresh' as const,
+        rubric: [],
+        checklist: [],
+        criticalThinkingQuiz: [],
+        metacognitiveReflection: { prompts: [] },
+      },
+    };
+    mockGetPlanningById.mockResolvedValue({
+      id: planningId,
+      teacher_id: teacherId,
+      uac_name: 'Química I',
+      semester: 2,
+      component: 'fundamental',
+      curriculum_name: 'MCCEMS',
+      extracted_data: null,
+      content_json: null,
+      sequence_json: {},
+      workbooks_json: { block_0: { version: 1, current: legacyWorkbookWithoutDiversifiedPlan } },
+    });
+    mockGetBlockWorkbook.mockImplementation(async (_id: string, idx: number) =>
+      idx === 0 ? legacyWorkbookWithoutDiversifiedPlan : null
+    );
+
+    const legacyPdfRes = await GET_COMBINED_PDF(
+      new NextRequest(`http://localhost/api/pdf/extra/combined?planningId=${planningId}&type=evaluation&blockIndex=0`)
+    );
+    expect(legacyPdfRes.status).toBe(404);
+
+    const legacyDocxRes = await GET_COMBINED_DOCX(
+      new NextRequest(`http://localhost/api/docx/extra/combined?planningId=${planningId}&type=evaluation`)
+    );
+    expect(legacyDocxRes.status).toBe(404);
+  });
+
+  it('P2: compilado omite bloques legacy sin extras ni diversifiedPlan y resuelve key_index > 2 por activityIndices', async () => {
+    const legacyWb1 = {
+      ...makeWorkbookWithDiversifiedPlan(1),
+      evaluationSection: {
+        source: 'generated_fresh' as const,
+        rubric: [],
+        checklist: [],
+        criticalThinkingQuiz: [],
+        metacognitiveReflection: { prompts: [] },
+      },
+    };
+    const wb0Clean = {
+      ...makeWorkbookWithDiversifiedPlan(0),
+      missions: [],
+      evaluationSection: {
+        source: 'generated_fresh' as const,
+        rubric: [
+          {
+            criterion: 'Rúbrica Química I',
+            weightPercent: 100,
+            levels: [
+              { levelName: 'Excelente' as const, points: 10, descriptor: 'Excelente' },
+              { levelName: 'Bueno' as const, points: 8, descriptor: 'Bueno' },
+              { levelName: 'Suficiente' as const, points: 6, descriptor: 'Suficiente' },
+              { levelName: 'Requiere Apoyo' as const, points: 4, descriptor: 'Apoyo' },
+            ],
+          },
+        ],
+        checklist: [{ item: 'Cumple práctica', category: 'General' }],
+        criticalThinkingQuiz: [],
+        metacognitiveReflection: { prompts: ['Reflexión'] },
+      },
+    };
+    const legacyWb2WithRubric = {
+      ...wb0Clean,
+      id: 'wtb-b2',
+      blockIndex: 2,
+      blockName: 'Bloque III',
+    };
+
+    const contentWithLegacyActivities = {
+      sectionIV: {
+        activities: [
+          { name: 'Progresión 1' },
+          { name: 'Progresión 2' },
+          { name: 'Progresión 3' },
+          { name: 'Progresión 4' },
+          { name: 'Progresión 5' },
+          { name: 'Progresión 6' },
+        ],
+      },
+    } as unknown as GeneratedPlanningContent;
+
+    const auditRes = await reviewCombinedExtrasBeforeExport({
+      planningId,
+      planning: {
+        uac_name: 'Química I',
+        component: 'fundamental',
+        curriculum_name: 'MCCEMS',
+        content_json: contentWithLegacyActivities,
+        workbooks_json: {
+          block_1: { version: 1, current: legacyWb1 },
+          block_2: { version: 1, current: legacyWb2WithRubric },
+        },
+      },
+      cleanType: 'lesson_plan',
+      isEvaluationType: false,
+      blockIndex: null,
+      allExtras: [
+        {
+          id: 'legacy-lp-b2',
+          type: 'lesson_plan',
+          title: 'Sesión 1: Enlace químico',
+          key_index: 5, // key_index heredado > 2 mapeado por activityIndices al Bloque 2
+          content_text:
+            'Fase de Apertura: encuadre de Química I. Fase de Desarrollo: análisis experimental guiado. Fase de Cierre: recapitulación con producto esperado y evaluación formativa completa para cumplir el mínimo de caracteres requerido por el revisor.'.repeat(2),
+        },
+      ],
+      getBlockWorkbook: async () => null,
+    });
+
+    // Bloque 1 legacy (sin extras y sin diversifiedPlan) no provoca 422 espurio; key_index=5 cae al Bloque 2 sin falso S7
+    expect(auditRes.errors.filter((e) => e.code === 'S7_MISSING_PERSISTED_MATERIAL')).toEqual([]);
   });
 });

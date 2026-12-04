@@ -158,9 +158,12 @@ export async function buildAulaPackageZip(
     warnings.push('La secuencia didáctica aún no está generada.');
   }
 
+  // Filtro defensivo: nunca empaquetar filas con tipos desconocidos puestos en cuarentena
+  const activeExtras = extras.filter((item) => !item.rawTypeQuarantined);
+
   // 3. Planes de clase
   const lessonPlans = selectAllExtrasCombined(
-    extras.filter((item) => item.type === 'lesson_plan'),
+    activeExtras.filter((item) => item.type === 'lesson_plan'),
     content,
     'lesson_plan'
   );
@@ -182,7 +185,7 @@ export async function buildAulaPackageZip(
 
   // 4. Solucionario docente
   const teacherGuides = selectAllExtrasCombined(
-    extras.filter((item) => item.type === 'teacher_guide'),
+    activeExtras.filter((item) => item.type === 'teacher_guide'),
     content,
     'teacher_guide'
   );
@@ -202,7 +205,7 @@ export async function buildAulaPackageZip(
 
   // 5. Fichas de trabajo / guías de práctica
   const practiceGuides = selectAllExtrasCombined(
-    extras.filter((item) => item.type === 'practice_guide'),
+    activeExtras.filter((item) => item.type === 'practice_guide'),
     content,
     'practice_guide'
   );
@@ -247,7 +250,7 @@ export async function buildAulaPackageZip(
   }
 
   // 7. Instrumentos de evaluación
-  const evaluations = evaluationExtras(extras, content);
+  const evaluations = evaluationExtras(activeExtras, content);
   if (evaluations.length > 0) {
     const evalPdf = await mergeExtraPdfs(evaluations, brandingCtx, 'INSTRUMENTOS DE EVALUACIÓN COMPILADOS');
     if (evalPdf) zip.file(`07_Instrumentos_${subjectCode}.pdf`, evalPdf);
