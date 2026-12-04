@@ -66,7 +66,7 @@ type QueryPromise = ReturnType<QueryFn>;
 async function executePersistencePlan(
   db: NeonQueryFunction<false, false>,
   buildSteps: (exec: QueryFn) => Array<() => QueryPromise>,
-  options: { hasAtomicWorkbookUpdate: boolean }
+  options: { hasWorkbookGuard: boolean }
 ): Promise<void> {
   const transactional = db as unknown as {
     transaction?: (fn: (exec: QueryFn) => QueryPromise[]) => Promise<unknown>;
@@ -76,13 +76,13 @@ async function executePersistencePlan(
       buildSteps(exec).map((runStep) => runStep())
     );
     if (
-      options.hasAtomicWorkbookUpdate &&
+      options.hasWorkbookGuard &&
       Array.isArray(results) &&
       Array.isArray(results[0]) &&
       results[0].length === 0
     ) {
       throw new Error(
-        '[cascadeBlockMaterials] Conflicto de versión al persistir workbooks_json (UPDATE afectó 0 filas).'
+        '[cascadeBlockMaterials] Conflicto de versión al persistir workbooks_json (UPDATE/guard afectó 0 filas).'
       );
     }
     return;
@@ -91,7 +91,7 @@ async function executePersistencePlan(
   const steps = buildSteps(db as unknown as QueryFn);
   for (let idx = 0; idx < steps.length; idx++) {
     const res = await steps[idx]();
-    if (options.hasAtomicWorkbookUpdate && idx === 0 && Array.isArray(res) && res.length === 0) {
+    if (options.hasWorkbookGuard && idx === 0 && Array.isArray(res) && res.length === 0) {
       throw new Error(
         '[cascadeBlockMaterials] Conflicto de versión al persistir workbooks_json (0 filas afectadas; DELETE/INSERT cancelados).'
       );
@@ -699,7 +699,8 @@ export async function cascadeBlockMaterials(
       ? prepareNextBlockWorkbookEntry(dbWorkbooksJson, blockIndex, workbook, options.jobId)
       : null;
 
-    const shouldUpdateWorkbook = Boolean(preparedWorkbook && !preparedWorkbook.alreadyPersistedForJob);
+    const hasWorkbookGuard = Boolean(preparedWorkbook);
+    const hasAtomicWorkbookUpdate = Boolean(preparedWorkbook && !preparedWorkbook.alreadyPersistedForJob);
 
     // 2.6 Persistir el bloque en una transacción atómica con guarda por writeToken/versión
     await assertLeaseValid('persist');
@@ -710,7 +711,7 @@ export async function cascadeBlockMaterials(
       const guardWriteToken = preparedWorkbook?.writeToken ?? '';
       const guardNewVersion = preparedWorkbook?.newVersion ?? 0;
 
-      if (shouldUpdateWorkbook && preparedWorkbook && syncedBlockSeq) {
+      if (hasAtomicWorkbookUpdate && preparedWorkbook && syncedBlockSeq) {
         steps.push(() => exec`
           UPDATE plannings
           SET workbooks_json = jsonb_set(
@@ -734,7 +735,7 @@ export async function cascadeBlockMaterials(
             )
           RETURNING id
         `);
-      } else if (shouldUpdateWorkbook && preparedWorkbook) {
+      } else if (hasAtomicWorkbookUpdate && preparedWorkbook) {
         steps.push(() => exec`
           UPDATE plannings
           SET workbooks_json = jsonb_set(
@@ -752,6 +753,30 @@ export async function cascadeBlockMaterials(
             )
           RETURNING id
         `);
+      } else if (hasWorkbookGuard && preparedWorkbook && syncedBlockSeq) {
+        // Retry idempotente (alreadyPersistedForJob=true): actualizar sequence_json solo si versión y writeToken siguen vigentes
+        steps.push(() => exec`
+          UPDATE plannings
+          SET sequence_json = jsonb_set(
+            COALESCE(sequence_json, '{}'::jsonb),
+            ARRAY[${String(blockIndex)}],
+            ${JSON.stringify(syncedBlockSeq)}::jsonb,
+            true
+          ),
+          updated_at = NOW()
+          WHERE id = ${planningId}::uuid
+            AND COALESCE(workbooks_json->${guardBlockKey}->>'lastWriteToken', '') = ${guardWriteToken}
+            AND COALESCE((workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
+          RETURNING id
+        `);
+      } else if (hasWorkbookGuard && preparedWorkbook) {
+        // Retry idempotente (alreadyPersistedForJob=true) sin sequence_json: verificar guard como Paso 0 antes de mutar extras
+        steps.push(() => exec`
+          SELECT id FROM plannings
+          WHERE id = ${planningId}::uuid
+            AND COALESCE(workbooks_json->${guardBlockKey}->>'lastWriteToken', '') = ${guardWriteToken}
+            AND COALESCE((workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
+        `);
       } else if (syncedBlockSeq) {
         steps.push(() => exec`
           UPDATE plannings
@@ -768,7 +793,7 @@ export async function cascadeBlockMaterials(
 
       for (const deletion of persistencePlan.deletes) {
         if (deletion.kind === 'types') {
-          if (shouldUpdateWorkbook) {
+          if (hasWorkbookGuard) {
             steps.push(() => exec`
               DELETE FROM planning_extras
               WHERE planning_id = ${planningId}::uuid
@@ -777,7 +802,7 @@ export async function cascadeBlockMaterials(
                 AND EXISTS (
                   SELECT 1 FROM plannings p_guard
                   WHERE p_guard.id = ${planningId}::uuid
-                    AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                    AND COALESCE(p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken', '') = ${guardWriteToken}
                     AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
                 )
             `);
@@ -790,7 +815,7 @@ export async function cascadeBlockMaterials(
             `);
           }
         } else if (deletion.kind === 'material_non_visual') {
-          if (shouldUpdateWorkbook) {
+          if (hasWorkbookGuard) {
             steps.push(() => exec`
               DELETE FROM planning_extras
               WHERE planning_id = ${planningId}::uuid
@@ -800,7 +825,7 @@ export async function cascadeBlockMaterials(
                 AND EXISTS (
                   SELECT 1 FROM plannings p_guard
                   WHERE p_guard.id = ${planningId}::uuid
-                    AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                    AND COALESCE(p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken', '') = ${guardWriteToken}
                     AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
                 )
             `);
@@ -815,7 +840,7 @@ export async function cascadeBlockMaterials(
           }
         } else {
           for (const missionNumber of deletion.missionNumbers) {
-            if (shouldUpdateWorkbook) {
+            if (hasWorkbookGuard) {
               steps.push(() => exec`
                 DELETE FROM planning_extras
                 WHERE planning_id = ${planningId}::uuid
@@ -825,7 +850,7 @@ export async function cascadeBlockMaterials(
                   AND EXISTS (
                     SELECT 1 FROM plannings p_guard
                     WHERE p_guard.id = ${planningId}::uuid
-                      AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                      AND COALESCE(p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken', '') = ${guardWriteToken}
                       AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
                   )
               `);
@@ -843,7 +868,7 @@ export async function cascadeBlockMaterials(
       }
 
       for (const insert of persistencePlan.inserts) {
-        if (shouldUpdateWorkbook) {
+        if (hasWorkbookGuard) {
           steps.push(() => exec`
             INSERT INTO planning_extras (
               planning_id,
@@ -863,7 +888,7 @@ export async function cascadeBlockMaterials(
             WHERE EXISTS (
               SELECT 1 FROM plannings p_guard
               WHERE p_guard.id = ${planningId}::uuid
-                AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                AND COALESCE(p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken', '') = ${guardWriteToken}
                 AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
             )
           `);
@@ -888,13 +913,13 @@ export async function cascadeBlockMaterials(
         }
       }
 
-      if (shouldUpdateWorkbook) {
+      if (hasWorkbookGuard) {
         steps.push(() => exec`
           SELECT CASE
             WHEN EXISTS (
               SELECT 1 FROM plannings p_guard
               WHERE p_guard.id = ${planningId}::uuid
-                AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                AND COALESCE(p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken', '') = ${guardWriteToken}
                 AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
             ) THEN 1
             ELSE ('WORKBOOK_VERSION_CONFLICT:' || ${guardBlockKey})::int
@@ -906,13 +931,13 @@ export async function cascadeBlockMaterials(
     };
 
     const hasPersistenceWork =
-      shouldUpdateWorkbook ||
+      hasAtomicWorkbookUpdate ||
       Boolean(syncedBlockSeq) ||
       persistencePlan.deletes.length > 0 ||
       persistencePlan.inserts.length > 0;
     if (hasPersistenceWork) {
       await executePersistencePlan(db, buildSteps, {
-        hasAtomicWorkbookUpdate: shouldUpdateWorkbook,
+        hasWorkbookGuard,
       });
     }
 

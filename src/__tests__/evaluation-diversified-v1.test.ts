@@ -18,7 +18,13 @@ import {
 import { extractMaterialsFromWorkbook } from '@/lib/guide-engine/material-extractor';
 import { buildBlockSequenceFromWorkbook } from '@/lib/planning/workbook-sequence-sync';
 import { reviewBlockMaterials } from '@/lib/guide-engine/material-review';
-import { selectEvaluationExtrasOrdered } from '@/lib/planning-extras-for-block';
+import { reviewCombinedExtrasBeforeExport } from '@/lib/guide-engine/combined-extras-review';
+import {
+  isNotQuarantinedExtra,
+  selectAllExtrasCombined,
+  selectEvaluationExtrasOrdered,
+  selectExtrasForBlock,
+} from '@/lib/planning-extras-for-block';
 import {
   ALL_PLANNING_EXTRA_TYPES,
   EVALUATION_EXTRA_TYPES,
@@ -833,6 +839,112 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
       seqQueries.some((q) => q.includes('DELETE FROM planning_extras') || q.includes('INSERT INTO planning_extras'))
     ).toBe(false);
 
+    // Bloqueante #2 (Reauditoría): retry con alreadyPersistedForJob = true también blinda DELETE/INSERT + assertion final
+    const retryTxQueries: string[] = [];
+    const retryJobId = 'job-retry-atomic-1';
+    const retryToken = 'tok-job-retry-1';
+    mockSqlFn.mockImplementation(async (strings: TemplateStringsArray) => {
+      const joined = strings.join(' ? ');
+      if (joined.includes('FROM plannings')) {
+        return [
+          {
+            uac_name: planning.uacName,
+            component: planning.component,
+            curriculum_name: planning.curriculumName,
+            sequence_json: null,
+            content_json: null,
+            extracted_data: null,
+            workbooks_json: {
+              block_0: {
+                version: 4,
+                jobId: retryJobId,
+                lastWriteToken: retryToken,
+                current: { ...workbook, version: 4 },
+              },
+            },
+          },
+        ];
+      }
+      return [];
+    });
+    (mockSqlFn as unknown as { transaction: unknown }).transaction = vi.fn(
+      async (build: (exec: typeof mockSqlFn) => Promise<unknown>[]) => {
+        const exec = ((strings: TemplateStringsArray) => {
+          const joined = strings.join(' ? ');
+          retryTxQueries.push(joined);
+          // Otro job cambió lastWriteToken/version después del SELECT inicial -> UPDATE/SELECT Paso 0 afecta 0 filas
+          return Promise.resolve([]);
+        }) as unknown as typeof mockSqlFn;
+        return Promise.all(build(exec));
+      }
+    );
+    const retryTxConflict = await cascadeBlockMaterials(planning.id, 0, workbook, planning.teacherId, {
+      jobId: retryJobId,
+      failOnAnyError: true,
+      persistWorkbookAtomically: true,
+      diversifiedEvaluationDocuments: allEvalDocs,
+    });
+    expect(retryTxConflict.success).toBe(false);
+    expect(retryTxConflict.error).toContain('0 filas');
+    const retryMutations = retryTxQueries.filter(
+      (q) => q.includes('DELETE FROM planning_extras') || q.includes('INSERT INTO planning_extras')
+    );
+    expect(retryMutations.length).toBeGreaterThan(0);
+    expect(
+      retryMutations.every(
+        (q) => q.includes('lastWriteToken') && q.includes('COALESCE') && q.includes('p_guard')
+      )
+    ).toBe(true);
+    expect(retryTxQueries.some((q) => q.includes('WORKBOOK_VERSION_CONFLICT'))).toBe(true);
+
+    // Secuencial con alreadyPersistedForJob = true: Paso 0 con guard retorna [] -> 0 DELETE/INSERT ejecutados
+    delete (mockSqlFn as unknown as { transaction?: unknown }).transaction;
+    const retrySeqQueries: string[] = [];
+    let retrySelectCount = 0;
+    mockSqlFn.mockImplementation(async (strings: TemplateStringsArray) => {
+      const joined = strings.join(' ? ');
+      retrySeqQueries.push(joined);
+      if (joined.includes('SELECT id, uac_name') || joined.includes('sequence_json')) {
+        if (joined.startsWith('\n          UPDATE plannings') || joined.includes('RETURNING id')) {
+          return []; // guard falló tras cambio concurrente de versión/token
+        }
+        retrySelectCount += 1;
+        if (retrySelectCount === 1) {
+          return [
+            {
+              uac_name: planning.uacName,
+              component: planning.component,
+              curriculum_name: planning.curriculumName,
+              sequence_json: null,
+              content_json: null,
+              extracted_data: null,
+              workbooks_json: {
+                block_0: {
+                  version: 4,
+                  jobId: retryJobId,
+                  lastWriteToken: retryToken,
+                  current: { ...workbook, version: 4 },
+                },
+              },
+            },
+          ];
+        }
+      }
+      return [];
+    });
+    const retrySeqConflict = await cascadeBlockMaterials(planning.id, 0, workbook, planning.teacherId, {
+      jobId: retryJobId,
+      failOnAnyError: true,
+      persistWorkbookAtomically: true,
+      diversifiedEvaluationDocuments: allEvalDocs,
+    });
+    expect(retrySeqConflict.success).toBe(false);
+    expect(
+      retrySeqQueries.some(
+        (q) => q.includes('DELETE FROM planning_extras') || q.includes('INSERT INTO planning_extras')
+      )
+    ).toBe(false);
+
     // S7 vivo en descarga scoped (checkFullBlockPersistence:false + checkDiversifiedEvaluationSuite:true)
     const tamperedDocs = [...allEvalDocs];
     tamperedDocs[0] = { ...tamperedDocs[0], contentText: `${tamperedDocs[0].contentText}\n<!-- alterado -->` };
@@ -984,6 +1096,126 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
     expect(ordered[0].id).toBe('doc-sum-0');
     expect(ordered[0].title).toBe('Evaluación Sumativa — Examen de bloque');
     expect(ordered.some((x) => x.id === 'q-99')).toBe(false);
+
+    // Bloqueante #1 (Reauditoría): Misión con "Integrador" en el título y created_at ANTERIOR al sumativo
+    const integradorOrder = selectEvaluationExtrasOrdered(
+      [
+        {
+          id: 'mission-integrador',
+          type: 'case_guide',
+          title: 'Misión 1 — Proyecto Integrador Comunitario',
+          key_index: 0,
+          content_text: 'Misión integradora',
+          created_at: new Date('2026-11-01T10:00:00.000Z'),
+        },
+        {
+          id: 'micro-0',
+          type: 'exit_ticket',
+          title: 'Micro-Instrumentos Formativos de Sesión',
+          key_index: 0,
+          content_text: 'Tickets',
+          created_at: new Date('2026-11-01T09:00:00.000Z'),
+        },
+        {
+          id: 'sum-bloque',
+          type: 'rubric',
+          title: 'Evaluación Sumativa — Defensa del Bloque I',
+          key_index: 0,
+          content_text: 'Sumativo',
+          created_at: new Date('2026-11-02T10:00:00.000Z'),
+        },
+      ],
+      null,
+      0
+    );
+    expect(integradorOrder.map((x) => x.id)).toEqual(['sum-bloque', 'mission-integrador', 'micro-0']);
+
+    // Bloqueante #3 (Helper S7): reviewCombinedExtrasBeforeExport detecta bloque con diversifiedPlan y 0 extras
+    const block0Persisted = dbOrderedInput
+      .filter((d) => !('rawTypeQuarantined' in d))
+      .map((d) => ({ ...d, key_index: 0 }));
+    const block0WorkbookForAudit: ActiveWorkTextbook = {
+      id: 'wtb-b0',
+      planningId: planning.id,
+      blockIndex: 0,
+      blockName: 'Bloque I',
+      version: 1,
+      subsystem: 'bge',
+      targetPages: 30,
+      totalPages: 30,
+      totalWords: 12000,
+      generatedAt: '2026-12-01T00:00:00.000Z',
+      qualityScore: 95,
+      qualityWarning: false,
+      coverData: {
+        title: 'Bloque I',
+        subtitle: 'Subtítulo',
+        subjectName: planning.uacName,
+        semester: planning.semester,
+        blockNumber: 1,
+        teacherName: 'Docente Demo',
+        schoolName: 'Plantel Centro',
+      },
+      tableOfContents: [],
+      missions,
+      projectSection,
+      evaluationSection: {
+        ...dummyEvalSection,
+        diversifiedPlan: {
+          ...plan,
+          renderedExtrasHash: computeEvaluationExtrasHash(gen.documents),
+        },
+      },
+    };
+    const block1PlanWorkbook: ActiveWorkTextbook = {
+      ...block0WorkbookForAudit,
+      id: 'wtb-b1',
+      blockIndex: 1,
+      blockName: 'Bloque II',
+    };
+    const combinedAudit = await reviewCombinedExtrasBeforeExport({
+      planningId: planning.id,
+      planning: {
+        uac_name: planning.uacName,
+        component: planning.component,
+        curriculum_name: planning.curriculumName,
+        workbooks_json: {
+          block_0: { version: 1, current: block0WorkbookForAudit },
+          block_1: { version: 1, current: block1PlanWorkbook },
+        },
+      },
+      cleanType: 'evaluation',
+      isEvaluationType: true,
+      blockIndex: null,
+      allExtras: block0Persisted,
+      getBlockWorkbook: async (_id, bIdx) =>
+        bIdx === 1 ? block1PlanWorkbook : bIdx === 0 ? block0WorkbookForAudit : null,
+    });
+    expect(combinedAudit.errors.some((issue) => issue.code === 'S7_MISSING_PERSISTED_MATERIAL')).toBe(true);
+
+    // No-bloqueante #2: registros cuarentenados excluidos en TODOS los selectores + S7
+    expect(isNotQuarantinedExtra(quarantined)).toBe(false);
+    expect(
+      selectExtrasForBlock(
+        [
+          { id: 'mat-ok', type: 'material', title: 'Material OK', key_index: 0, content_text: 'ok' },
+          quarantined,
+        ],
+        null,
+        0,
+        'material'
+      ).map((x) => x.id)
+    ).toEqual(['mat-ok']);
+    expect(
+      selectAllExtrasCombined(
+        [
+          { id: 'mat-ok', type: 'material', title: 'Material OK', key_index: 0, content_text: 'ok' },
+          quarantined,
+        ],
+        null,
+        'material'
+      ).map((x) => x.id)
+    ).toEqual(['mat-ok']);
   });
 
   it('UI Hub y etiquetas de catálogo soportan instrumentos diversificados y preservan compatibilidad legacy', () => {
@@ -1026,7 +1258,7 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
     );
     expect(legacyHtml).toContain('1 rúbricas · 1 listas');
 
-    // Diversificado PR 5.1 -> cuenta instrumentos + tipos distintos y habilita 07_Instrumentos
+    // Diversificado PR 5.1 (con un extra cuarentenado ignorado) -> cuenta solo los válidos
     const diversifiedHtml = renderToStaticMarkup(
       React.createElement(PlanningDownloadsHub, {
         ...baseProps,
@@ -1035,6 +1267,16 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
           { id: '2', planningId: 'plan-ui-1', type: 'observation_guide', title: 'O1', keyIndex: 0, contentText: 'b', createdAt: new Date() },
           { id: '3', planningId: 'plan-ui-1', type: 'safety_checklist', title: 'S1', keyIndex: 0, contentText: 'c', createdAt: new Date() },
           { id: '4', planningId: 'plan-ui-1', type: 'exit_ticket', title: 'E1', keyIndex: 0, contentText: 'd', createdAt: new Date() },
+          {
+            id: '5',
+            planningId: 'plan-ui-1',
+            type: 'material',
+            rawTypeQuarantined: 'future_unknown',
+            title: 'Q1',
+            keyIndex: 0,
+            contentText: 'x',
+            createdAt: new Date(),
+          },
         ],
       })
     );

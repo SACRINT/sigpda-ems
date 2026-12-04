@@ -64,10 +64,11 @@ export default function PlanningDownloadsHub({
   const hasSequences = Object.keys(sequenceData).length > 0;
   const pdfPkg = buildPlanningPackageSpec(planning.id, planning.uacName, 'pdf');
   const docxPkg = buildPlanningPackageSpec(planning.id, planning.uacName, 'docx');
-  const generatedLessonPlans = extras.filter((ex) => ex.type === 'lesson_plan').length;
-  const generatedGuidesCount = extras.filter((ex) => ex.type === 'teacher_guide').length;
-  const generatedPracticeGuidesCount = extras.filter((ex) => ex.type === 'practice_guide').length;
-  const evaluationExtras = extras.filter((ex) => isEvaluationExtraType(ex.type));
+  const activeExtras = extras.filter((ex) => !ex.rawTypeQuarantined);
+  const generatedLessonPlans = activeExtras.filter((ex) => ex.type === 'lesson_plan').length;
+  const generatedGuidesCount = activeExtras.filter((ex) => ex.type === 'teacher_guide').length;
+  const generatedPracticeGuidesCount = activeExtras.filter((ex) => ex.type === 'practice_guide').length;
+  const evaluationExtras = activeExtras.filter((ex) => isEvaluationExtraType(ex.type));
   const generatedRubricsCount = evaluationExtras.filter((ex) => ex.type === 'rubric').length;
   const generatedChecklistsCount = evaluationExtras.filter((ex) => ex.type === 'checklist').length;
   const hasOnlyLegacyEvaluation =

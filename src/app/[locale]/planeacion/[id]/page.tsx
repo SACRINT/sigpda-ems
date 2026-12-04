@@ -86,15 +86,17 @@ export default async function PlanningDetailPage({
     workbooksJson: planning.workbooks_json || null,
   };
 
-  const extrasTyped: PlanningExtra[] = extras.map((ex) => ({
-    id: ex.id,
-    planningId: ex.planning_id,
-    type: ex.type as PlanningExtra['type'],
-    title: ex.title,
-    keyIndex: ex.key_index,
-    contentText: ex.content_text,
-    createdAt: ex.created_at,
-  }));
+  const extrasTyped: PlanningExtra[] = extras
+    .filter((ex) => !ex.rawTypeQuarantined)
+    .map((ex) => ({
+      id: ex.id,
+      planningId: ex.planning_id,
+      type: ex.type as PlanningExtra['type'],
+      title: ex.title,
+      keyIndex: ex.key_index,
+      contentText: ex.content_text,
+      createdAt: ex.created_at,
+    }));
 
   const isPublishingV2 = featureFlags.isEnabled('PUBLISHING_ENGINE_V2');
   const subStatus = await getSubscriptionStatus(teacher.id, session.user.email);

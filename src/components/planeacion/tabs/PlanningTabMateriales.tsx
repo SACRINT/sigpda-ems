@@ -278,7 +278,7 @@ export default function PlanningTabMateriales({
 
   if (currentSubTab === 'practiceGuides') {
     const practiceGuidesCount = extras.filter(
-      (ex) => ex.type === 'practice_guide' && !isStructuredVisualPayload(ex.contentText)
+      (ex) => !ex.rawTypeQuarantined && ex.type === 'practice_guide' && !isStructuredVisualPayload(ex.contentText)
     ).length;
 
     return (
@@ -681,7 +681,7 @@ export default function PlanningTabMateriales({
             const rubricExtra = findExtra('rubric', block.blockIndex);
             const checklistExtra = findExtra('checklist', block.blockIndex);
             const blockEvaluationExtras = extras.filter(
-              (ex) => ex.keyIndex === block.blockIndex && isEvaluationExtraType(ex.type)
+              (ex) => !ex.rawTypeQuarantined && ex.keyIndex === block.blockIndex && isEvaluationExtraType(ex.type)
             );
             const diversifiedExtras = blockEvaluationExtras.filter(
               (ex) => ex.id !== rubricExtra?.id && ex.id !== checklistExtra?.id
@@ -692,6 +692,7 @@ export default function PlanningTabMateriales({
             const practiceGuideExtra = findExtra('practice_guide', block.blockIndex);
             const guideExtra = findExtra('teacher_guide', block.blockIndex);
             const visualExtras = extras.filter((ex) => {
+              if (ex.rawTypeQuarantined) return false;
               if (ex.type !== 'visual') return false;
               return ex.keyIndex === block.blockIndex;
             });

@@ -360,6 +360,7 @@ export interface PlanningExtra {
   id: string;
   planningId: string;
   type: PlanningExtraType;
+  rawTypeQuarantined?: string;
   title: string;
   keyIndex: number | null;
   contentText: string;

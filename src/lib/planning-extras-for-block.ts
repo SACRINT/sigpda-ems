@@ -22,6 +22,12 @@ export interface BlockExtraLike {
   key_index: number | null;
   content_text: string;
   created_at?: Date | string | null;
+  rawTypeQuarantined?: string;
+}
+
+/** Excluye extras puestos en cuarentena al normalizar tipos históricos/desconocidos. */
+export function isNotQuarantinedExtra(extra: Pick<BlockExtraLike, 'rawTypeQuarantined'>): boolean {
+  return !extra.rawTypeQuarantined;
 }
 
 /** Extrae el número de sesión ("Sesión 12") del título o del inicio del contenido. */
@@ -49,7 +55,7 @@ export function selectExtrasForBlock<T extends BlockExtraLike>(
   blockIndex: number,
   type: string
 ): T[] {
-  const ofType = allExtras.filter((e) => e.type === type);
+  const ofType = allExtras.filter((e) => isNotQuarantinedExtra(e) && e.type === type);
   const blocks = resolveCurricularBlocks(contentJson);
   const block = blocks.find((b) => b.blockIndex === blockIndex);
 
@@ -108,7 +114,7 @@ export function selectAllExtrasCombined<T extends BlockExtraLike>(
   contentJson: GeneratedPlanningContent | null | undefined,
   type: string
 ): T[] {
-  const ofType = allExtras.filter((e) => e.type === type);
+  const ofType = allExtras.filter((e) => isNotQuarantinedExtra(e) && e.type === type);
   if (ofType.length === 0) return [];
 
   const blocks = resolveCurricularBlocks(contentJson);
@@ -219,15 +225,22 @@ export function selectAllExtrasCombined<T extends BlockExtraLike>(
 
 function resolveEvaluationOrderRank(extra: Pick<BlockExtraLike, 'type' | 'title'>): number {
   const title = (extra.title || '').trim();
-  if (/^Evaluaci[oó]n\s+Sumativa\s*[—\-·:]/i.test(title) || /Evaluaci[oó]n\s+Sumativa|Sumativo|Integrador[a]?/i.test(title)) {
+  const leadingMissionMatch = /^Misi[oó]n\s+(\d+)\b/i.exec(title) || /^Misi[oó]n\s+(\d+)/i.exec(title);
+  if (leadingMissionMatch) {
+    return 10 + Number.parseInt(leadingMissionMatch[1], 10);
+  }
+  if (/^Evaluaci[oó]n\s+Sumativa\b/i.test(title)) {
     return 0;
   }
-  const missionMatch = /^Misi[oó]n\s+(\d+)\b/i.exec(title) || /Misi[oó]n\s+(\d+)/i.exec(title);
+  const missionMatch = /Misi[oó]n\s+(\d+)/i.exec(title);
   if (missionMatch) {
     return 10 + Number.parseInt(missionMatch[1], 10);
   }
   if (extra.type === 'exit_ticket' || /^Micro-Instrumentos\b|Micro-Instrumentos/i.test(title)) {
     return 900;
+  }
+  if (/Evaluaci[oó]n\s+Sumativa|Sumativo|Integrador[a]?/i.test(title)) {
+    return 0;
   }
   if (extra.type === 'rubric') return 1;
   if (extra.type === 'checklist') return 2;

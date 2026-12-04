@@ -950,8 +950,12 @@ export function reviewBlockMaterials(input: ReviewBlockMaterialsInput): Material
     }
   }
 
+  const hasDiversifiedSuiteToAudit =
+    Boolean(workbook.evaluationSection?.diversifiedPlan) &&
+    Boolean(input.checkFullBlockPersistence || input.checkDiversifiedEvaluationSuite);
+
   // ── S7 (y S6 para visual_asset): Integridad de planning_extras persistidos ─
-  if (Array.isArray(persistedExtras) && persistedExtras.length > 0) {
+  if (Array.isArray(persistedExtras) && (persistedExtras.length > 0 || hasDiversifiedSuiteToAudit)) {
     const freshByMaterial: Partial<Record<MaterialType, string>> = {
       rubric: extracted.rubricaEvaluacion || extracted.instrumentosEvaluacion || '',
       checklist: extracted.listaCotejo || '',
@@ -970,6 +974,9 @@ export function reviewBlockMaterials(input: ReviewBlockMaterialsInput): Material
     const hasDiversifiedPlan = Boolean(workbook.evaluationSection?.diversifiedPlan);
 
     for (const extra of persistedExtras) {
+      if ((extra as { rawTypeQuarantined?: unknown }).rawTypeQuarantined) {
+        continue;
+      }
       const mType = mapExtraTypeToMaterialType(extra.type, extra.content_text, extra.title);
       countByMaterial.set(mType, (countByMaterial.get(mType) ?? 0) + 1);
       if (isEvaluationExtraType(extra.type)) {

@@ -387,7 +387,18 @@ export async function generateBlockWorkTextbook(
     hasExistingExtras: false,
   });
 
-  const blockGeneratedAt = options.generatedAt || new Date().toISOString();
+  const deterministicPlanTimestamp =
+    options.generatedAt ||
+    (rawPlanning.updated_at instanceof Date
+      ? rawPlanning.updated_at.toISOString()
+      : typeof rawPlanning.updated_at === 'string' && rawPlanning.updated_at
+        ? rawPlanning.updated_at
+        : rawPlanning.updatedAt instanceof Date
+          ? rawPlanning.updatedAt.toISOString()
+          : typeof rawPlanning.updatedAt === 'string' && rawPlanning.updatedAt
+            ? rawPlanning.updatedAt
+            : '1970-01-01T00:00:00.000Z');
+  const workbookGeneratedAt = options.generatedAt || new Date().toISOString();
 
   // ── Fase 3.5 (PR 5.1): Selector determinista pre-writers ($0 IA) ─────────
   const diversifiedRollout = resolveDiversifiedEvaluationRollout({
@@ -401,7 +412,7 @@ export async function generateBlockWorkTextbook(
         blueprint,
         planning,
         curriculum: curriculumContext,
-        generatedAt: blockGeneratedAt,
+        generatedAt: deterministicPlanTimestamp,
       })
     : null;
   const preWriterSummativeCatalog = preWriterEvaluationPlan
@@ -1133,7 +1144,7 @@ export async function generateBlockWorkTextbook(
       microCompendiumTitle: microResult.compendiumDocument.title,
       microCompendiumHash: microResult.compendiumDocument.contentHash,
       renderedExtrasHash,
-      generatedAt: blockGeneratedAt,
+      generatedAt: deterministicPlanTimestamp,
     };
 
     assertValidBlockEvaluationPlan(completeDiversifiedPlan, budget.sessionsPerBlock, missions.length);
@@ -1171,7 +1182,7 @@ export async function generateBlockWorkTextbook(
       aiWords,
       fallbackWords,
     },
-    generatedAt: blockGeneratedAt,
+    generatedAt: workbookGeneratedAt,
     qualityScore: validation.qualityScore,
     qualityWarning:
       validation.qualityWarning ||

@@ -87,6 +87,8 @@ async function main() {
   let txOpen = false;
   try {
     const before = await readConstraintState(client);
+    const countBeforeRes = await client.query(`SELECT COUNT(*)::int AS count FROM public.planning_extras`);
+    const rowCountBefore = Number(countBeforeRes.rows[0]?.count ?? 0);
     const distinctRes = await client.query(
       `SELECT type, COUNT(*)::int AS count FROM public.planning_extras GROUP BY type ORDER BY type`
     );
@@ -98,6 +100,7 @@ async function main() {
       currentTypes: before.types,
       expectedTypesCount: EXPECTED_21_TYPES.length,
       missingTypes: EXPECTED_21_TYPES.filter((t) => !before.types.includes(t)),
+      rowCountBefore,
       existingRowsByType: distinctRes.rows,
     }, null, 2));
 
@@ -150,10 +153,20 @@ async function main() {
       await client.query('ROLLBACK');
       txOpen = false;
       const afterRollback = await readConstraintState(client);
-      console.log('✅ ROLLBACK OK · Constraint preservado sin cambios en Neon:', {
+      const countAfterRes = await client.query(`SELECT COUNT(*)::int AS count FROM public.planning_extras`);
+      const rowCountAfter = Number(countAfterRes.rows[0]?.count ?? -1);
+      if (rowCountAfter !== rowCountBefore) {
+        throw new Error(`Rollback inconsistente: rowCountBefore=${rowCountBefore} !== rowCountAfter=${rowCountAfter}`);
+      }
+      if (afterRollback.types.length !== before.types.length) {
+        throw new Error(`Rollback inconsistente: typesBefore=${before.types.length} !== typesAfter=${afterRollback.types.length}`);
+      }
+      console.log('✅ ROLLBACK OK · Constraint y filas preservados sin cambios en Neon:', {
         validTypesTested: EXPECTED_21_TYPES.length,
         invalidTypeSqlState: invalidSqlState,
         postRollbackTypesCount: afterRollback.types.length,
+        rowCountBefore,
+        rowCountAfter,
       });
       return;
     }

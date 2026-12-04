@@ -38,6 +38,7 @@ import { sanitizeDocFilenameWithBlock, type BrandingContext } from '@/lib/docume
 import { shortSubjectCode } from '@/lib/short-filename';
 import { resolveBlockNumber } from '@/lib/curricular-blocks';
 import {
+  isNotQuarantinedExtra,
   selectExtrasForBlock,
   selectAllExtrasCombined,
   selectEvaluationExtrasOrdered,
@@ -124,7 +125,7 @@ async function handleBulkDocx(request: NextRequest) {
       mode = searchParams.get('mode') || undefined;
     }
 
-    let extras: Array<{ id: string; planning_id: string; type: string; title: string; key_index: number | null; content_text: string }> = [];
+    let extras: Array<{ id: string; planning_id: string; type: string; title: string; key_index: number | null; content_text: string; rawTypeQuarantined?: string }> = [];
     let brandingCtx: BrandingContext | undefined = undefined;
     let zipName = 'Materiales_Educativos_DOCX.zip';
     let planning: Awaited<ReturnType<typeof getPlanningById>> | null = null;
@@ -208,8 +209,10 @@ async function handleBulkDocx(request: NextRequest) {
       return new Response('Parámetros insuficientes (requiere planningId o extraIds)', { status: 400 });
     }
 
-    // Excluir payloads visuales JSON (recursos gráficos almacenados como content_text)
-    extras = extras.filter((item) => !isStructuredVisualPayload(item.content_text));
+    // Excluir registros en cuarentena y payloads visuales JSON (recursos gráficos almacenados como content_text)
+    extras = extras.filter(
+      (item) => isNotQuarantinedExtra(item) && !isStructuredVisualPayload(item.content_text)
+    );
 
     // Si la descarga es por bloque y por tipo (e.g. lesson_plan), aplicar selección determinista y deduplicación
     if (planningId && blockIndex !== null && !isNaN(blockIndex) && type) {
