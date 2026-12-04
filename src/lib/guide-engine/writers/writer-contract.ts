@@ -27,6 +27,7 @@ import type {
   ProjectSection,
   EvaluationSection,
   SessionPlan,
+  SessionProjectPiece,
   SessionQualityAudit,
   SessionVisualSynthesis,
   PracticaItem,
@@ -129,6 +130,14 @@ export interface WriterInput {
     blockSummativeName: string;
     blockSummativeType: string;
     dimensiones: string[];
+  };
+  /** Contexto PR 5.2 (Diseño Inverso `1 -> 3 -> N`) inyectado por `sessionNumber` asignado a este writer. */
+  blockProjectBackbone?: {
+    semesterProjectTitle: string;
+    blockMilestoneTitle: string;
+    blockDeliverableName: string;
+    assemblySummary: string;
+    assignedPieces: SessionProjectPiece[];
   };
   /**
    * Marca de tiempo absoluta (epoch ms) límite del presupuesto editorial del job.

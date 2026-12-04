@@ -1,4 +1,6 @@
 import { sql } from './client';
+import type { SemesterProjectBackbone } from '@/types/work-textbook';
+import { SemesterProjectBackboneSchema } from '@/lib/guide-engine/project-backbone-integrity';
 
 // ─── Planning queries ───────────────────────────────────────────────────────
 
@@ -157,4 +159,88 @@ export async function getAuditResultByPlanningId(planningId: string) {
     LIMIT 1
   `;
   return rows[0] || null;
+}
+
+// ─── PR 5.2: SemesterProjectBackbone SSoT ────────────────────────────────────
+
+/**
+ * Lee el `SemesterProjectBackbone` persistido a nivel planeación semestral (`plannings.project_backbone_json`).
+ * Retorna `null` si aún no existe; lanza error si la columna contiene un payload corrupto.
+ */
+export async function getPlanningProjectBackbone(
+  planningId: string
+): Promise<SemesterProjectBackbone | null> {
+  const client = sql();
+  const rows = await client`
+    SELECT project_backbone_json
+    FROM plannings
+    WHERE id = ${planningId}::uuid
+    LIMIT 1
+  `;
+  const raw = rows[0]?.project_backbone_json;
+  if (!raw) return null;
+
+  const parsed = SemesterProjectBackboneSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(
+      `[plannings] project_backbone_json inválido en planning ${planningId}: ${parsed.error.issues
+        .slice(0, 3)
+        .map((i) => `${i.path.join('.')}: ${i.message}`)
+        .join(' | ')}`
+    );
+  }
+  return parsed.data;
+}
+
+/**
+ * Persiste `project_backbone_json` de forma atómica e idempotente (insert-if-absent por defecto):
+ * si dos bloques compiten al crearse, el ganador se conserva como SSoT y los demás reutilizan
+ * exactamente el backbone persistido en BD sin sobreescribirlo ni divergir entre bloques.
+ */
+export async function savePlanningProjectBackbone(
+  planningId: string,
+  backbone: SemesterProjectBackbone,
+  options: { forceOverwrite?: boolean } = {}
+): Promise<SemesterProjectBackbone> {
+  const validated = SemesterProjectBackboneSchema.parse(backbone);
+  const client = sql();
+  const payload = JSON.stringify(validated);
+
+  if (options.forceOverwrite) {
+    const rows = await client`
+      UPDATE plannings
+      SET project_backbone_json = ${payload}::jsonb,
+          updated_at = NOW()
+      WHERE id = ${planningId}::uuid
+      RETURNING project_backbone_json
+    `;
+    const saved = rows[0]?.project_backbone_json;
+    if (!saved) {
+      throw new Error(`[plannings] No se encontró la planeación ${planningId} al guardar project_backbone_json.`);
+    }
+    return SemesterProjectBackboneSchema.parse(saved);
+  }
+
+  const inserted = await client`
+    UPDATE plannings
+    SET project_backbone_json = ${payload}::jsonb,
+        updated_at = NOW()
+    WHERE id = ${planningId}::uuid
+      AND (
+        project_backbone_json IS NULL
+        OR COALESCE(project_backbone_json->>'version', '') <> 'v1'
+      )
+    RETURNING project_backbone_json
+  `;
+
+  if (inserted[0]?.project_backbone_json) {
+    return SemesterProjectBackboneSchema.parse(inserted[0].project_backbone_json);
+  }
+
+  const existing = await getPlanningProjectBackbone(planningId);
+  if (existing) {
+    return existing;
+  }
+
+  throw new Error(`[plannings] No se pudo persistir ni recuperar project_backbone_json para planning ${planningId}.`);
 }

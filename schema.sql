@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS plannings (
   quality_checks       JSONB DEFAULT NULL,
   quality_content_hash VARCHAR(64) DEFAULT NULL,
   quality_evaluated_at TIMESTAMPTZ DEFAULT NULL,
+  project_backbone_json JSONB DEFAULT NULL,
   created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

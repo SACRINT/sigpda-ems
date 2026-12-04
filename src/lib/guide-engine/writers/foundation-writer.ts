@@ -39,6 +39,7 @@ import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
 import {
   buildCanonicalSessionPlanInstructions,
   buildCanonicalSessionPlanJsonExample,
+  buildProjectBackboneWriterDirective,
 } from './session-prompt-contract';
 import {
   resolveCheckpoint,
@@ -144,11 +145,15 @@ ALINEACION DURA — TERMINOS OBLIGATORIOS DE LA PLANEACION (reproduce su redacci
       'PRECEDENCIA: este Contrato Canónico V3 sustituye cualquier cuota o ejemplo de sessionPlans indicado antes.',
     ].join('\n');
 
+  const backboneDirective = buildProjectBackboneWriterDirective(
+    input.blockProjectBackbone,
+    coveredSessions
+  );
   const systemInstruction = `Eres AUTOR DE LIBRO DE TEXTO para estudiantes de Educación Media Superior en México (estilo Santillana/Pearson), especialista en ${discipline.displayName} y en el modelo de Finlandia (Phenomenon-Based Learning).
 Tu tarea es redactar la primera misión formativa ("Misión 1: Fundamentación e Intuición - Concepto Cero") de un LIBRO PARA EL ESTUDIANTE, NO una guía para el docente: el estudiante debe poder aprender SOLO, leyendo el libro, sin que el maestro esté presente.
 Libro de: "${input.uacName}" (${input.subsystem.toUpperCase()}).
 Enfoque pedagógico: "${approach}".
-${planningAlignmentChunk}
+${planningAlignmentChunk}${backboneDirective}
 
 REGLAS DE VOZ (CRÍTICO — el libro es del ESTUDIANTE):
 - Escribe SIEMPRE en segunda persona dirigida al estudiante ("tú", "vas a aprender", "tu cuaderno", "observa", "analiza").

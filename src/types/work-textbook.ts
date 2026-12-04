@@ -386,6 +386,52 @@ export interface EvaluationSection {
   diversifiedPlan?: BlockEvaluationPlan;
 }
 
+// ─── PR 5.2: Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N) ──────────
+
+export interface SessionProjectPiece {
+  sessionNumber: number;           // 1..sessionsPerBlock (dinámico: 6/12/18/24/30)
+  previousSessionInput: string;    // Contexto inicial PAEC en S1; productDeliverable previo en S2..SN
+  dailyAdvance: string;
+  productDeliverable: string;
+  closingInstrumentId?: string;    // Enlazado 1:1 con PR 5.1 cuando DIVERSIFIED_EVALUATION_V1 está ON
+  achievementCriterion: string;
+  finalArtifactContribution: string;
+}
+
+export interface BlockProjectSlice {
+  blockIndex: 0 | 1 | 2;
+  blockMilestoneTitle: string;
+  blockDeliverableName: string;
+  sessionsPerBlock: number;        // Dinámico: 6, 12, 18, 24 o 30
+  assemblySummary: string;
+  pieces: SessionProjectPiece[];   // Exactamente sessionsPerBlock piezas (1..N)
+}
+
+export interface SemesterProjectBackbone {
+  version: 'v1';
+  planningId: string;
+  contentHash: string;             // Hash SHA-256 determinista del backbone completo
+  semesterProjectTitle: string;
+  paecAlignmentSummary: string;
+  semesterMilestones: [string, string, string];
+  slices: [BlockProjectSlice, BlockProjectSlice, BlockProjectSlice];
+  generatedAt: string;
+}
+
+/**
+ * Puntero liviano guardado dentro de `ActiveWorkTextbook` (`workbooks_json -> block_N`).
+ * Nunca duplica los slices ni la matriz completa de sesiones en `workbooks_json`;
+ * el SSoT semestral vive en `plannings.project_backbone_json`.
+ */
+export interface ProjectBackboneRef {
+  version: 'v1';
+  hash: string;
+  blockIndex: 0 | 1 | 2;
+  semesterProjectTitle: string;
+  blockMilestoneTitle: string;
+  blockDeliverableName: string;
+}
+
 export interface ActiveWorkTextbook {
   id: string;
   planningId: string;
@@ -456,6 +502,8 @@ export interface ActiveWorkTextbook {
   missions: MissionSection[];
   projectSection: ProjectSection;
   evaluationSection: EvaluationSection;
+  /** Puntero liviano SSoT PR 5.2 hacia `plannings.project_backbone_json` (sin duplicación). */
+  projectBackboneRef?: ProjectBackboneRef;
   markdownContent?: string;       // Texto consolidado para renderizadores
 }
 

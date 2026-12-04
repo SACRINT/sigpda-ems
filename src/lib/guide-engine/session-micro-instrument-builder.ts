@@ -20,10 +20,12 @@ import {
 export { computeEvaluationExtrasHash, sha256Utf8 };
 import type {
   BlockEvaluationPlan,
+  BlockProjectSlice,
   DiversifiedEvaluationInstrumentSpec,
   MissionSection,
   SessionMicroInstrument,
   SessionPlan,
+  SessionProjectPiece,
 } from '@/types/work-textbook';
 
 export interface EvaluationExtraDocumentDraft {
@@ -50,8 +52,39 @@ function cleanSnippet(raw: string | undefined | null, fallback: string, maxLen =
 function buildMicroObservableItems(
   micro: SessionMicroInstrument,
   sessionPlan: SessionPlan | undefined,
-  mission: MissionSection | undefined
+  mission: MissionSection | undefined,
+  projectPiece?: SessionProjectPiece
 ): string[] {
+  if (projectPiece) {
+    const entrega = cleanSnippet(projectPiece.productDeliverable, `Pieza de Sesión ${micro.sessionNumber}`, 95);
+    const criterio = cleanSnippet(projectPiece.achievementCriterion, 'Criterio observable del proyecto', 95);
+    const avance = cleanSnippet(projectPiece.dailyAdvance, 'Avance de construcción de la sesión', 95);
+    const aporte = cleanSnippet(
+      projectPiece.finalArtifactContribution,
+      'Integración al artefacto del bloque',
+      95
+    );
+    const items: string[] = [
+      `Ejecuta el avance de proyecto ("${avance}") reutilizando el insumo previo de la cadena.`,
+      `Entrega el producto parcial ("${entrega}") verificando el criterio de logro: "${criterio}".`,
+      `Documenta cómo esta pieza aporta al entregable del bloque ("${aporte}").`,
+    ];
+    if (sessionPlan?.objetivo) {
+      items.push(
+        `Relaciona "${cleanSnippet(sessionPlan.objetivo, 'Meta de sesión', 85)}" con tu avance en el proyecto.`
+      );
+    }
+    const cleaned = items
+      .map((item) => item.trim())
+      .filter((item) => item.length >= 12 && !findPlaceholderToken(item));
+    if (cleaned.length < 3) {
+      throw new Error(
+        `[MicroInstrumentBuilder] La pieza de proyecto en Sesión ${micro.sessionNumber} no produjo al menos 3 reactivos válidos sin placeholders.`
+      );
+    }
+    return cleaned.slice(0, 5);
+  }
+
   if (!sessionPlan) {
     return micro.observableItems.slice(0, 5);
   }
@@ -118,6 +151,8 @@ export interface BuildSessionMicroCompendiumInput {
   blockName: string;
   uacName: string;
   schoolName?: string;
+  /** Slice PR 5.2 opcional: cuando PR 5.1 y PR 5.2 están activos, enlaza 1:1 cada micro-instrumento a su pieza. */
+  projectSlice?: BlockProjectSlice | null;
 }
 
 export interface BuildSessionMicroCompendiumResult {
@@ -127,12 +162,12 @@ export interface BuildSessionMicroCompendiumResult {
 
 /**
  * Construye determinísticamente los `N = sessionsPerBlock` micro-instrumentos anclados a `SessionPlan[]`
- * y renderiza su documento Markdown consolidado (`extraType: 'exit_ticket'`).
+ * (y a `BlockProjectSlice` cuando PR 5.2 está activo) y renderiza su documento Markdown (`extraType: 'exit_ticket'`).
  */
 export function buildSessionMicroInstrumentsAndCompendium(
   input: BuildSessionMicroCompendiumInput
 ): BuildSessionMicroCompendiumResult {
-  const { plan, missions, sessionPlans, blockName, uacName, schoolName = '' } = input;
+  const { plan, missions, sessionPlans, blockName, uacName, schoolName = '', projectSlice } = input;
 
   if (plan.sessionMicroInstruments.length !== plan.sessionsPerBlock) {
     throw new Error(
@@ -152,16 +187,34 @@ export function buildSessionMicroInstrumentsAndCompendium(
     missionByIndex.set(m.missionIndex, m);
   }
 
+  const pieceBySession = new Map<number, SessionProjectPiece>();
+  if (projectSlice) {
+    for (const piece of projectSlice.pieces) {
+      pieceBySession.set(piece.sessionNumber, piece);
+    }
+  }
+
   const enrichedMicros: SessionMicroInstrument[] = plan.sessionMicroInstruments.map((micro) => {
     const sp = planBySession.get(micro.sessionNumber);
     const parentMission = missionByIndex.get(micro.missionIndex);
+    const piece = projectSlice ? pieceBySession.get(micro.sessionNumber) : undefined;
+    if (projectSlice && !piece) {
+      throw new Error(
+        `[MicroInstrumentBuilder] Falta pieza PR 5.2 para Sesión ${micro.sessionNumber} en Bloque ${plan.blockIndex}.`
+      );
+    }
+    if (piece?.closingInstrumentId && piece.closingInstrumentId !== micro.instrumentId) {
+      throw new Error(
+        `[MicroInstrumentBuilder] Desalineación PR 5.1 × PR 5.2 en S${micro.sessionNumber}: closingInstrumentId "${piece.closingInstrumentId}" !== "${micro.instrumentId}".`
+      );
+    }
     const evidenceTarget = cleanSnippet(
-      sp?.productoIntegrador || micro.evidenceTarget,
+      piece?.productDeliverable || sp?.productoIntegrador || micro.evidenceTarget,
       `Evidencia formativa de Sesión ${micro.sessionNumber}`,
       125
     );
     const estimatedMinutes = Math.max(5, Math.min(10, Math.round(micro.estimatedMinutes || 6)));
-    const observableItems = buildMicroObservableItems(micro, sp, parentMission);
+    const observableItems = buildMicroObservableItems(micro, sp, parentMission, piece);
 
     return {
       ...micro,

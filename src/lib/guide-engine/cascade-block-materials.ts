@@ -19,8 +19,11 @@ import {
   EVALUATION_EXTRA_TYPES,
   isEvaluationExtraType,
 } from '@/lib/planning-extras-types';
-import type { ActiveWorkTextbook } from '@/types/work-textbook';
+import type { ActiveWorkTextbook, BlockProjectSlice } from '@/types/work-textbook';
 import type { SecuenciaBloque } from '@/types/planning';
+import { getPlanningProjectBackbone } from '@/lib/db/plannings';
+import { getTransientBlockProjectSlice } from './project-backbone-integrity';
+import { extractBlockProjectSlice } from './project-backbone-agent';
 import {
   extractMaterialsFromWorkbook,
   type BlockCurricularAnchor,
@@ -453,11 +456,32 @@ export async function cascadeBlockMaterials(
     const resolvedComponent = options?.component || dbComponent || '';
     const resolvedCurriculumName = options?.curriculumName || dbCurriculumName || '';
 
+    // 0.9 Recuperar slice de proyecto semestral (WeakMap transitorio o fallback SSoT en DB)
+    let resolvedProjectSlice: BlockProjectSlice | null = getTransientBlockProjectSlice(workbook) ?? null;
+    if (!resolvedProjectSlice && workbook.projectBackboneRef) {
+      try {
+        const backbone = await getPlanningProjectBackbone(planningId);
+        if (backbone) {
+          resolvedProjectSlice = extractBlockProjectSlice(backbone, blockIndex);
+        }
+      } catch (backboneErr) {
+        logger.warn(
+          `[cascadeBlockMaterials] No se pudo recuperar project_backbone_json para ${planningId} bloque ${blockIndex}:`,
+          backboneErr
+        );
+      }
+    }
+
     // 1. Sincronizar canónicamente sequence_json en memoria; la escritura se difiere
     //    a la transacción final para que un gate 422 no mute la planeación.
     let syncedBlockSeq: SecuenciaBloque | null = null;
     try {
-      const candidateSeq = buildBlockSequenceFromWorkbook(workbook, blockIndex, blockTitle);
+      const candidateSeq = buildBlockSequenceFromWorkbook(
+        workbook,
+        blockIndex,
+        blockTitle,
+        resolvedProjectSlice
+      );
       if (candidateSeq && candidateSeq.sessions.length > 0) {
         syncedBlockSeq = candidateSeq;
         blockSequence = candidateSeq;
@@ -472,7 +496,12 @@ export async function cascadeBlockMaterials(
     }
 
     // 2. Extraer materiales determinísticamente con la secuencia sincronizada en memoria
-    const extracted = extractMaterialsFromWorkbook(workbook, blockSequence, curricularAnchor);
+    const extracted = extractMaterialsFromWorkbook(
+      workbook,
+      blockSequence,
+      curricularAnchor,
+      resolvedProjectSlice
+    );
     const planes = extracted.planesDeClase || [];
 
     // 2.1 Revisión estructural R1 (sin visuales persistidos todavía)

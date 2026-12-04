@@ -45,6 +45,7 @@ import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
 import {
   buildCanonicalSessionPlanInstructions,
   buildCanonicalSessionPlanJsonExample,
+  buildProjectBackboneWriterDirective,
 } from './session-prompt-contract';
 import {
   resolveAutonomousChallenge,
@@ -234,10 +235,14 @@ ALINEACION DURA — TERMINOS OBLIGATORIOS DE LA PLANEACION (reproduce su redacci
   const diversifiedHintChunk = input.diversifiedEvaluationHint
     ? `\nENFOQUE DE EVALUACIÓN SUMATIVA DEL BLOQUE (PR 5.1): El instrumento sumativo seleccionado es "${input.diversifiedEvaluationHint.blockSummativeName}" (tipo: ${input.diversifiedEvaluationHint.blockSummativeType}). Asegura que la rúbrica, las evidencias y el cuestionario del libro cubran sus dimensiones: ${input.diversifiedEvaluationHint.dimensiones.join('; ')}.\n`
     : '';
+  const backboneDirective = buildProjectBackboneWriterDirective(
+    input.blockProjectBackbone,
+    coveredSessions
+  );
 
   const systemInstruction = `Eres AUTOR DE LIBRO DE TEXTO y especialista en evaluación formativa del Marco Curricular Común de la EMS (NEM / MCCEMS Puebla), en ${discipline.displayName}.
 Tu tarea es redactar el paquete integral de instrumentos y componentes de evaluación formativa y sumativa para: "${input.uacName}" (${input.subsystem.toUpperCase()}).
-${planningAlignmentChunk}${diversifiedHintChunk}
+${planningAlignmentChunk}${diversifiedHintChunk}${backboneDirective}
 
 ESTÁNDARES FORMATIVOS OBLIGATORIOS Y METAS NEM:
 1. Rúbrica analítica (300 a 500 palabras): Exactamente 4 escalas (Excelente 10-9, Bueno 8-7, Suficiente 6-5, Requiere Apoyo 4-1) y 4 a 6 criterios. La suma de weightPercent debe ser EXACTAMENTE 100. Si devuelves un solo criterio, su weightPercent debe ser 100.

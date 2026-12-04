@@ -18,7 +18,8 @@ export type KnownFeatureFlag =
   | 'KNOWLEDGE_TELEMETRY'
   | 'PROMPT_CATALOG_ENABLED'
   | 'QUALITY_GATE_V3_ENABLED'
-  | 'DIVERSIFIED_EVALUATION_V1';
+  | 'DIVERSIFIED_EVALUATION_V1'
+  | 'PROJECT_BACKBONE_V1';
 
 export type FlagSource = 'override' | 'env' | 'default';
 
@@ -46,6 +47,7 @@ export class FeatureFlagService {
     ['PROMPT_CATALOG_ENABLED', false],
     ['QUALITY_GATE_V3_ENABLED', true],
     ['DIVERSIFIED_EVALUATION_V1', false],
+    ['PROJECT_BACKBONE_V1', false],
   ]);
 
   /**

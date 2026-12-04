@@ -2,7 +2,7 @@ import type {
   DisciplinaryAdapterV2,
   EpistemologicalFamily,
 } from '@/lib/prompts/disciplinary-adapters';
-import type { SessionPlan } from '@/types/work-textbook';
+import type { SessionPlan, SessionProjectPiece } from '@/types/work-textbook';
 import { MAX_WORDS_PER_SESSION } from '../content-budget';
 
 export type CanonicalMissionType = 'foundation' | 'lab' | 'project' | 'evaluation';
@@ -702,4 +702,49 @@ export function buildCanonicalSessionPlanJsonExample(
     null,
     2
   );
+}
+
+/**
+ * Formatea la directiva compartida del Proyecto Integrador Semestral (PR 5.2) para los 4 writers
+ * filtrando estrictamente por `sessionNumbers` asignados (sin duplicar lógica en cada writer).
+ */
+export function buildProjectBackboneWriterDirective(
+  backbone: {
+    semesterProjectTitle: string;
+    blockMilestoneTitle: string;
+    blockDeliverableName: string;
+    assemblySummary: string;
+    assignedPieces: SessionProjectPiece[];
+  } | undefined,
+  targetSessions?: number[],
+  options: { enforceExactArtifactName?: boolean } = {}
+): string {
+  if (!backbone) return '';
+  const filterSet = targetSessions && targetSessions.length > 0 ? new Set(targetSessions) : null;
+  const scopedPieces = filterSet
+    ? backbone.assignedPieces.filter((p) => filterSet.has(p.sessionNumber))
+    : backbone.assignedPieces;
+
+  const pieceLines = scopedPieces
+    .map(
+      (p) =>
+        `  * Sesión ${p.sessionNumber}: insumo previo="${p.previousSessionInput}" -> avance="${p.dailyAdvance}" -> entregable="${p.productDeliverable}" (criterio: "${p.achievementCriterion}" | aporta al artefacto: "${p.finalArtifactContribution}")`
+    )
+    .join('\n');
+
+  const artifactRule = options.enforceExactArtifactName
+    ? `\n- REQUISITO OBLIGATORIO DE CONTRATO: el campo raíz JSON "artifactName" DEBE ser literalmente "${backbone.blockDeliverableName}".`
+    : '';
+
+  return [
+    `\nCADENA INVERSA DEL PROYECTO INTEGRADOR SEMESTRAL (PR 5.2 — SINCRONIZACIÓN OBLIGATORIA):`,
+    `- Proyecto Semestral PAEC: "${backbone.semesterProjectTitle}"`,
+    `- Hito del Bloque: "${backbone.blockMilestoneTitle}" · Entregable Final del Bloque: "${backbone.blockDeliverableName}"`,
+    `- Ensamblaje del bloque: ${backbone.assemblySummary}${artifactRule}`,
+    pieceLines
+      ? `- Piezas asignadas a estas sesiones (retoma el insumo previo, guía el avance y exige en productoIntegrador el entregable exacto):\n${pieceLines}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }

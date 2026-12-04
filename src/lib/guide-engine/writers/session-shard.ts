@@ -23,6 +23,7 @@ import { validateAplicacionResueltaContract } from '@/lib/editorial/student-cont
 import {
   buildCanonicalSessionPlanInstructions,
   buildCanonicalSessionPlanJsonExample,
+  buildProjectBackboneWriterDirective,
   computeSessionPlanContractMinWords,
   SESSION_PLAN_WORD_CONTRACT,
 } from './session-prompt-contract';
@@ -377,11 +378,15 @@ export function buildSessionPackPrompts(
     firstSession,
   });
   const canonicalSessionJson = buildCanonicalSessionPlanJsonExample(adapter, firstSession);
+  const backboneBlock = buildProjectBackboneWriterDirective(
+    input.blockProjectBackbone,
+    packSessions
+  );
 
   const system = `Eres AUTOR DE LIBRO DE TEXTO para estudiantes de Bachillerato en Puebla (MCCEMS), especialista en ${ctx.disciplineName}.
 Redactas los PLANES DE SESIÓN de la misión de ${MISSION_LABEL[missionType]} ("${ctx.missionTitle}") de un LIBRO PARA EL ESTUDIANTE, NO una guía para el docente: el estudiante debe poder aprender SOLO, leyendo el libro, sin que el maestro esté presente.
 UAC: "${input.uacName}" (${input.subsystem.toUpperCase()}).
-${alignment}${termsBlock}${ctx.extraGuardrails ? `\n${ctx.extraGuardrails}` : ''}${input.institutionalContext ? `\n\n${input.institutionalContext}` : ''}
+${alignment}${backboneBlock}${termsBlock}${ctx.extraGuardrails ? `\n${ctx.extraGuardrails}` : ''}${input.institutionalContext ? `\n\n${input.institutionalContext}` : ''}
 
 REGLAS DE VOZ (CRÍTICO — el libro es del ESTUDIANTE):
 - Escribe SIEMPRE en segunda persona dirigida al estudiante ("tú", "vas a aprender", "tu cuaderno", "observa", "resuelve").

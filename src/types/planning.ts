@@ -320,6 +320,7 @@ export interface Planning {
   sequenceJson?: Record<number, SecuenciaBloque> | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   workbooksJson?: Record<string, any> | null;
+  projectBackboneJson?: import('./work-textbook').SemesterProjectBackbone | null;
 }
 
 export interface SecuenciaSesion {

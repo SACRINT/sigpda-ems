@@ -12,7 +12,9 @@
 import { generateBlockSessions, generateCurricularBlockSessions, type DetailedSession } from '@/lib/session-progression-engine';
 import { resolveCurricularBlocks } from '@/lib/curricular-blocks';
 import type { KeyActivityPlan, Planning, SecuenciaSesion } from '@/types/planning';
+import type { BlockProjectSlice, SessionProjectPiece } from '@/types/work-textbook';
 import type { CurriculumContext } from './curriculum-context-agent';
+import { ProjectBackboneIntegrityError } from './project-backbone-integrity';
 import { WORDS_PER_PAGE, computeMissionBudget, resolveSessionsPerBlock, resolveWeeklyHours } from './content-budget';
 import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
 
@@ -345,4 +347,36 @@ export function buildBlockBlueprint(params: {
     totalPlannedWords,
     totalPlannedPages,
   };
+}
+
+/**
+ * Asigna dinámicamente cada `SessionProjectPiece` del slice (PR 5.2) a su misión
+ * verificando `mission.sessionNumbers.includes(piece.sessionNumber)` (cero rangos fijos).
+ * Falla cerrado si alguna pieza queda huérfana o duplicada en múltiples misiones.
+ */
+export function assignProjectPiecesToMissions(
+  missions: PlannedMissionBlueprint[],
+  slice: BlockProjectSlice
+): Map<number, SessionProjectPiece[]> {
+  const result = new Map<number, SessionProjectPiece[]>();
+  for (const mission of missions) {
+    result.set(mission.missionIndex, []);
+  }
+
+  for (const piece of slice.pieces) {
+    const owners = missions.filter((m) => m.sessionNumbers.includes(piece.sessionNumber));
+    if (owners.length !== 1) {
+      throw new ProjectBackboneIntegrityError(
+        `[BlueprintArchitect] Bloque ${slice.blockIndex}: pieza S${piece.sessionNumber} tiene ${owners.length} misiones asignadas mediante sessionNumbers (debe ser exactamente 1).`,
+        'PROJECT_BACKBONE_MISSION_ASSIGNMENT'
+      );
+    }
+    const list = result.get(owners[0].missionIndex)!;
+    list.push(piece);
+  }
+
+  for (const list of result.values()) {
+    list.sort((a, b) => a.sessionNumber - b.sessionNumber);
+  }
+  return result;
 }

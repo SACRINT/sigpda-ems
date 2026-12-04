@@ -48,6 +48,7 @@ import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
 import {
   buildCanonicalSessionPlanInstructions,
   buildCanonicalSessionPlanJsonExample,
+  buildProjectBackboneWriterDirective,
 } from './session-prompt-contract';
 import {
   resolveCheckpoint,
@@ -143,10 +144,15 @@ ALINEACION DURA — TERMINOS OBLIGATORIOS DE LA PLANEACION (reproduce su redacci
     ? 'Insumo o herramienta específica de la UAC con especificación técnica'
     : 'Recurso, fuente documental o insumo específico de la UAC';
   const projectSpecsJson = JSON.stringify(discipline.projectSpecsExample);
+  const backboneDirective = buildProjectBackboneWriterDirective(
+    input.blockProjectBackbone,
+    coveredSessions,
+    { enforceExactArtifactName: true }
+  );
 
   const systemInstruction = `Eres AUTOR DE LIBRO DE TEXTO y especialista en diseño de proyectos formativos para Educación Media Superior (MCCEMS) en ${discipline.displayName}.
 Tu tarea es redactar la misión cumbre del bloque: el desarrollo de un producto, proyecto o evidencia integradora para la UAC: "${input.uacName}" (${input.subsystem.toUpperCase()}), dentro de ${discipline.displayName}.
-${planningAlignmentChunk}
+${planningAlignmentChunk}${backboneDirective}
 
 DIRECTIVAS DEL PROYECTO Y METAS FORMATIVAS:
 1. Producto o proyecto real: resultado auténtico y útil para la vida diaria, la comunidad o el perfil formativo (no un mero resumen). Usa como referencia recursos propios de la disciplina: ${equipmentHint}.
