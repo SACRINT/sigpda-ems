@@ -17,6 +17,7 @@ import type {
   CartografiaMomento5Decidir,
 } from '@/types/cartografia';
 import type { CartografiaIdentificacion } from '@/lib/prompts/cartografia-prompts';
+import type { PmcSummaryContext } from '@/lib/pmc-zone-bridge';
 
 export interface SchoolZoneContextResponse {
   found: boolean;
@@ -39,6 +40,7 @@ export interface SchoolZoneContextResponse {
     reprobacion?: number;
     promedioGeneral?: number;
   };
+  pmcSummary?: PmcSummaryContext;
 }
 
 export interface PlantelSemaforoItem {
@@ -94,6 +96,7 @@ export interface SupervisorDashboardData {
     plantelesAtencionPrioritaria: number;
   };
   planteles: PlantelSemaforoItem[];
+  pmcSummaries?: Record<string, PmcSummaryContext>;
 }
 
 /**

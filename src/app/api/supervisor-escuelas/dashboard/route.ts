@@ -3,6 +3,7 @@ import { auth } from '@/lib/auth';
 import { getTeacherByEmail } from '@/lib/db';
 import { isAdmin } from '@/lib/admin-unified';
 import { getZoneSupervisorDashboard } from '@/lib/zone-sync-service';
+import { loadPmcSummariesByCcts } from '@/lib/pmc-zone-bridge';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
@@ -30,8 +31,16 @@ export async function GET() {
     }
 
     const dashboard = await getZoneSupervisorDashboard(teacher.id);
+    const ccts = (dashboard.planteles || []).map((p) => p.cct).filter(Boolean);
+    const pmcSummaries = await loadPmcSummariesByCcts(ccts);
 
-    return NextResponse.json(dashboard, { status: 200 });
+    return NextResponse.json(
+      {
+        ...dashboard,
+        pmcSummaries,
+      },
+      { status: 200 }
+    );
   } catch (error) {
     logger.error('[API-Supervisor-Dashboard] Error generando dashboard de zona:', error);
     const message = error instanceof Error ? error.message : 'Error interno al generar dashboard de zona';

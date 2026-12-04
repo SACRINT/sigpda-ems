@@ -19,7 +19,12 @@ import {
   buildUserPromptWithContext,
   generateQuickActions,
 } from "@/lib/assistant/prompt-builder";
+import {
+  buildCrossProgramContext,
+  type CrossProgramRelatedData,
+} from "@/lib/assistant/cross-program-context";
 import { evaluarContextoPedagogico } from "@/lib/assistant/pedagogical-rules-engine";
+import { loadZoneAndPmcContext, resolveEffectiveCct } from "@/lib/pmc-zone-bridge";
 
 export const maxDuration = 60;
 
@@ -48,23 +53,83 @@ export async function POST(req: Request) {
       programa: "general",
     };
 
-    // Resolver teacherId de la base de datos para rotación de claves si existe
+    // Resolver teacherId, CCT y nombre del plantel para rotación de claves y puente transversal
     let teacherId: string | undefined;
+    let teacherRow: Record<string, unknown> | undefined;
+    let teacherSchoolName: string | undefined;
     try {
       if (process.env.DATABASE_URL) {
         const db = sql();
-        const teachers = await db`SELECT id FROM teachers WHERE email = ${session.user.email} LIMIT 1`;
-        if (teachers[0]?.id) {
-          teacherId = teachers[0].id as string;
+        const teachers = await db`
+          SELECT id, cct, school_name
+          FROM teachers
+          WHERE email = ${session.user.email}
+          LIMIT 1
+        `;
+        teacherRow = teachers[0] as Record<string, unknown> | undefined;
+        if (typeof teacherRow?.id === "string" && teacherRow.id) {
+          teacherId = teacherRow.id;
+        }
+        if (typeof teacherRow?.school_name === "string" && teacherRow.school_name.trim()) {
+          teacherSchoolName = teacherRow.school_name.trim();
         }
       }
     } catch {
       // Continuar con pool general si la BD no está configurada o no responde
     }
 
-    // 1. Construir Prompts
-    const systemPrompt = buildSystemPrompt(safeContext);
-    const userPrompt = buildUserPromptWithContext(mensaje, safeContext);
+    const effectiveCct = resolveEffectiveCct(safeContext.plantel?.cct, teacherRow);
+    const contextWithPlantel: ContextoAsistente = {
+      ...safeContext,
+      ...(effectiveCct || teacherSchoolName || safeContext.plantel
+        ? {
+            plantel: {
+              ...safeContext.plantel,
+              cct: effectiveCct || undefined,
+              nombre: safeContext.plantel?.nombre || teacherSchoolName || undefined,
+            },
+          }
+        : {}),
+    };
+
+    // Enriquecer puente transversal con resumen de PMC y Cartografía/PAEC por CCT cuando esté disponible
+    let relatedData: CrossProgramRelatedData | undefined;
+    if (effectiveCct) {
+      const { zoneContext, pmcSummary } = await loadZoneAndPmcContext(effectiveCct);
+
+      relatedData = {
+        pmcData: pmcSummary.found
+          ? pmcSummary
+          : { found: false, schoolCct: effectiveCct },
+        ...(zoneContext.found && zoneContext.zona
+          ? {
+              cartografiaData: {
+                cct: effectiveCct,
+                zona:
+                  zoneContext.zona.identificacion?.zonaNumero ||
+                  zoneContext.zona.identificacion?.zonaClave,
+                promedioAbandono: zoneContext.zona.averages?.promAbandono,
+                promedioEficiencia: zoneContext.zona.averages?.promEficiencia,
+                problematicasComunes: zoneContext.zona.problematicasComunes,
+              },
+              ...(zoneContext.plantel?.paecProyecto || zoneContext.plantel?.paecProblematica
+                ? {
+                    paecData: {
+                      projectName: zoneContext.plantel.paecProyecto,
+                      problem: zoneContext.plantel.paecProblematica,
+                    },
+                  }
+                : {}),
+            }
+          : {}),
+      };
+    }
+
+    const crossContext = buildCrossProgramContext(contextWithPlantel, relatedData);
+
+    // 1. Construir Prompts con puente transversal
+    const systemPrompt = buildSystemPrompt(crossContext.contexto, crossContext);
+    const userPrompt = buildUserPromptWithContext(mensaje, crossContext.contexto, crossContext);
 
     // 2. Historial de conversación optimizado (máx 8 mensajes)
     const recentHistory = historial.slice(-8);
@@ -80,15 +145,15 @@ export async function POST(req: Request) {
     const rawReply = await generateWithRotation(systemPrompt, fullPrompt, teacherId);
 
     // 4. Evaluación de Calidad Pedagógica
-    const evaluacion = evaluarContextoPedagogico(safeContext, rawReply);
+    const evaluacion = evaluarContextoPedagogico(crossContext.contexto, rawReply);
 
-    // 5. Acciones sugeridas dinámicas
-    const accionesSugeridas = generateQuickActions(safeContext);
+    // 5. Acciones sugeridas dinámicas (incluye acciones transversales)
+    const accionesSugeridas = generateQuickActions(crossContext.contexto, crossContext);
 
     // 6. Detección de texto para inserción directa en el campo objetivo
     let sugerenciaInsercion: { campo: string; texto: string } | undefined;
-    if (campoObjetivo || safeContext.campoEnFoco) {
-      const target = campoObjetivo || safeContext.campoEnFoco || "";
+    if (campoObjetivo || crossContext.contexto.campoEnFoco) {
+      const target = campoObjetivo || crossContext.contexto.campoEnFoco || "";
       sugerenciaInsercion = {
         campo: target,
         texto: rawReply.trim(),
@@ -109,6 +174,13 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       ...responseData,
+      contextoTransversal: {
+        programaActivo: crossContext.activeProgram.id,
+        programasVinculados: crossContext.relatedProgramIds,
+        notasIntegracion: crossContext.integrationNotes,
+        pmcEncontrado: Boolean(relatedData?.pmcData?.found),
+        cct: effectiveCct || undefined,
+      },
     });
   } catch (error: unknown) {
     const errMessage =

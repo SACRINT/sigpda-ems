@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getTeacherByEmail } from '@/lib/db';
-import { getZoneContextForSchool } from '@/lib/zone-sync-service';
+import {
+  buildZonaContextPayload,
+  loadZoneAndPmcContext,
+  resolveEffectiveCct,
+} from '@/lib/pmc-zone-bridge';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
@@ -19,7 +23,10 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const cct = searchParams.get('cct')?.trim().toUpperCase() || teacher.school_cct?.trim().toUpperCase() || '';
+    const cct = resolveEffectiveCct(
+      searchParams.get('cct'),
+      teacher as Record<string, unknown>
+    );
 
     if (!cct) {
       return NextResponse.json(
@@ -28,16 +35,10 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const zoneContext = await getZoneContextForSchool(cct);
-
-    if (!zoneContext.found) {
-      return NextResponse.json({
-        found: false,
-        message: `No se encontró Cartografía de Zona activa para el CCT ${cct}.`,
-      });
-    }
-
-    return NextResponse.json(zoneContext, { status: 200 });
+    const { zoneContext, pmcSummary } = await loadZoneAndPmcContext(cct);
+    return NextResponse.json(buildZonaContextPayload(cct, zoneContext, pmcSummary), {
+      status: 200,
+    });
   } catch (error) {
     logger.error('[API-PAEC-ZonaContext] Error consultando contexto de zona para PAEC:', error);
     const message = error instanceof Error ? error.message : 'Error interno al consultar contexto de zona';
