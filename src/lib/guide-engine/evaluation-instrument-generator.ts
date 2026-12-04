@@ -18,6 +18,7 @@
  */
 
 import { generateWithRotation } from '@/lib/ai-provider';
+import { robustJsonParse } from '@/lib/ai-response-parser';
 import { obtenerInstrumentoPorId, type InstrumentoEvaluacionOficial } from '@/lib/catalogo-instrumentos';
 import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
 import { logger } from '@/lib/logger';
@@ -32,11 +33,10 @@ import type {
 } from '@/types/work-textbook';
 import type { CurriculumContext } from './curriculum-context-agent';
 import { findGenericContent } from './quality/no-generic-content';
-import { findPlaceholderToken } from './material-review';
+import { findPlaceholderToken, sha256Utf8 } from './evaluation-integrity';
 import { resolveRemainingBudgetMs } from './writers/writer-contract';
 import {
   listOrderedEvaluationSpecs,
-  sha256Utf8,
   type EvaluationExtraDocumentDraft,
 } from './session-micro-instrument-builder';
 
@@ -75,6 +75,16 @@ interface RawGeneratedInstrumentPayload {
   markdown?: unknown;
 }
 
+/**
+ * Registra temporalmente en memoria (WeakMap) los documentos completos generados para el ciclo
+ * actual del orquestador sin serializarlos dentro de `workbooks_json`.
+ *
+ * Nota operativa: si el workbook se serializa o reconstruye en otro proceso (por ejemplo vía
+ * re-cascada HTTP posterior sin pasar `options.diversifiedEvaluationDocuments`), el WeakMap queda
+ * vacío y `cascadeBlockMaterials` valida y reutiliza exclusivamente las filas ya persistidas en
+ * `planning_extras` cuando su hash coincide con `renderedExtrasHash`; si faltan o divergen, falla
+ * cerrado sin usar relleno sintético.
+ */
 const TRANSIENT_EVALUATION_DOCS = new WeakMap<ActiveWorkTextbook, EvaluationExtraDocumentDraft[]>();
 
 export function attachTransientEvaluationDocuments(
@@ -113,48 +123,29 @@ function hasMarkdownTable(markdown: string): boolean {
 }
 
 function parseInstrumentsResponse(raw: string): RawGeneratedInstrumentPayload[] {
-  const cleaned = raw.trim();
-  const candidates: string[] = [cleaned];
-
-  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  if (fenceMatch?.[1]) {
-    candidates.unshift(fenceMatch[1].trim());
-  }
-
-  const firstBrace = cleaned.indexOf('{');
-  const lastBrace = cleaned.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    candidates.push(cleaned.slice(firstBrace, lastBrace + 1));
-  }
-
-  const firstBracket = cleaned.indexOf('[');
-  const lastBracket = cleaned.lastIndexOf(']');
-  if (firstBracket !== -1 && lastBracket > firstBracket) {
-    candidates.push(cleaned.slice(firstBracket, lastBracket + 1));
-  }
-
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate) as unknown;
-      if (Array.isArray(parsed)) {
-        return parsed as RawGeneratedInstrumentPayload[];
-      }
-      if (parsed && typeof parsed === 'object') {
-        const record = parsed as Record<string, unknown>;
-        if (Array.isArray(record.instruments)) {
-          return record.instruments as RawGeneratedInstrumentPayload[];
-        }
-        if (Array.isArray(record.instrumentos)) {
-          return record.instrumentos as RawGeneratedInstrumentPayload[];
-        }
-      }
-    } catch {
-      // probar siguiente candidato
+  try {
+    const parsed = robustJsonParse<unknown>(raw);
+    if (Array.isArray(parsed)) {
+      return parsed as RawGeneratedInstrumentPayload[];
     }
+    if (parsed && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>;
+      if (Array.isArray(record.instruments)) {
+        return record.instruments as RawGeneratedInstrumentPayload[];
+      }
+      if (Array.isArray(record.instrumentos)) {
+        return record.instrumentos as RawGeneratedInstrumentPayload[];
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new DiversifiedInstrumentGenerationError(
+      `[DiversifiedGenerator] La respuesta del modelo no contiene JSON válido con el arreglo \`instruments\`: ${msg}`
+    );
   }
 
   throw new DiversifiedInstrumentGenerationError(
-    '[DiversifiedGenerator] La respuesta del modelo no contiene JSON válido con el arreglo `instruments`.'
+    '[DiversifiedGenerator] La respuesta del modelo no contiene el arreglo `instruments`.'
   );
 }
 
@@ -232,13 +223,32 @@ function validateInstrumentMarkdown(
     }
   }
 
-  const fallbackTitle =
-    spec.scope === 'block_summative'
-      ? `${spec.instrumentShortName} · Evaluación Sumativa Bloque ${Number(spec.id.split('-')[1] ?? 0) + 1}`
-      : `${spec.instrumentShortName} · Misión ${spec.missionIndex ?? 1} (S${spec.sessionNumbers[0] ?? 1}–S${spec.sessionNumbers[spec.sessionNumbers.length - 1] ?? 1})`;
-
+  const blockNum = Number(spec.id.split('-')[1] ?? 0) + 1;
   const rawTitle = typeof rawItem.title === 'string' ? rawItem.title.replace(/[\r\n]+/g, ' ').trim() : '';
-  const title = rawTitle.length >= 8 && !findPlaceholderToken(rawTitle) ? rawTitle : fallbackTitle;
+  const safeBase =
+    rawTitle.length >= 6 && !findPlaceholderToken(rawTitle)
+      ? rawTitle
+      : spec.instrumentShortName;
+
+  let title: string;
+  if (spec.scope === 'block_summative') {
+    const cleanedSub = safeBase
+      .replace(/^Evaluaci[oó]n\s+Sumativa\s*[—·:\-–]?\s*/i, '')
+      .trim();
+    title = `Evaluación Sumativa — ${cleanedSub || `${spec.instrumentShortName} · Bloque ${blockNum}`}`;
+  } else {
+    const mNum = spec.missionIndex ?? 1;
+    const cleanedSub = safeBase
+      .replace(new RegExp(`^Misi[oó]n\\s*${mNum}\\s*[—·:\\-–]?\\s*`, 'i'), '')
+      .replace(/^Misi[oó]n\s+\d+\s*[—·:\-–]?\s*/i, '')
+      .trim();
+    const sessionsSuffix =
+      spec.sessionNumbers.length > 0
+        ? ` (S${spec.sessionNumbers[0]}–S${spec.sessionNumbers[spec.sessionNumbers.length - 1]})`
+        : '';
+    const descriptor = cleanedSub || `${spec.instrumentShortName}${sessionsSuffix}`;
+    title = `Misión ${mNum} — ${descriptor}`;
+  }
 
   const rawCriteria = Number(rawItem.criteriaCount);
   const criteriaCount =

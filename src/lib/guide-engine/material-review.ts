@@ -38,10 +38,14 @@ import {
 } from './material-extractor';
 import { logger } from '@/lib/logger';
 import { isEvaluationExtraType } from '@/lib/planning-extras-types';
-import { computeEvaluationExtrasHash } from './session-micro-instrument-builder';
+import {
+  computeEvaluationExtrasHash,
+  findPlaceholderToken,
+} from './evaluation-integrity';
 import { detectFallbackWords } from './writers/writer-contract';
-import { hasIncompletePlaceholder } from './quality/no-generic-content';
 import { validateBlockCrossContamination } from './cross-contamination-guard';
+
+export { findPlaceholderToken };
 
 export type MaterialType =
   | 'lesson_plan'
@@ -114,6 +118,11 @@ export interface ReviewBlockMaterialsInput {
    * sin exigir que los demás materiales singleton estén en persistedExtras (ej. descarga combinada de lesson_plan).
    */
   checkLessonPlanCount?: boolean;
+  /**
+   * Activa la validación S7 del conjunto completo de instrumentos diversificados PR 5.1
+   * (conteo exacto + paridad de `renderedExtrasHash`) incluso en descargas scoped a `type=evaluation`.
+   */
+  checkDiversifiedEvaluationSuite?: boolean;
   deck?: SacrintDeckSpec;
   infographic?: SacrintInfographicSpec;
   uacName?: string;
@@ -121,14 +130,6 @@ export interface ReviewBlockMaterialsInput {
   curriculumName?: string;
   careerOrProgramName?: string;
 }
-
-const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
-  /\bundefined\b/i,
-  /\[completar[^\]]*\]/i,
-  /\$\{[^}]*\}/,
-  /modelo\s+por\s+construir/i,
-  /por\s+completar\s+en\s+el\s+libro/i,
-];
 
 const MIN_CHARS_BY_MATERIAL: Record<MaterialType, { errorFloor: number; warningFloor: number }> = {
   lesson_plan: { errorFloor: 300, warningFloor: 520 },
@@ -268,19 +269,6 @@ export function findIncompleteInfographicBlock(spec: SacrintInfographicSpec | nu
       const hit = checkField(`diagram_${node.label}`, node.detail);
       if (hit) return hit;
     }
-  }
-  return null;
-}
-
-export function findPlaceholderToken(text: string | null | undefined): string | null {
-  if (!text) return null;
-  for (const pattern of PLACEHOLDER_PATTERNS) {
-    const match = text.match(pattern);
-    if (match) return match[0];
-  }
-  if (hasIncompletePlaceholder(text)) {
-    const ellipsisMatch = text.match(/\[\s*\.\.\.\s*\]/);
-    return ellipsisMatch ? ellipsisMatch[0] : '[placeholder]';
   }
   return null;
 }
@@ -1152,6 +1140,40 @@ export function reviewBlockMaterials(input: ReviewBlockMaterialsInput): Material
       }
     }
 
+    const shouldAuditDiversifiedSuite =
+      Boolean(workbook.evaluationSection?.diversifiedPlan) &&
+      (shouldCheckFullBlock || Boolean(input.checkDiversifiedEvaluationSuite));
+
+    if (shouldAuditDiversifiedSuite) {
+      const diversifiedPlan = workbook.evaluationSection!.diversifiedPlan!;
+      const expectedEvalCount = 1 + diversifiedPlan.missionInstruments.length + 1;
+      if (persistedDiversifiedEvalDocs.length !== expectedEvalCount) {
+        pushIssue({
+          code: 'S7_MISSING_PERSISTED_MATERIAL',
+          material: 'rubric',
+          severity: 'error',
+          message: `Se esperaban exactamente ${expectedEvalCount} instrumentos diversificados persistidos en planning_extras para este bloque (1 sumativo + ${diversifiedPlan.missionInstruments.length} de misión + 1 compendio micro), encontrados ${persistedDiversifiedEvalDocs.length}.`,
+        });
+      } else if (!diversifiedPlan.renderedExtrasHash) {
+        pushIssue({
+          code: 'S7_DIVERSIFIED_HASH_MISMATCH',
+          material: 'rubric',
+          severity: 'error',
+          message: 'El plan diversificado del bloque carece de `renderedExtrasHash` SSoT obligatorio.',
+        });
+      } else {
+        const actualHash = computeEvaluationExtrasHash(persistedDiversifiedEvalDocs);
+        if (actualHash !== diversifiedPlan.renderedExtrasHash) {
+          pushIssue({
+            code: 'S7_DIVERSIFIED_HASH_MISMATCH',
+            material: 'rubric',
+            severity: 'error',
+            message: `Los instrumentos diversificados persistidos en planning_extras no coinciden con el hash SSoT del libro (${actualHash.slice(0, 12)} vs ${diversifiedPlan.renderedExtrasHash.slice(0, 12)}).`,
+          });
+        }
+      }
+    }
+
     if (shouldCheckFullBlock) {
       const diversifiedPlan = workbook.evaluationSection?.diversifiedPlan;
       if (diversifiedPlan) {
@@ -1163,25 +1185,6 @@ export function reviewBlockMaterials(input: ReviewBlockMaterialsInput): Material
               material: reqType,
               severity: 'error',
               message: `No se encontró el material obligatorio "${reqType}" persistido en planning_extras para este bloque.`,
-            });
-          }
-        }
-        const expectedEvalCount = 1 + diversifiedPlan.missionInstruments.length + 1;
-        if (persistedDiversifiedEvalDocs.length < expectedEvalCount) {
-          pushIssue({
-            code: 'S7_MISSING_PERSISTED_MATERIAL',
-            material: 'rubric',
-            severity: 'error',
-            message: `Se esperaban ${expectedEvalCount} instrumentos diversificados persistidos en planning_extras para este bloque (1 sumativo + ${diversifiedPlan.missionInstruments.length} de misión + 1 compendio micro), encontrados ${persistedDiversifiedEvalDocs.length}.`,
-          });
-        } else if (diversifiedPlan.renderedExtrasHash) {
-          const actualHash = computeEvaluationExtrasHash(persistedDiversifiedEvalDocs);
-          if (actualHash !== diversifiedPlan.renderedExtrasHash) {
-            pushIssue({
-              code: 'S7_DIVERSIFIED_HASH_MISMATCH',
-              material: 'rubric',
-              severity: 'error',
-              message: `Los instrumentos diversificados persistidos en planning_extras no coinciden con el hash SSoT del libro (${actualHash.slice(0, 12)} vs ${diversifiedPlan.renderedExtrasHash.slice(0, 12)}).`,
             });
           }
         }

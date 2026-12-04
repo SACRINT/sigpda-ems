@@ -193,6 +193,7 @@ async function handleCombinedDocx(request: NextRequest) {
         blockSequence: blockSeq,
         persistedExtras: blockExtras,
         checkFullBlockPersistence: false,
+        checkDiversifiedEvaluationSuite: isEvaluationType,
         checkLessonPlanCount: cleanType === 'lesson_plan',
         uacName: planning.uac_name,
         component: planning.component || '',

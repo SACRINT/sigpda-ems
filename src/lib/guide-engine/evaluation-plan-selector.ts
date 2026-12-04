@@ -46,6 +46,8 @@ export interface SelectBlockEvaluationPlanInput {
   curriculum: CurriculumContext;
   /** Opcional para variar deterministamente la rotación en pruebas. */
   rotationSeed?: number;
+  /** Timestamp ISO estable inyectado desde el orquestador (determinismo de pruebas). */
+  generatedAt?: string;
 }
 
 const SUMMATIVE_NON_RUBRIC_FALLBACK_IDS = [
@@ -551,6 +553,14 @@ export function selectBlockEvaluationPlan(
     ...sessionMicroInstruments.map((micro) => micro.extraType),
   ]);
 
+  const deterministicGeneratedAt =
+    input.generatedAt ||
+    (planning.updatedAt instanceof Date
+      ? planning.updatedAt.toISOString()
+      : typeof planning.updatedAt === 'string' && planning.updatedAt
+        ? planning.updatedAt
+        : '1970-01-01T00:00:00.000Z');
+
   const plan: BlockEvaluationPlan = {
     version: 'diversified_v1',
     blockIndex: blueprint.blockIndex,
@@ -562,7 +572,7 @@ export function selectBlockEvaluationPlan(
     blockSummative: blockSummativeSpec,
     missionInstruments: missionInstrumentSpecs,
     sessionMicroInstruments,
-    generatedAt: new Date().toISOString(),
+    generatedAt: deterministicGeneratedAt,
   };
 
   assertValidBlockEvaluationPlan(plan, sessionsPerBlock, missions.length);

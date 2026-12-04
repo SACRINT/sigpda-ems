@@ -113,6 +113,27 @@ export function assertPlanningExtraType(value: unknown): PlanningExtraType {
 }
 
 /**
+ * Normaliza un tipo leído desde PostgreSQL con mecanismo de cuarentena segura:
+ * si aparece un tipo histórico o futuro desconocido, no derriba la carga completa;
+ * degrada de forma segura a `'material'` marcando `quarantinedRawType` para su exclusión de 07.
+ */
+export function normalizePlanningExtraType(value: unknown): {
+  type: PlanningExtraType;
+  quarantinedRawType?: string;
+} {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (isValidPlanningExtraType(trimmed)) {
+      return { type: trimmed };
+    }
+  }
+  return {
+    type: 'material',
+    quarantinedRawType: String(value ?? 'unknown'),
+  };
+}
+
+/**
  * Metadatos legibles para UI, modal de vista previa y renderizado institucional.
  */
 export const PLANNING_EXTRA_TYPE_UI_LABELS: Record<PlanningExtraType, string> = {

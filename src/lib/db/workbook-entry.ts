@@ -3,6 +3,7 @@
  * Separado de `@/lib/db/workbooks` para evitar colisiones con mocks de tests.
  */
 
+import { randomUUID } from 'crypto';
 import { sanitizeWorkbookResourceUrls } from '@/lib/resources/workbook-sanitizer';
 import { logger } from '@/lib/logger';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
@@ -10,6 +11,7 @@ import type { ActiveWorkTextbook } from '@/types/work-textbook';
 export interface BlockWorkbookHistoryEntry {
   version: number;
   lastJobId?: string | null;
+  lastWriteToken?: string | null;
   history?: unknown[];
   current?: ActiveWorkTextbook;
 }
@@ -19,6 +21,7 @@ export interface NextBlockWorkbookEntryResult {
   blockKey: string;
   expectedVersion: number;
   newVersion: number;
+  writeToken: string;
   cleanWorkbook: ActiveWorkTextbook;
   blockEntry: BlockWorkbookHistoryEntry;
 }
@@ -46,10 +49,12 @@ export function prepareNextBlockWorkbookEntry(
       blockKey,
       expectedVersion: existingBlockData.version || 0,
       newVersion: existingBlockData.version || 1,
+      writeToken: existingBlockData.lastWriteToken || '',
       cleanWorkbook: existingBlockData.current,
       blockEntry: {
         version: existingBlockData.version || 1,
         lastJobId: existingBlockData.lastJobId || null,
+        lastWriteToken: existingBlockData.lastWriteToken || null,
         current: existingBlockData.current,
         history: existingBlockData.history || [],
       },
@@ -58,6 +63,7 @@ export function prepareNextBlockWorkbookEntry(
 
   const expectedVersion = existingBlockData.version || 0;
   const newVersion = expectedVersion + 1;
+  const writeToken = randomUUID();
   workbook.version = newVersion;
   cleanWorkbook.version = newVersion;
 
@@ -83,10 +89,12 @@ export function prepareNextBlockWorkbookEntry(
     blockKey,
     expectedVersion,
     newVersion,
+    writeToken,
     cleanWorkbook,
     blockEntry: {
       version: newVersion,
       lastJobId: jobId || null,
+      lastWriteToken: writeToken,
       current: cleanWorkbook,
       history: updatedHistory,
     },

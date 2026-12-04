@@ -41,8 +41,8 @@ import {
 import {
   computeEvaluationExtrasHash,
   sha256Utf8,
-  type EvaluationExtraDocumentDraft,
-} from './session-micro-instrument-builder';
+} from './evaluation-integrity';
+import type { EvaluationExtraDocumentDraft } from './session-micro-instrument-builder';
 import { getTransientEvaluationDocuments } from './evaluation-instrument-generator';
 import { buildBlockSequenceFromWorkbook } from '@/lib/planning/workbook-sequence-sync';
 import { resolveVisualForMission } from '@/lib/visual-engine/visual-asset-manager';
@@ -56,23 +56,46 @@ type QueryFn = (strings: TemplateStringsArray, ...params: unknown[]) => Promise<
 type QueryPromise = ReturnType<QueryFn>;
 
 /**
- * Ejecuta el plan de persistencia como una transacción no interactiva por bloque.
- * Si el cliente no expone `transaction` (mocks o drivers antiguos), ejecuta
- * secuencialmente para no romper la compatibilidad.
+ * Ejecuta el plan de persistencia de manera atómica con guarda de filas afectadas:
+ * - Bajo `db.transaction`: cada DELETE/INSERT va condicionado por SQL EXISTS sobre `lastWriteToken`/`version`,
+ *   una sentencia final falla en PostgreSQL si el UPDATE afectó 0 filas (provocando ROLLBACK automático),
+ *   y además se inspecciona el `RETURNING id` de la sentencia 0 para mocks sin intérprete SQL.
+ * - En modo secuencial sin `.transaction`: ejecuta primero la sentencia 0 (`UPDATE ... RETURNING id`)
+ *   y aborta ANTES de construir/ejecutar ningún DELETE o INSERT si afectó 0 filas.
  */
 async function executePersistencePlan(
   db: NeonQueryFunction<false, false>,
-  build: (exec: QueryFn) => QueryPromise[]
+  buildSteps: (exec: QueryFn) => Array<() => QueryPromise>,
+  options: { hasAtomicWorkbookUpdate: boolean }
 ): Promise<void> {
   const transactional = db as unknown as {
     transaction?: (fn: (exec: QueryFn) => QueryPromise[]) => Promise<unknown>;
   };
   if (typeof transactional.transaction === 'function') {
-    await transactional.transaction(build);
+    const results = await transactional.transaction((exec) =>
+      buildSteps(exec).map((runStep) => runStep())
+    );
+    if (
+      options.hasAtomicWorkbookUpdate &&
+      Array.isArray(results) &&
+      Array.isArray(results[0]) &&
+      results[0].length === 0
+    ) {
+      throw new Error(
+        '[cascadeBlockMaterials] Conflicto de versión al persistir workbooks_json (UPDATE afectó 0 filas).'
+      );
+    }
     return;
   }
-  for (const query of build(db as unknown as QueryFn)) {
-    await query;
+
+  const steps = buildSteps(db as unknown as QueryFn);
+  for (let idx = 0; idx < steps.length; idx++) {
+    const res = await steps[idx]();
+    if (options.hasAtomicWorkbookUpdate && idx === 0 && Array.isArray(res) && res.length === 0) {
+      throw new Error(
+        '[cascadeBlockMaterials] Conflicto de versión al persistir workbooks_json (0 filas afectadas; DELETE/INSERT cancelados).'
+      );
+    }
   }
 }
 
@@ -621,16 +644,22 @@ export async function cascadeBlockMaterials(
           });
       }
 
-      const expectedEvalCount = 1 + diversifiedPlan.missionInstruments.length + 1;
-      if (!resolvedDiversifiedDocs || resolvedDiversifiedDocs.length < expectedEvalCount) {
+      if (!diversifiedPlan.renderedExtrasHash) {
         throw new Error(
-          `[cascadeBlockMaterials] Instrumentos diversificados incompletos para el bloque ${blockIndex} ` +
-            `(${resolvedDiversifiedDocs?.length ?? 0}/${expectedEvalCount}). Abortando fail-closed sin fallback silencioso.`
+          `[cascadeBlockMaterials] El plan diversificado del bloque ${blockIndex} carece de renderedExtrasHash obligatorio. Abortando fail-closed.`
+        );
+      }
+
+      const expectedEvalCount = 1 + diversifiedPlan.missionInstruments.length + 1;
+      if (!resolvedDiversifiedDocs || resolvedDiversifiedDocs.length !== expectedEvalCount) {
+        throw new Error(
+          `[cascadeBlockMaterials] Conteo exacto inválido de instrumentos diversificados en bloque ${blockIndex} ` +
+            `(esperados=${expectedEvalCount}, encontrados=${resolvedDiversifiedDocs?.length ?? 0}). Abortando fail-closed sin fallback silencioso.`
         );
       }
 
       const docsHash = computeEvaluationExtrasHash(resolvedDiversifiedDocs);
-      if (diversifiedPlan.renderedExtrasHash && docsHash !== diversifiedPlan.renderedExtrasHash) {
+      if (docsHash !== diversifiedPlan.renderedExtrasHash) {
         throw new Error(
           `[cascadeBlockMaterials] Hash SSoT divergente en instrumentos diversificados del bloque ${blockIndex} ` +
             `(${docsHash.slice(0, 12)} !== ${diversifiedPlan.renderedExtrasHash.slice(0, 12)}). Abortando fail-closed.`
@@ -670,14 +699,19 @@ export async function cascadeBlockMaterials(
       ? prepareNextBlockWorkbookEntry(dbWorkbooksJson, blockIndex, workbook, options.jobId)
       : null;
 
-    // 2.6 Persistir el bloque en una transacción no interactiva
+    const shouldUpdateWorkbook = Boolean(preparedWorkbook && !preparedWorkbook.alreadyPersistedForJob);
+
+    // 2.6 Persistir el bloque en una transacción atómica con guarda por writeToken/versión
     await assertLeaseValid('persist');
 
-    const buildQueries = (exec: QueryFn): QueryPromise[] => {
-      const queries: QueryPromise[] = [];
+    const buildSteps = (exec: QueryFn): Array<() => QueryPromise> => {
+      const steps: Array<() => QueryPromise> = [];
+      const guardBlockKey = preparedWorkbook?.blockKey ?? '';
+      const guardWriteToken = preparedWorkbook?.writeToken ?? '';
+      const guardNewVersion = preparedWorkbook?.newVersion ?? 0;
 
-      if (preparedWorkbook && !preparedWorkbook.alreadyPersistedForJob && syncedBlockSeq) {
-        queries.push(exec`
+      if (shouldUpdateWorkbook && preparedWorkbook && syncedBlockSeq) {
+        steps.push(() => exec`
           UPDATE plannings
           SET workbooks_json = jsonb_set(
             COALESCE(workbooks_json, '{}'::jsonb),
@@ -698,9 +732,10 @@ export async function cascadeBlockMaterials(
               OR workbooks_json->${preparedWorkbook.blockKey} IS NULL
               OR COALESCE((workbooks_json->${preparedWorkbook.blockKey}->>'version')::int, 0) = ${preparedWorkbook.expectedVersion}
             )
+          RETURNING id
         `);
-      } else if (preparedWorkbook && !preparedWorkbook.alreadyPersistedForJob) {
-        queries.push(exec`
+      } else if (shouldUpdateWorkbook && preparedWorkbook) {
+        steps.push(() => exec`
           UPDATE plannings
           SET workbooks_json = jsonb_set(
             COALESCE(workbooks_json, '{}'::jsonb),
@@ -715,9 +750,10 @@ export async function cascadeBlockMaterials(
               OR workbooks_json->${preparedWorkbook.blockKey} IS NULL
               OR COALESCE((workbooks_json->${preparedWorkbook.blockKey}->>'version')::int, 0) = ${preparedWorkbook.expectedVersion}
             )
+          RETURNING id
         `);
       } else if (syncedBlockSeq) {
-        queries.push(exec`
+        steps.push(() => exec`
           UPDATE plannings
           SET sequence_json = jsonb_set(
             COALESCE(sequence_json, '{}'::jsonb),
@@ -732,63 +768,152 @@ export async function cascadeBlockMaterials(
 
       for (const deletion of persistencePlan.deletes) {
         if (deletion.kind === 'types') {
-          queries.push(exec`
-            DELETE FROM planning_extras
-            WHERE planning_id = ${planningId}::uuid
-              AND key_index = ${blockIndex}
-              AND type = ANY(${deletion.types}::text[])
-          `);
+          if (shouldUpdateWorkbook) {
+            steps.push(() => exec`
+              DELETE FROM planning_extras
+              WHERE planning_id = ${planningId}::uuid
+                AND key_index = ${blockIndex}
+                AND type = ANY(${deletion.types}::text[])
+                AND EXISTS (
+                  SELECT 1 FROM plannings p_guard
+                  WHERE p_guard.id = ${planningId}::uuid
+                    AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                    AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
+                )
+            `);
+          } else {
+            steps.push(() => exec`
+              DELETE FROM planning_extras
+              WHERE planning_id = ${planningId}::uuid
+                AND key_index = ${blockIndex}
+                AND type = ANY(${deletion.types}::text[])
+            `);
+          }
         } else if (deletion.kind === 'material_non_visual') {
-          queries.push(exec`
-            DELETE FROM planning_extras
-            WHERE planning_id = ${planningId}::uuid
-              AND key_index = ${blockIndex}
-              AND type = 'material'
-              AND title NOT LIKE '[Visual]%'
-          `);
-        } else {
-          for (const missionNumber of deletion.missionNumbers) {
-            queries.push(exec`
+          if (shouldUpdateWorkbook) {
+            steps.push(() => exec`
               DELETE FROM planning_extras
               WHERE planning_id = ${planningId}::uuid
                 AND key_index = ${blockIndex}
                 AND type = 'material'
-                AND title LIKE ${`[Visual] Recurso Gráfico Misión ${missionNumber}:%`}
+                AND title NOT LIKE '[Visual]%'
+                AND EXISTS (
+                  SELECT 1 FROM plannings p_guard
+                  WHERE p_guard.id = ${planningId}::uuid
+                    AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                    AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
+                )
             `);
+          } else {
+            steps.push(() => exec`
+              DELETE FROM planning_extras
+              WHERE planning_id = ${planningId}::uuid
+                AND key_index = ${blockIndex}
+                AND type = 'material'
+                AND title NOT LIKE '[Visual]%'
+            `);
+          }
+        } else {
+          for (const missionNumber of deletion.missionNumbers) {
+            if (shouldUpdateWorkbook) {
+              steps.push(() => exec`
+                DELETE FROM planning_extras
+                WHERE planning_id = ${planningId}::uuid
+                  AND key_index = ${blockIndex}
+                  AND type = 'material'
+                  AND title LIKE ${`[Visual] Recurso Gráfico Misión ${missionNumber}:%`}
+                  AND EXISTS (
+                    SELECT 1 FROM plannings p_guard
+                    WHERE p_guard.id = ${planningId}::uuid
+                      AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                      AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
+                  )
+              `);
+            } else {
+              steps.push(() => exec`
+                DELETE FROM planning_extras
+                WHERE planning_id = ${planningId}::uuid
+                  AND key_index = ${blockIndex}
+                  AND type = 'material'
+                  AND title LIKE ${`[Visual] Recurso Gráfico Misión ${missionNumber}:%`}
+              `);
+            }
           }
         }
       }
 
       for (const insert of persistencePlan.inserts) {
-        queries.push(exec`
-          INSERT INTO planning_extras (
-            planning_id,
-            type,
-            title,
-            key_index,
-            content_text,
-            created_at
-          ) VALUES (
-            ${planningId}::uuid,
-            ${insert.extraType},
-            ${insert.title},
-            ${blockIndex},
-            ${insert.contentText},
-            NOW()
-          )
+        if (shouldUpdateWorkbook) {
+          steps.push(() => exec`
+            INSERT INTO planning_extras (
+              planning_id,
+              type,
+              title,
+              key_index,
+              content_text,
+              created_at
+            )
+            SELECT
+              ${planningId}::uuid,
+              ${insert.extraType},
+              ${insert.title},
+              ${blockIndex},
+              ${insert.contentText},
+              NOW()
+            WHERE EXISTS (
+              SELECT 1 FROM plannings p_guard
+              WHERE p_guard.id = ${planningId}::uuid
+                AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
+            )
+          `);
+        } else {
+          steps.push(() => exec`
+            INSERT INTO planning_extras (
+              planning_id,
+              type,
+              title,
+              key_index,
+              content_text,
+              created_at
+            ) VALUES (
+              ${planningId}::uuid,
+              ${insert.extraType},
+              ${insert.title},
+              ${blockIndex},
+              ${insert.contentText},
+              NOW()
+            )
+          `);
+        }
+      }
+
+      if (shouldUpdateWorkbook) {
+        steps.push(() => exec`
+          SELECT CASE
+            WHEN EXISTS (
+              SELECT 1 FROM plannings p_guard
+              WHERE p_guard.id = ${planningId}::uuid
+                AND (p_guard.workbooks_json->${guardBlockKey}->>'lastWriteToken') = ${guardWriteToken}
+                AND COALESCE((p_guard.workbooks_json->${guardBlockKey}->>'version')::int, 0) = ${guardNewVersion}
+            ) THEN 1
+            ELSE ('WORKBOOK_VERSION_CONFLICT:' || ${guardBlockKey})::int
+          END AS atomic_guard_ok
         `);
       }
 
-      return queries;
+      return steps;
     };
 
     const hasPersistenceWork =
-      Boolean(preparedWorkbook && !preparedWorkbook.alreadyPersistedForJob) ||
+      shouldUpdateWorkbook ||
       Boolean(syncedBlockSeq) ||
       persistencePlan.deletes.length > 0 ||
       persistencePlan.inserts.length > 0;
     if (hasPersistenceWork) {
-      await executePersistencePlan(db, buildQueries);
+      await executePersistencePlan(db, buildSteps, {
+        hasAtomicWorkbookUpdate: shouldUpdateWorkbook,
+      });
     }
 
     const endTime = performance.now();

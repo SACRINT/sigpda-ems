@@ -251,6 +251,16 @@ describe('PR 5.1 · Catálogo de 19 Instrumentos y Selector Determinista', () =>
     expect(examPick.id).toBe('prueba_objetiva_mixta');
   });
 
+  it('es completamente determinista entre ejecuciones repetidas (sin timestamp inestable)', () => {
+    const planning = makeTestPlanning({ uacName: 'Química I' });
+    const curriculum = makeTestCurriculum('Química I');
+    const blueprint = makeDynamicBlueprint(18, 'Química I');
+
+    const run1 = selectBlockEvaluationPlan({ blueprint, planning, curriculum });
+    const run2 = selectBlockEvaluationPlan({ blueprint, planning, curriculum });
+    expect(run1).toEqual(run2);
+  });
+
   it.each([6, 12, 18, 24, 30])(
     'selectBlockEvaluationPlan soporta dinámicamente %i sesiones sin hardcodear 18',
     (sessionsCount) => {

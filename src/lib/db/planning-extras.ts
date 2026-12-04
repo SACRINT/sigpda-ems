@@ -1,5 +1,10 @@
 import type { PlanningExtra } from '@/types/planning';
-import { assertPlanningExtraType, type PlanningExtraType } from '@/lib/planning-extras-types';
+import {
+  assertPlanningExtraType,
+  normalizePlanningExtraType,
+  type PlanningExtraType,
+} from '@/lib/planning-extras-types';
+import { logger } from '@/lib/logger';
 import { sql } from './client';
 
 // ─── Planning Extras queries ──────────────────────────────────────────────────
@@ -9,14 +14,21 @@ export interface PlanningExtraRecord extends PlanningExtra {
   key_index: number | null;
   content_text: string;
   created_at: Date;
+  rawTypeQuarantined?: string;
 }
 
 export function mapRawPlanningExtra(r: Record<string, unknown>): PlanningExtraRecord {
+  const { type, quarantinedRawType } = normalizePlanningExtraType(r.type);
+  if (quarantinedRawType) {
+    logger.warn(
+      `[planning-extras] Tipo desconocido "${quarantinedRawType}" puesto en cuarentena al leer extra ${String(r.id ?? '')} de planning ${String(r.planning_id ?? '')}.`
+    );
+  }
   return {
     id: r.id as string,
     planningId: r.planning_id as string,
     planning_id: r.planning_id as string,
-    type: assertPlanningExtraType(r.type),
+    type,
     title: r.title as string,
     keyIndex: (r.key_index as number | null) ?? null,
     key_index: (r.key_index as number | null) ?? null,
@@ -24,6 +36,7 @@ export function mapRawPlanningExtra(r: Record<string, unknown>): PlanningExtraRe
     content_text: r.content_text as string,
     createdAt: r.created_at as Date,
     created_at: r.created_at as Date,
+    ...(quarantinedRawType ? { rawTypeQuarantined: quarantinedRawType } : {}),
   };
 }
 
@@ -91,11 +104,13 @@ export async function createPlanningExtra(
     throw new Error('Planeación no encontrada o no autorizada');
   }
 
+  const validatedType = assertPlanningExtraType(data.type);
+
   const rows = await sql()`
     INSERT INTO planning_extras (planning_id, type, title, key_index, content_text)
     VALUES (
       ${data.planningId}::uuid,
-      ${data.type},
+      ${validatedType},
       ${data.title},
       ${data.keyIndex},
       ${data.contentText}

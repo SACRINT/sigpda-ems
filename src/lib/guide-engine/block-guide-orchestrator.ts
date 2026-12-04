@@ -77,9 +77,9 @@ import {
 } from './evaluation-instrument-generator';
 import {
   buildSessionMicroInstrumentsAndCompendium,
-  computeEvaluationExtrasHash,
   type EvaluationExtraDocumentDraft,
 } from './session-micro-instrument-builder';
+import { computeEvaluationExtrasHash } from './evaluation-integrity';
 import { obtenerInstrumentoPorId } from '@/lib/catalogo-instrumentos';
 import type {
   ActiveWorkTextbook,
@@ -170,6 +170,8 @@ export interface OrchestratorOptions {
   ) => void | Promise<void>;
   /** Override opcional del rollout de evaluación diversificada (PR 5.1; respeta kill-switch env). */
   diversifiedEvaluation?: boolean;
+  /** Timestamp ISO inyectable para determinismo en pruebas editoriales. */
+  generatedAt?: string;
 }
 
 /**
@@ -385,6 +387,8 @@ export async function generateBlockWorkTextbook(
     hasExistingExtras: false,
   });
 
+  const blockGeneratedAt = options.generatedAt || new Date().toISOString();
+
   // ── Fase 3.5 (PR 5.1): Selector determinista pre-writers ($0 IA) ─────────
   const diversifiedRollout = resolveDiversifiedEvaluationRollout({
     planningId,
@@ -397,6 +401,7 @@ export async function generateBlockWorkTextbook(
         blueprint,
         planning,
         curriculum: curriculumContext,
+        generatedAt: blockGeneratedAt,
       })
     : null;
   const preWriterSummativeCatalog = preWriterEvaluationPlan
@@ -1128,7 +1133,7 @@ export async function generateBlockWorkTextbook(
       microCompendiumTitle: microResult.compendiumDocument.title,
       microCompendiumHash: microResult.compendiumDocument.contentHash,
       renderedExtrasHash,
-      generatedAt: new Date().toISOString(),
+      generatedAt: blockGeneratedAt,
     };
 
     assertValidBlockEvaluationPlan(completeDiversifiedPlan, budget.sessionsPerBlock, missions.length);
@@ -1166,7 +1171,7 @@ export async function generateBlockWorkTextbook(
       aiWords,
       fallbackWords,
     },
-    generatedAt: new Date().toISOString(),
+    generatedAt: blockGeneratedAt,
     qualityScore: validation.qualityScore,
     qualityWarning:
       validation.qualityWarning ||

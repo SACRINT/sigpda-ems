@@ -106,12 +106,12 @@ export const DOC_TYPE_CONFIG: Record<string, DocTypeMetadata> = {
     description: 'Diagramas, infografías y artefactos visuales de apoyo curricular.',
   },
   evaluation: {
-    label: 'CUESTIONARIO DIAGNÓSTICO DE SABERES',
-    shortLabel: 'DIAGNÓSTICO',
+    label: 'INSTRUMENTO OFICIAL DE EVALUACIÓN',
+    shortLabel: 'EVALUACIÓN',
     color: [15, 52, 96],
     hex: '0F3460',
     icon: '🎯',
-    description: 'Instrumento diagnóstico de activación de saberes previos y evaluación formativa MCCEMS.',
+    description: 'Instrumento especializado de evaluación formativa y sumativa MCCEMS.',
   },
   observation_guide: {
     label: 'GUÍA DE OBSERVACIÓN DE DESEMPEÑO',

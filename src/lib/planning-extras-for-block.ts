@@ -218,15 +218,15 @@ export function selectAllExtrasCombined<T extends BlockExtraLike>(
 }
 
 function resolveEvaluationOrderRank(extra: Pick<BlockExtraLike, 'type' | 'title'>): number {
-  const title = extra.title || '';
-  if (/Evaluaci[oó]n\s+Sumativa|Sumativo|Integrador[a]?/i.test(title)) {
+  const title = (extra.title || '').trim();
+  if (/^Evaluaci[oó]n\s+Sumativa\s*[—\-·:]/i.test(title) || /Evaluaci[oó]n\s+Sumativa|Sumativo|Integrador[a]?/i.test(title)) {
     return 0;
   }
-  const missionMatch = /Misi[oó]n\s+(\d+)/i.exec(title);
+  const missionMatch = /^Misi[oó]n\s+(\d+)\b/i.exec(title) || /Misi[oó]n\s+(\d+)/i.exec(title);
   if (missionMatch) {
     return 10 + Number.parseInt(missionMatch[1], 10);
   }
-  if (extra.type === 'exit_ticket' || /Micro-Instrumentos/i.test(title)) {
+  if (extra.type === 'exit_ticket' || /^Micro-Instrumentos\b|Micro-Instrumentos/i.test(title)) {
     return 900;
   }
   if (extra.type === 'rubric') return 1;
@@ -246,7 +246,8 @@ function belongsToBlock(extra: BlockExtraLike, targetBlockIndex: number): boolea
 /**
  * Selecciona y ordena todos los instrumentos de evaluación (legacy + diversificados PR 5.1)
  * para `07_Instrumentos` (bloque específico o compilado semestral), excluyendo payloads visuales JSON
- * y conservando el orden canónico: Sumativo de bloque -> Misión 1..N -> Micro-instrumentos.
+ * y registros puestos en cuarentena por tipo desconocido, y conservando el orden canónico:
+ * Sumativo de bloque -> Misión 1..N -> Micro-instrumentos.
  */
 export function selectEvaluationExtrasOrdered<T extends BlockExtraLike>(
   allExtras: T[],
@@ -254,7 +255,10 @@ export function selectEvaluationExtrasOrdered<T extends BlockExtraLike>(
   blockIndex?: number | null
 ): T[] {
   const evalPool = allExtras.filter(
-    (ex) => !isStructuredVisualPayload(ex.content_text) && isEvaluationExtraType(ex.type)
+    (ex) =>
+      !(ex as { rawTypeQuarantined?: unknown }).rawTypeQuarantined &&
+      !isStructuredVisualPayload(ex.content_text) &&
+      isEvaluationExtraType(ex.type)
   );
   if (evalPool.length === 0) return [];
 

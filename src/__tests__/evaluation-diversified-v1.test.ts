@@ -54,6 +54,7 @@ vi.mock('@/lib/visual-engine/visual-asset-manager', () => ({
 }));
 
 import { cascadeBlockMaterials } from '@/lib/guide-engine/cascade-block-materials';
+import { mapRawPlanningExtra } from '@/lib/db/planning-extras';
 import PlanningDownloadsHub from '@/components/planeacion/PlanningDownloadsHub';
 
 function buildFixturePlanning(sessionsPerBlock = 12): {
@@ -720,7 +721,11 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
     (mockSqlFn as unknown as { transaction: unknown }).transaction = vi.fn(
       async (build: (exec: typeof mockSqlFn) => Promise<unknown>[]) => {
         const exec = ((strings: TemplateStringsArray, ...params: unknown[]) => {
-          capturedQueries.push({ sql: strings.join(' ? '), params });
+          const joined = strings.join(' ? ');
+          capturedQueries.push({ sql: joined, params });
+          if (joined.includes('UPDATE plannings') && joined.includes('RETURNING id')) {
+            return Promise.resolve([{ id: planning.id }]);
+          }
           return Promise.resolve([]);
         }) as unknown as typeof mockSqlFn;
         const promises = build(exec);
@@ -763,6 +768,222 @@ describe('PR 5.1 · Gobernanza, Generador Post-Writers, Atomicidad SSoT y 07_Ins
     });
     expect(cascadeFail.success).toBe(false);
     expect(cascadeFail.error).toContain('simulated DB constraint rollback');
+
+    // Bloqueante 1a: bajo db.transaction, si UPDATE ... RETURNING id afecta 0 filas (conflicto versión),
+    // cada DELETE/INSERT exige EXISTS(lastWriteToken/version), se incluye la aserción final y retorna success:false
+    const conflictTxQueries: string[] = [];
+    (mockSqlFn as unknown as { transaction: unknown }).transaction = vi.fn(
+      async (build: (exec: typeof mockSqlFn) => Promise<unknown>[]) => {
+        const exec = ((strings: TemplateStringsArray) => {
+          const joined = strings.join(' ? ');
+          conflictTxQueries.push(joined);
+          if (joined.includes('UPDATE plannings') && joined.includes('RETURNING id')) {
+            return Promise.resolve([]); // 0 filas afectadas por conflicto de versión
+          }
+          return Promise.resolve([]);
+        }) as unknown as typeof mockSqlFn;
+        return Promise.all(build(exec));
+      }
+    );
+    const conflictTxRes = await cascadeBlockMaterials(planning.id, 0, workbook, planning.teacherId, {
+      failOnAnyError: true,
+      persistWorkbookAtomically: true,
+      diversifiedEvaluationDocuments: allEvalDocs,
+    });
+    expect(conflictTxRes.success).toBe(false);
+    expect(conflictTxRes.error).toContain('0 filas');
+    const guardedMutations = conflictTxQueries.filter(
+      (q) => q.includes('DELETE FROM planning_extras') || q.includes('INSERT INTO planning_extras')
+    );
+    expect(guardedMutations.length).toBeGreaterThan(0);
+    expect(guardedMutations.every((q) => q.includes("lastWriteToken"))).toBe(true);
+    expect(conflictTxQueries.some((q) => q.includes('WORKBOOK_VERSION_CONFLICT'))).toBe(true);
+
+    // Bloqueante 1b: sin .transaction (secuencial), UPDATE 0 filas aborta ANTES de ejecutar DELETE/INSERT
+    delete (mockSqlFn as unknown as { transaction?: unknown }).transaction;
+    const seqQueries: string[] = [];
+    mockSqlFn.mockImplementation(async (strings: TemplateStringsArray) => {
+      const joined = strings.join(' ? ');
+      seqQueries.push(joined);
+      if (joined.includes('FROM plannings') && joined.includes('SELECT')) {
+        return [
+          {
+            uac_name: planning.uacName,
+            component: planning.component,
+            curriculum_name: planning.curriculumName,
+            sequence_json: null,
+            content_json: null,
+            extracted_data: null,
+            workbooks_json: { block_0: { version: 5 } },
+          },
+        ];
+      }
+      if (joined.includes('UPDATE plannings')) {
+        return []; // 0 filas afectadas
+      }
+      return [];
+    });
+    const seqConflictRes = await cascadeBlockMaterials(planning.id, 0, workbook, planning.teacherId, {
+      failOnAnyError: true,
+      persistWorkbookAtomically: true,
+      diversifiedEvaluationDocuments: allEvalDocs,
+    });
+    expect(seqConflictRes.success).toBe(false);
+    expect(
+      seqQueries.some((q) => q.includes('DELETE FROM planning_extras') || q.includes('INSERT INTO planning_extras'))
+    ).toBe(false);
+
+    // S7 vivo en descarga scoped (checkFullBlockPersistence:false + checkDiversifiedEvaluationSuite:true)
+    const tamperedDocs = [...allEvalDocs];
+    tamperedDocs[0] = { ...tamperedDocs[0], contentText: `${tamperedDocs[0].contentText}\n<!-- alterado -->` };
+    const s7ScopedFail = reviewBlockMaterials({
+      workbook,
+      blockSequence: syncedSeq,
+      extracted,
+      persistedExtras: tamperedDocs.map((d, idx) => ({
+        id: `tamper-${idx}`,
+        type: d.extraType,
+        title: d.title,
+        key_index: 0,
+        content_text: d.contentText,
+      })),
+      checkFullBlockPersistence: false,
+      checkDiversifiedEvaluationSuite: true,
+    });
+    expect(s7ScopedFail.ok).toBe(false);
+    expect(
+      s7ScopedFail.errors.some((i) => i.code === 'S7_DIVERSIFIED_HASH_MISMATCH')
+    ).toBe(true);
+
+    // Conteo exacto obligatorio (rechaza extras sobrantes > expected) y hash obligatorio
+    const extraCountOverflow = await cascadeBlockMaterials(planning.id, 0, workbook, planning.teacherId, {
+      failOnAnyError: true,
+      persistWorkbookAtomically: true,
+      diversifiedEvaluationDocuments: [...allEvalDocs, allEvalDocs[allEvalDocs.length - 1]],
+    });
+    expect(extraCountOverflow.success).toBe(false);
+    expect(extraCountOverflow.error).toContain('Conteo exacto');
+
+    const wbWithoutHash: ActiveWorkTextbook = {
+      ...workbook,
+      evaluationSection: {
+        ...workbook.evaluationSection,
+        diversifiedPlan: { ...completePlan, renderedExtrasHash: undefined },
+      },
+    };
+    const missingHashRes = await cascadeBlockMaterials(planning.id, 0, wbWithoutHash, planning.teacherId, {
+      failOnAnyError: true,
+      persistWorkbookAtomically: true,
+      diversifiedEvaluationDocuments: allEvalDocs,
+    });
+    expect(missingHashRes.success).toBe(false);
+    expect(missingHashRes.error).toContain('renderedExtrasHash');
+  });
+
+  it('normaliza títulos arbitrarios (ej. exam "Examen de bloque") para asegurar orden de 07_Instrumentos y soporta cuarentena segura', async () => {
+    const { planning, curriculum, blueprint, missions, projectSection } = buildFixturePlanning(12);
+    const plan = selectBlockEvaluationPlan({ blueprint, planning, curriculum });
+    const dummyEvalSection = {
+      source: 'generated_fresh' as const,
+      rubric: [
+        {
+          criterion: 'Dominio conceptual Química I',
+          weightPercent: 100,
+          levels: [
+            { levelName: 'Excelente' as const, points: 10, descriptor: 'Excelente dominio' },
+            { levelName: 'Bueno' as const, points: 8, descriptor: 'Buen dominio' },
+            { levelName: 'Suficiente' as const, points: 6, descriptor: 'Suficiente' },
+            { levelName: 'Requiere Apoyo' as const, points: 4, descriptor: 'Requiere apoyo' },
+          ],
+        },
+      ],
+      checklist: [
+        { item: 'Aplica protocolo de laboratorio e instrumento NOM completo.', category: 'Seguridad' },
+        { item: 'Registra mediciones de agua escolar en bitácora calibrada.', category: 'Procedimiento' },
+      ],
+      criticalThinkingQuiz: [],
+      metacognitiveReflection: { prompts: ['¿Qué aprendizaje clave obtuviste hoy?'] },
+    };
+
+    const specs = [plan.blockSummative, ...plan.missionInstruments];
+    const examMarkdown =
+      '# EXAMEN DE BLOQUE QUÍMICA I\n\nProyecto Agua Limpia en la Comunidad.\n\n' +
+      '| Reactivo | Tipo | Saber | Respuesta | Puntaje |\n' +
+      '|---|---|---|---|---|\n' +
+      '| Calcula molaridad de muestra escolar | Opción múltiple | Estequiometría | 0.25 M en cisterna | 25 |\n'.repeat(4);
+
+    // Simula salida IA con título arbitrario "Examen de bloque" (sin palabra Sumativa) y texto rodeado por markdown
+    mockGenerateWithRotation.mockResolvedValueOnce(
+      'Aquí tienes el resultado solicitado:\n```json\n' +
+        JSON.stringify({
+          instruments: specs.map((s, i) => ({
+            id: s.id,
+            title: i === 0 ? 'Examen de bloque' : `Actividad evaluativa ${s.missionIndex}`,
+            criteriaCount: 4,
+            markdown: examMarkdown,
+          })),
+        }) +
+        '\n```'
+    );
+
+    const gen = await generateDiversifiedEvaluationInstruments({
+      plan,
+      missions,
+      projectSection,
+      evaluationSection: dummyEvalSection,
+      planning,
+      curriculum,
+      teacherId: planning.teacherId,
+    });
+
+    expect(gen.documents[0].title).toBe('Evaluación Sumativa — Examen de bloque');
+    expect(gen.documents[1].title).toMatch(/^Misión 1 — /);
+
+    // Invertido intencionalmente en DB (misiones antes del sumativo y un registro cuarentenado)
+    const quarantined = mapRawPlanningExtra({
+      id: 'q-99',
+      planning_id: planning.id,
+      type: 'future_unknown_v9',
+      title: 'Instrumento futuro',
+      key_index: 0,
+      content_text: 'contenido futuro',
+      created_at: new Date(),
+    });
+    expect(quarantined.rawTypeQuarantined).toBe('future_unknown_v9');
+
+    const dbOrderedInput = [
+      ...gen.documents.slice(1).map((d, i) => ({
+        id: `doc-m-${i + 1}`,
+        type: d.extraType,
+        title: d.title,
+        key_index: 0,
+        content_text: d.contentText,
+        created_at: new Date(2026, 11, 1, 10, 0, i),
+      })),
+      {
+        id: 'doc-sum-0',
+        type: 'exam',
+        title: gen.documents[0].title,
+        key_index: 0,
+        content_text: gen.documents[0].contentText,
+        created_at: new Date(2026, 11, 1, 10, 5, 0), // creado después, pero igual debe ir primero
+      },
+      {
+        id: quarantined.id,
+        type: quarantined.type,
+        title: quarantined.title,
+        key_index: quarantined.key_index,
+        content_text: quarantined.content_text,
+        created_at: quarantined.created_at,
+        rawTypeQuarantined: quarantined.rawTypeQuarantined,
+      },
+    ];
+
+    const ordered = selectEvaluationExtrasOrdered(dbOrderedInput, null, 0);
+    expect(ordered).toHaveLength(gen.documents.length);
+    expect(ordered[0].id).toBe('doc-sum-0');
+    expect(ordered[0].title).toBe('Evaluación Sumativa — Examen de bloque');
+    expect(ordered.some((x) => x.id === 'q-99')).toBe(false);
   });
 
   it('UI Hub y etiquetas de catálogo soportan instrumentos diversificados y preservan compatibilidad legacy', () => {

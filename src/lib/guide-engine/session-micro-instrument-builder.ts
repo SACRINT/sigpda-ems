@@ -11,9 +11,13 @@
  *     que `planning_extras` coincide 1:1 con `diversifiedPlan.renderedExtrasHash`.
  */
 
-import { createHash } from 'crypto';
 import type { EvaluationExtraType } from '@/lib/planning-extras-types';
-import { findPlaceholderToken } from './material-review';
+import {
+  computeEvaluationExtrasHash,
+  findPlaceholderToken,
+  sha256Utf8,
+} from './evaluation-integrity';
+export { computeEvaluationExtrasHash, sha256Utf8 };
 import type {
   BlockEvaluationPlan,
   DiversifiedEvaluationInstrumentSpec,
@@ -32,30 +36,7 @@ export interface EvaluationExtraDocumentDraft {
   criteriaCount?: number;
 }
 
-export function sha256Utf8(text: string): string {
-  return createHash('sha256').update(text.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
-}
-
-/**
- * Calcula un hash determinista (independiente del orden UUID/timestamp de SQL)
- * del conjunto de documentos evaluativos a persistir en `planning_extras`.
- */
-export function computeEvaluationExtrasHash(
-  docs: ReadonlyArray<{ extraType: string; title: string; contentText: string }>
-): string {
-  const canonicalPayload = docs
-    .map((doc) => ({
-      extraType: doc.extraType.trim(),
-      title: doc.title.trim(),
-      contentHash: sha256Utf8(doc.contentText),
-    }))
-    .sort((a, b) =>
-      `${a.extraType}::${a.title}::${a.contentHash}`.localeCompare(
-        `${b.extraType}::${b.title}::${b.contentHash}`
-      )
-    );
-  return sha256Utf8(JSON.stringify(canonicalPayload));
-}
+// Hash helpers re-exportados desde `./evaluation-integrity` (módulo neutral sin ciclos).
 
 function cleanSnippet(raw: string | undefined | null, fallback: string, maxLen = 115): string {
   const normalized = (raw || '').replace(/[\r\n\t|]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -199,7 +180,7 @@ export function buildSessionMicroInstrumentsAndCompendium(
   const blockNum = plan.blockIndex + 1;
   const firstSession = enrichedMicros[0]?.sessionNumber ?? 1;
   const lastSession = enrichedMicros[enrichedMicros.length - 1]?.sessionNumber ?? enrichedMicros.length;
-  const title = `Micro-Instrumentos de Evaluación Rápida por Sesión (S${firstSession}–S${lastSession}) · Bloque ${blockNum}`;
+  const title = `Micro-Instrumentos — Evaluación Rápida por Sesión (S${firstSession}–S${lastSession}) · Bloque ${blockNum}`;
 
   const lines: string[] = [
     `# ${title.toUpperCase()}`,
