@@ -186,9 +186,13 @@ async function main() {
     const afterCommit = await readConstraintState(client);
     const commitMissing = EXPECTED_21_TYPES.filter((t) => !afterCommit.types.includes(t));
     const commitExtra = afterCommit.types.filter((t) => !expectedSet.has(t));
-    if (commitMissing.length > 0 || commitExtra.length > 0) {
+    if (
+      commitMissing.length > 0 ||
+      commitExtra.length > 0 ||
+      afterCommit.types.length !== EXPECTED_21_TYPES.length
+    ) {
       throw new Error(
-        `Constraint tras COMMIT no coincide 1:1 con 21 tipos: faltan [${commitMissing.join(', ')}]; sobran [${commitExtra.join(', ')}]`
+        `Constraint tras COMMIT no coincide 1:1 con 21 tipos (${afterCommit.types.length} encontrados): faltan [${commitMissing.join(', ')}]; sobran [${commitExtra.join(', ')}]`
       );
     }
     console.log('✅ MIGRACIÓN APLICADA Y VERIFICADA:', {

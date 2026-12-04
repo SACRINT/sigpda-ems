@@ -247,7 +247,15 @@ function resolveEvaluationOrderRank(extra: Pick<BlockExtraLike, 'type' | 'title'
   return 500;
 }
 
-function belongsToBlock(extra: BlockExtraLike, targetBlockIndex: number): boolean {
+function belongsToBlock(
+  extra: BlockExtraLike,
+  targetBlockIndex: number,
+  block: { activityIndices: number[] } | undefined,
+  hasLegacyKeys: boolean
+): boolean {
+  if (hasLegacyKeys && block) {
+    return extra.key_index !== null && block.activityIndices.includes(extra.key_index);
+  }
   if (extra.key_index === targetBlockIndex) return true;
   if (extra.key_index !== null && extra.key_index !== undefined) {
     const resolved = resolveBlockNumber(extra.key_index);
@@ -261,6 +269,8 @@ function belongsToBlock(extra: BlockExtraLike, targetBlockIndex: number): boolea
  * para `07_Instrumentos` (bloque específico o compilado semestral), excluyendo payloads visuales JSON
  * y registros puestos en cuarentena por tipo desconocido, y conservando el orden canónico:
  * Sumativo de bloque -> Misión 1..N -> Micro-instrumentos.
+ * Nota: PR 5.1 persiste siempre `key_index` canónico en `{0, 1, 2}`; cuando existen extras
+ * heredados con `key_index > 2`, `belongsToBlock` resuelve por `activityIndices` igual que `selectExtrasForBlock`.
  */
 export function selectEvaluationExtrasOrdered<T extends BlockExtraLike>(
   allExtras: T[],
@@ -306,8 +316,15 @@ export function selectEvaluationExtrasOrdered<T extends BlockExtraLike>(
       blockIndex,
       'checklist'
     );
+    const hasLegacyDiversifiedKeys = evalPool.some(
+      (e) => e.key_index !== null && e.key_index > 2
+    );
+    const targetBlock = blocks.find((b) => b.blockIndex === blockIndex);
     const blockDiversified = evalPool.filter(
-      (e) => e.type !== 'rubric' && e.type !== 'checklist' && belongsToBlock(e, blockIndex)
+      (e) =>
+        e.type !== 'rubric' &&
+        e.type !== 'checklist' &&
+        belongsToBlock(e, blockIndex, targetBlock, hasLegacyDiversifiedKeys)
     );
     const merged = [...legacyRubrics, ...legacyChecklists, ...blockDiversified];
     const deduped = new Map<string, T>();

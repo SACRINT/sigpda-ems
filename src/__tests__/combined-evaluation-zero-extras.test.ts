@@ -32,6 +32,7 @@ vi.mock('@/lib/logger', () => ({
 import { GET as GET_COMBINED_PDF } from '@/app/api/pdf/extra/combined/route';
 import { GET as GET_COMBINED_DOCX } from '@/app/api/docx/extra/combined/route';
 import { reviewCombinedExtrasBeforeExport } from '@/lib/guide-engine/combined-extras-review';
+import { computeEvaluationExtrasHash } from '@/lib/guide-engine/session-micro-instrument-builder';
 import type { GeneratedPlanningContent } from '@/types/planning';
 
 const planningId = '11111111-1111-4111-8111-111111111111';
@@ -253,9 +254,9 @@ describe('Combined PDF/DOCX evaluation S7 fail-closed para bloques con 0 extras'
     expect(legacyDocxRes.status).toBe(404);
   });
 
-  it('P2: compilado omite bloques legacy sin extras ni diversifiedPlan y resuelve key_index > 2 por activityIndices', async () => {
-    const legacyWb1 = {
-      ...makeWorkbookWithDiversifiedPlan(1),
+  it('P2/P3: compilado omite bloques legacy vacíos y ejecuta S7 real con key_index > 2 resuelto por activityIndices', async () => {
+    const legacyEmptyWb0 = {
+      ...makeWorkbookWithDiversifiedPlan(0),
       evaluationSection: {
         source: 'generated_fresh' as const,
         rubric: [],
@@ -264,33 +265,92 @@ describe('Combined PDF/DOCX evaluation S7 fail-closed para bloques con 0 extras'
         metacognitiveReflection: { prompts: [] },
       },
     };
-    const wb0Clean = {
-      ...makeWorkbookWithDiversifiedPlan(0),
-      missions: [],
+    const b2Docs = [
+      {
+        extraType: 'exam',
+        title: 'Evaluación Sumativa — Examen de bloque',
+        contentText:
+          'Instrumento sumativo de Bloque III con reactivos contextualizados en Química I y criterios observables completos para superar el mínimo requerido.'.repeat(
+            2
+          ),
+      },
+      {
+        extraType: 'bitacora',
+        title: 'Misión 1 — Bitácora experimental',
+        contentText:
+          'Bitácora de registro experimental de Bloque III con observaciones, hipótesis, procedimiento de seguridad y conclusiones verificables.'.repeat(
+            2
+          ),
+      },
+      {
+        extraType: 'exit_ticket',
+        title: 'Micro-Instrumentos Formativos de Sesión — Bloque III',
+        contentText:
+          'Compendio de tickets de salida formativos para verificar comprensión conceptual y cierre experimental de cada sesión del Bloque III.'.repeat(
+            2
+          ),
+      },
+    ];
+    const b2WorkbookDiversified = {
+      ...makeWorkbookWithDiversifiedPlan(2),
+      missions: [
+        {
+          missionIndex: 1,
+          title: 'Misión 1 — Análisis Químico Comunitario',
+          coveredSessions: [1, 2, 3],
+          sessionTopic: 'Estequiometría aplicada al análisis escolar de agua',
+          sessionFocus: 'Cálculo molar y protocolo de muestreo comunitario PAEC',
+          phenomenonHook: {
+            story: 'Muestreo de calidad del agua en cisterna escolar comunitaria.',
+            detonatingQuestion: '¿Cómo determinar la concentración molar de solutos en la muestra?',
+          },
+          conceptZero: {
+            physicalAnalogy: 'Preparación de disolución estándar para calibración de laboratorio.',
+            coreExplanation: 'La concentración molar relaciona cantidad de sustancia con volumen en litros.',
+          },
+          iDoSection: {
+            stepByStepDemo: 'Demostración de pesaje en balanza analítica y aforo a matraz volumétrico.',
+          },
+          weDoSection: {
+            guidedPractice: 'Medición por equipos con diluciones seriadas y registro experimental.',
+            workbookElements: [],
+          },
+          sessionPlans: [],
+        },
+      ],
       evaluationSection: {
-        source: 'generated_fresh' as const,
+        ...makeWorkbookWithDiversifiedPlan(2).evaluationSection,
         rubric: [
           {
-            criterion: 'Rúbrica Química I',
-            weightPercent: 100,
+            criterion: 'Aplica estequiometría y análisis de muestras de agua escolar en Química I',
+            weightPercent: 50,
             levels: [
-              { levelName: 'Excelente' as const, points: 10, descriptor: 'Excelente' },
-              { levelName: 'Bueno' as const, points: 8, descriptor: 'Bueno' },
-              { levelName: 'Suficiente' as const, points: 6, descriptor: 'Suficiente' },
-              { levelName: 'Requiere Apoyo' as const, points: 4, descriptor: 'Apoyo' },
+              { levelName: 'Excelente' as const, points: 10, descriptor: 'Realiza cálculos molares exactos y fundamenta su interpretación con evidencias del laboratorio comunitario.' },
+              { levelName: 'Bueno' as const, points: 8, descriptor: 'Realiza cálculos molares correctos con apoyo parcial en la interpretación comunitaria.' },
+              { levelName: 'Suficiente' as const, points: 6, descriptor: 'Resuelve procedimientos básicos con omisiones menores de unidades.' },
+              { levelName: 'Requiere Apoyo' as const, points: 4, descriptor: 'Presenta dificultades para plantear relaciones estequiométricas básicas.' },
+            ],
+          },
+          {
+            criterion: 'Documenta hallazgos y normas de seguridad NOM en bitácora experimental de equipo',
+            weightPercent: 50,
+            levels: [
+              { levelName: 'Excelente' as const, points: 10, descriptor: 'Registra mediciones trazables, EPP completo y conclusiones argumentadas en equipo.' },
+              { levelName: 'Bueno' as const, points: 8, descriptor: 'Registra la mayoría de las mediciones y normas de seguridad establecidas.' },
+              { levelName: 'Suficiente' as const, points: 6, descriptor: 'Registra resultados elementales sin contraste completo con hipótesis.' },
+              { levelName: 'Requiere Apoyo' as const, points: 4, descriptor: 'Registro incompleto que omite condiciones de seguridad básicas.' },
             ],
           },
         ],
-        checklist: [{ item: 'Cumple práctica', category: 'General' }],
-        criticalThinkingQuiz: [],
-        metacognitiveReflection: { prompts: ['Reflexión'] },
+        checklist: [
+          { item: 'Verifica equipo de protección personal (bata, lentes y guantes) antes de manipular reactivos escolares.', category: 'Seguridad NOM' },
+          { item: 'Entrega bitácora experimental de Bloque III con registros de pH, masa molar y balance de materia completo.', category: 'Evidencia de producto' },
+        ],
+        diversifiedPlan: {
+          ...makeWorkbookWithDiversifiedPlan(2).evaluationSection.diversifiedPlan!,
+          renderedExtrasHash: computeEvaluationExtrasHash(b2Docs),
+        },
       },
-    };
-    const legacyWb2WithRubric = {
-      ...wb0Clean,
-      id: 'wtb-b2',
-      blockIndex: 2,
-      blockName: 'Bloque III',
     };
 
     const contentWithLegacyActivities = {
@@ -306,7 +366,9 @@ describe('Combined PDF/DOCX evaluation S7 fail-closed para bloques con 0 extras'
       },
     } as unknown as GeneratedPlanningContent;
 
-    const auditRes = await reviewCombinedExtrasBeforeExport({
+    // Bloque 0 es legacy vacío (0 extras y sin diversifiedPlan -> omitido sin 422 espurio);
+    // Bloque 2 tiene diversifiedPlan y sus 3 docs heredados usan key_index 4 y 5 (activityIndices [4, 5])
+    const okEvalAudit = await reviewCombinedExtrasBeforeExport({
       planningId,
       planning: {
         uac_name: 'Química I',
@@ -314,27 +376,84 @@ describe('Combined PDF/DOCX evaluation S7 fail-closed para bloques con 0 extras'
         curriculum_name: 'MCCEMS',
         content_json: contentWithLegacyActivities,
         workbooks_json: {
-          block_1: { version: 1, current: legacyWb1 },
-          block_2: { version: 1, current: legacyWb2WithRubric },
+          block_0: { version: 1, current: legacyEmptyWb0 },
+          block_2: { version: 1, current: b2WorkbookDiversified },
         },
       },
-      cleanType: 'lesson_plan',
-      isEvaluationType: false,
+      cleanType: 'evaluation',
+      isEvaluationType: true,
       blockIndex: null,
       allExtras: [
         {
-          id: 'legacy-lp-b2',
-          type: 'lesson_plan',
-          title: 'Sesión 1: Enlace químico',
-          key_index: 5, // key_index heredado > 2 mapeado por activityIndices al Bloque 2
-          content_text:
-            'Fase de Apertura: encuadre de Química I. Fase de Desarrollo: análisis experimental guiado. Fase de Cierre: recapitulación con producto esperado y evaluación formativa completa para cumplir el mínimo de caracteres requerido por el revisor.'.repeat(2),
+          id: 'legacy-b2-sum',
+          type: 'exam',
+          title: b2Docs[0].title,
+          key_index: 4,
+          content_text: b2Docs[0].contentText,
+        },
+        {
+          id: 'legacy-b2-m1',
+          type: 'bitacora',
+          title: b2Docs[1].title,
+          key_index: 5,
+          content_text: b2Docs[1].contentText,
+        },
+        {
+          id: 'legacy-b2-micro',
+          type: 'exit_ticket',
+          title: b2Docs[2].title,
+          key_index: 5,
+          content_text: b2Docs[2].contentText,
         },
       ],
       getBlockWorkbook: async () => null,
     });
+    expect(okEvalAudit.errors).toEqual([]);
 
-    // Bloque 1 legacy (sin extras y sin diversifiedPlan) no provoca 422 espurio; key_index=5 cae al Bloque 2 sin falso S7
-    expect(auditRes.errors.filter((e) => e.code === 'S7_MISSING_PERSISTED_MATERIAL')).toEqual([]);
+    // Un key_index=3 (Bloque 1 via activityIndices [2,3]) NO contamina Bloque 2 aunque resolveBlockNumber(3)-1 === 2:
+    // en S7 de Bloque 2 falta Misión 1 (solo llegan key_index=4 y micro=5 -> 2 de 3) -> dispara S7_MISSING_PERSISTED_MATERIAL real.
+    const missingFromB2Audit = await reviewCombinedExtrasBeforeExport({
+      planningId,
+      planning: {
+        uac_name: 'Química I',
+        component: 'fundamental',
+        curriculum_name: 'MCCEMS',
+        content_json: contentWithLegacyActivities,
+        workbooks_json: {
+          block_0: { version: 1, current: legacyEmptyWb0 },
+          block_2: { version: 1, current: b2WorkbookDiversified },
+        },
+      },
+      cleanType: 'evaluation',
+      isEvaluationType: true,
+      blockIndex: null,
+      allExtras: [
+        {
+          id: 'legacy-b2-sum',
+          type: 'exam',
+          title: b2Docs[0].title,
+          key_index: 4,
+          content_text: b2Docs[0].contentText,
+        },
+        {
+          id: 'legacy-b1-other',
+          type: 'bitacora',
+          title: b2Docs[1].title,
+          key_index: 3, // pertenece a Bloque 1 por activityIndices, no a Bloque 2
+          content_text: b2Docs[1].contentText,
+        },
+        {
+          id: 'legacy-b2-micro',
+          type: 'exit_ticket',
+          title: b2Docs[2].title,
+          key_index: 5,
+          content_text: b2Docs[2].contentText,
+        },
+      ],
+      getBlockWorkbook: async () => null,
+    });
+    expect(
+      missingFromB2Audit.errors.some((e) => e.code === 'S7_MISSING_PERSISTED_MATERIAL')
+    ).toBe(true);
   });
 });

@@ -97,6 +97,9 @@ export async function reviewCombinedExtrasBeforeExport(
         }
       }
     }
+    // Invariante institucional MCCEMS (curricular-blocks.ts): exactamente 3 cortes/bloques (0, 1 y 2),
+    // consistente con la validación `blockIndex < 0 || blockIndex > 2` en las rutas combinadas.
+    // Si en el futuro se ampliaran bloques > 2, deberá relajarse tanto esta enumeración como los límites de ruta.
     for (const idx of [0, 1, 2]) {
       candidateIndices.add(idx);
     }
