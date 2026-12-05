@@ -25,15 +25,15 @@ function makeDensePlan(n: number, extraText = '') {
     sessionNumber: n,
     contractVersion: 'v3' as const,
     objetivo: `Lo que vas a aprender en la sesión ${n} ${extraText}`,
-    motivacion: words(90),
-    saberesPrevios: words(60),
-    contenido: [para(160), para(160), `${words(160)} ${extraText}.`].join('\n\n'),
-    ejemploResuelto: `Planteamiento: ${words(60)}\nPaso 1: ${words(70)}\nPaso 2: ${words(70)}\nPaso 3: ${words(70)}\nPaso 4: ${words(70)}\nConclusión: x = 7.`,
+    motivacion: words(65),
+    saberesPrevios: words(45),
+    contenido: [para(112), para(112), `${words(112)} ${extraText}.`].join('\n\n'),
+    ejemploResuelto: `Planteamiento: ${words(44)}\nPaso 1: ${words(44)}\nPaso 2: ${words(44)}\nPaso 3: ${words(44)}\nPaso 4: Conclusión: ${words(44)} x = 7.`,
     practica: [
-      { enunciado: `${words(55)} Calcula el valor de x.`, pista: words(35), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
-      { enunciado: `${words(55)} Determina el resultado del caso.`, pista: words(35), solucion: ['Paso 1: x', 'Respuesta final: z'] },
+      { enunciado: `${words(52)} Calcula el valor de x.`, pista: words(20), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
+      { enunciado: `${words(52)} Determina el resultado del caso.`, pista: words(20), solucion: ['Paso 1: x', 'Respuesta final: z'] },
     ],
-    aplicacion: words(90),
+    aplicacion: words(55),
     aplicacionResuelta: {
       planteamiento: `En el invernadero escolar, un equipo de la sesión ${n} evalúa la pérdida nocturna de calor para proponer un recubrimiento térmico sostenible.`,
       pasos: [
@@ -46,7 +46,7 @@ function makeDensePlan(n: number, extraText = '') {
     },
     autoevaluacion: ['¿Puedo explicar el concepto central?', '¿Logré la práctica sin mirar?'],
     recursos: [{ titulo: 'Video educativo', url: 'https://www.youtube.com/results?search_query=x', tipo: 'video' }],
-    productoIntegrador: words(70),
+    productoIntegrador: words(48),
     sintesisVisual: {
       conceptoBreve:
         'La transferencia de energía térmica explica cómo fluye el calor entre cuerpos con distinta temperatura y permite diseñar soluciones eficientes.',
@@ -247,5 +247,78 @@ describe('Fase 3 y 4 — Alineación preventiva, Sharding en Writers y Reparaci�
     expect(repaired.section.sessionPlans?.[0].objetivo).toBe(existingPlans[0].objetivo);
     expect(repaired.section.sessionPlans?.[2].objetivo).toBe(existingPlans[2].objetivo);
     expect(repaired.section.sessionPlans?.[1].contenido).toContain('calorímetro escolar integrado quirúrgicamente');
+  });
+
+  it('applySurgicalSessionRepair usa directivas semánticas por sesión y conserva el resto del redactor', async () => {
+    const existingPlans = [makeDensePlan(4), makeDensePlan(5), makeDensePlan(6)];
+    const previousOutput: WriterOutput = {
+      type: 'lab',
+      section: {
+        missionIndex: 2,
+        title: 'Misión 2',
+        coveredSessions: [4, 5, 6],
+        sessionTopic: 'Tema',
+        sessionFocus: 'Foco',
+        phenomenonHook: { story: 'Historia intacta', detonatingQuestion: '¿P?' },
+        conceptZero: { physicalAnalogy: 'Analogía intacta', coreExplanation: 'Explicación intacta' },
+        iDoSection: { stepByStepDemo: 'Demo intacta' },
+        weDoSection: { guidedPractice: 'Guiada intacta', workbookElements: [] },
+        youDoSection: { autonomousChallenge: 'Reto intacto', workbookElements: [] },
+        troubleshooting: [],
+        formativeCheckpoint: { question: 'Q', reflectionPrompts: [], criteriaChecklist: [] },
+        sessionPlans: existingPlans as never,
+        wordCount: 3600,
+      },
+      wordCount: 3600,
+      tokensUsed: 4680,
+      qualityScore: 88,
+      warnings: [],
+    };
+
+    const directive =
+      '[REPARACIÓN SEMÁNTICA V3] Regenera SOLO la sesión S5. Defecto exacto: aplicacionResuelta repite el caso del ejemploResuelto.';
+    mockGenerate.mockImplementation(async (_sys: string, user: string) => {
+      expect(user).toContain('REPARACIÓN SEMÁNTICA V3');
+      expect(user).toContain('S5');
+      expect(user).toContain('repite el caso del ejemploResuelto');
+      return JSON.stringify({
+        sessionPlans: [makeDensePlan(5, 'corrección semántica aplicada')],
+      });
+    });
+
+    const ctx: SessionShardContext = {
+      input: {
+        planning: { teacherId: 't1', semester: 4 },
+        blockIndex: 0,
+        blockName: 'Bloque 1',
+        sessions: [4, 5, 6].map((n) => ({ sessionNum: n, phase: 'Desarrollo', title: `T${n}`, focus: `F${n}` })),
+        missions: [],
+        paecContext: 'PAEC',
+        studentProfile: 'Perfil',
+        subsystem: 'bge',
+        uacName: 'Física II',
+        targetWords: { min: 3000, ideal: 3600, max: 4200 },
+        scheduler: createWriterScheduler({ maxConcurrency: 2, jitterMs: 0 }),
+      } as never,
+      missionType: 'lab',
+      missionTitle: 'Misión 2',
+      coveredSessions: [4, 5, 6],
+      disciplineName: 'Ciencias Naturales',
+      fallbackContext: { uacName: 'Física II' },
+      targetWordsPerPlan: 900,
+    };
+
+    const repaired = await applySurgicalSessionRepair(
+      ctx,
+      previousOutput,
+      new Map(),
+      new Map([[5, directive]])
+    );
+
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+    expect(repaired.section.phenomenonHook.story).toBe('Historia intacta');
+    expect(repaired.section.sessionPlans?.[0].objetivo).toBe(existingPlans[0].objetivo);
+    expect(repaired.section.sessionPlans?.[2].objetivo).toBe(existingPlans[2].objetivo);
+    expect(repaired.section.sessionPlans?.[1].contenido).toContain('corrección semántica aplicada');
   });
 });

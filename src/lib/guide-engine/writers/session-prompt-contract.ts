@@ -92,7 +92,7 @@ const EPISTEMOLOGICAL_ANCHOR_DIRECTIVE: Record<EpistemologicalFamily, string> = 
   cuantitativa_experimental:
     'ANCLAS DISCIPLINARES (cuantitativa/experimental): incluye magnitudes explícitas con unidades del SI o convencionales, ecuaciones o modelos completos, pasos intermedios verificables y comprobación numérica o formal. Prohibido redactar ejemplos sin datos concretos ni cerrar sin comprobar el resultado.',
   computacional_algoritmica:
-    'ANCLAS DISCIPLINARES (computacional/algorítmica): incluye parámetros técnicos verificables (tamaños en KB/MB/GB, tasas en Mbps, puertos, estructuras de control, pseudocódigo, comandos o reglas de seguridad digital) y casos concretos de aula o comunidad. Prohibido hablar de tecnología en abstracto sin entradas, procesos y salidas explícitas.',
+    'ANCLAS DISCIPLINARES (computacional/algorítmica): incluye parámetros técnicos verificables (puertos, estructuras de control, pseudocódigo, comandos, configuraciones o reglas de seguridad digital) y casos concretos de aula o comunidad. En sesiones de programación, algoritmia o datos, explicita entradas, procesos y salidas; en sesiones de ciudadanía o seguridad digital, verifica con procedimientos, configuraciones y criterios observables. Prohibido hablar de tecnología en abstracto sin entradas, procesos y salidas explícitas; prohibido forzar cálculos aritméticos o problemas de palabras cuando el tema no lo exige.',
   humanistica_comunicativa_social:
     'ANCLAS DISCIPLINARES (humanística/comunicativa/social): utiliza anclas textuales, filosóficas, históricas, lingüísticas o culturales verificables (fragmento breve citado o planteado, autor, corriente, época, hecho documentado, dilema ético o situación comunicativa situada). PROHIBIDO inventar cifras, porcentajes o estadísticas forzadas cuando la UAC es humanística, literaria, lingüística, histórica o artística.',
   corporal_motriz:
@@ -118,12 +118,22 @@ export function buildCanonicalSessionPlanInstructions(
     ? '"tú", "observa", "analiza", "calcula", "comprueba"'
     : '"tú", "observa", "analiza", "argumenta", "redacta"';
   const anchorRule = EPISTEMOLOGICAL_ANCHOR_DIRECTIVE[adapter.family];
+  const appliedStepRequirement = adapter.requiresQuantitativeData
+    ? 'Incluye al menos un cálculo, cifra o métrica de rendimiento real; una suma, resta o regla de tres aislada NO es suficiente para acreditar complejidad técnica.'
+    : adapter.family === 'computacional_algoritmica'
+      ? 'Incluye al menos una salida verificable, una métrica técnica o un criterio de seguridad/rendimiento observado; una suma, resta o regla de tres aislada NO es suficiente para acreditar complejidad técnica.'
+      : 'Incluye al menos una evidencia, parámetro o criterio verificable propio del caso; una suma, resta o regla de tres aislada NO es suficiente para acreditar complejidad técnica.';
+  const appliedScaleRule = adapter.requiresQuantitativeData
+    ? 'Conserva una escala de datos comparable a la del "ejemploResuelto": cambia el escenario y las herramientas, pero no el orden de magnitud.'
+    : 'Conserva un nivel de complejidad y una escala de datos comparable cuando existan datos numéricos: cambia el escenario y las herramientas, pero no el orden de magnitud.';
 
   return `CONTRATO CANÓNICO V3 DE "sessionPlans" (${missionFocus[missionType]}; inicia en la sesión ${firstSession}):
 ESTRUCTURA OBLIGATORIA DE CADA SESIÓN (${SESSION_PLAN_WORD_CONTRACT.targetMin} a ${SESSION_PLAN_WORD_CONTRACT.targetMax} palabras totales por sesión, incluyendo aplicacionResuelta, práctica con solucionario docente y sintesisVisual):
 META OBLIGATORIA DE EXTENSIÓN Y PROFUNDIDAD: redacta entre ${SESSION_PLAN_WORD_CONTRACT.targetMin} y ${SESSION_PLAN_WORD_CONTRACT.targetMax} palabras totales por sesión, con ${f.contenido.min} a ${f.contenido.max} palabras densas en "contenido", ${f.ejemploResuelto.min} a ${f.ejemploResuelto.max} palabras en "ejemploResuelto" y ${f.aplicacionResuelta.min} a ${f.aplicacionResuelta.max} palabras en "aplicacionResuelta". No recortes rigor conceptual ni resumas las últimas sesiones del paquete.
 Escribe SIEMPRE en segunda persona dirigida al estudiante (${actionVerbs}).
 PROHIBIDO usar lenguaje dirigido al docente ("el docente explica", "activar saberes", "dictamen formativo", "el estudiantado").
+PROHIBIDO dirigirte a un evaluador o describir una evaluación externa ("Tu trabajo será evaluado", "el docente revisará", "se calificará"). La comprobación la ejecutas TÚ con un resultado observable.
+PROHIBIDO el tono de manual ("debes", "es necesario", "se debe", "se recomienda") y las etiquetas administrativas de archivo ("expediente de bloque", "portafolio de evidencias"). Escribe "tú calculas", "tú comparas", "tú registras".
 ${anchorRule}
 
 Para CADA sesión solicitada incluye exactamente estos campos:
@@ -142,21 +152,29 @@ Para CADA sesión solicitada incluye exactamente estos campos:
     - "Paso 1:", "Paso 2:" y "Paso 3:": 45 a 52 palabras CADA paso con desarrollo explícito sin saltos mágicos.
     - "Paso 4: Conclusión:" o "Paso 4: Resultado:": 35 a 44 palabras iniciando LITERALMENTE con "Paso 4: Conclusión:" o "Paso 4: Resultado:" para cerrar con verificación e interpretación concreta.
     ${adapter.workedExampleDirective}
+    - El ejemploResuelto debe avanzar sin saltos lógicos: cada paso parte del resultado del anterior. Si el caso pasa de diagnóstico a implementación, explica la validación intermedia con datos o con la comunidad.
+    - Toda métrica o unidad debe estar definida operacionalmente (qué mide, con qué instrumento o registro, unidad, escala y criterio de validez). PROHIBIDO inventar unidades vagas como "unidades de estrés" sin escala, fuente ni forma de medirlas.
+    - La verificación del "Paso 4" debe contrastar el resultado con un límite, norma, cálculo inverso o dato observado; PROHIBIDO solo repetir la operación o reafirmar el resultado.
     REGLA DE FORMATO: "Planteamiento:", "Paso 1:", "Paso 2:", "Paso 3:" y "Paso 4: Conclusión:" SIEMPRE en líneas separadas mediante salto de línea (\\n). NUNCA pegues "Paso N:" después de un punto en la misma línea.
-(h) "aplicacionResuelta": objeto OBLIGATORIO de ${f.aplicacionResuelta.min} a ${f.aplicacionResuelta.max} palabras en total (suma exacta 100–140 palabras) que muestra una APLICACIÓN MODELO ya resuelta sobre un CASO COMPLETAMENTE DISTINTO al de "ejemploResuelto" (otro escenario escolar, comunitario o laboral; PROHIBIDO copiar datos, cifras, fragmentos ni frases de "ejemploResuelto"):
-    - "planteamiento": 25 a 35 palabras presentando el nuevo caso situado y sus condiciones o insumos concretos.
-    - "pasos": arreglo de EXACTAMENTE 3 pasos concretos (15 a 22 palabras cada uno) aplicando el procedimiento o criterio de la sesión al nuevo caso.
+(h) "aplicacionResuelta": objeto OBLIGATORIO de ${f.aplicacionResuelta.min} a ${f.aplicacionResuelta.max} palabras en total (objetivo 100–135; máximo absoluto 140) que muestra una APLICACIÓN MODELO ya resuelta, narrada en segunda persona, sobre un CASO COMPLETAMENTE DISTINTO al de "ejemploResuelto" (otro escenario escolar, comunitario o laboral; PROHIBIDO copiar datos, cifras, fragmentos ni frases de "ejemploResuelto"):
+    - PROHIBIDO reutilizar la misma secuencia de cálculo, fórmula, procedimiento o modelo del "ejemploResuelto" cambiando solo las cifras; usa otro procedimiento, otra variable de decisión o otro producto de análisis (por ejemplo, índice normalizado, comparación de umbrales, cálculo inverso o tabla de decisión).
+    - La aplicación debe resolver el MISMO tipo de procedimiento técnico que pide el objetivo, no una operación aritmética aislada. Exige al menos 2 herramientas, protocolos, estándares, técnicas o parámetros reales de la UAC y una decisión técnica justificada; su complejidad debe ser comparable a la del "ejemploResuelto".
+    - Si el objetivo pide representar un fenómeno (por ejemplo, colonialismo de datos, brecha digital o desigualdad), la aplicación debe modelar ese fenómeno central con sus variables (extracción de datos, quién los captura, beneficio corporativo), no sustituirlo por un tema adyacente como rendimiento escolar o costos.
+    - ${appliedScaleRule}
+    - "planteamiento": 25 a 35 palabras presentando el nuevo caso situado en un plantel o comunidad concreta, con sus condiciones, datos o elementos técnicos.
+    - "pasos": arreglo de EXACTAMENTE 3 pasos secuenciales y EJECUTABLES (15 a 22 palabras cada uno). Cada paso se narra en segunda persona con verbo conjugado en presente ("mides...", "sustituyes...", "comparas..."), opera con los datos, elementos o criterios del caso y produce un resultado parcial verificable. PROHIBIDO el tono imperativo de manual ("Mide...", "Haz...") y PROHIBIDO que los pasos sean solo criterios, descripciones o preguntas de análisis sin decisión ni resultado verificable. ${appliedStepRequirement}
     - "resultado": 15 a 20 palabras con la solución o decisión concreta obtenida.
-    - "verificacion": 15 a 19 palabras explicando cómo comprobar que el resultado cumple los criterios de validez del caso.
+    - "verificacion": 15 a 19 palabras con una comprobación YA REALIZADA y su resultado explícito (sustitución numérica, prueba de funcionamiento, contraste contra límite/norma o lista de control). PROHIBIDO redactar una tarea futura ("compara...", "revisa...").
+    - Comprueba la aritmética cuando haya porcentajes, promedios o totales: cada uno debe corresponder exactamente a los datos del caso; si auditas 7 de 10, el resultado es 70%, no 100%.
 (i) "practica": arreglo de EXACTAMENTE 2 ejercicios progresivos:
     - Ejercicio 1 (AUTOCONTENIDO — aplicación guiada): "enunciado" de ${f.practicaEnunciadoPerItem.min} a ${f.practicaEnunciadoPerItem.max} palabras; DEBE ser 100% autocontenido y resoluble en el cuaderno sin internet ni fuentes externas, incluyendo su propio mini-caso, tabla, fragmento, código o datos completos y una consigna final explícita con verbo imperativo o pregunta directa. PROHIBIDO remitir a otro ejercicio ("del ejercicio anterior", "con los datos del ejemplo previo") o pedir "investiga en internet".
-    - Ejercicio 2 (TRANSFERENCIA / ANÁLISIS / EVALUACIÓN / CREACIÓN — Bloom alto): "enunciado" de ${f.practicaEnunciadoPerItem.min} a ${f.practicaEnunciadoPerItem.max} palabras; introduce una restricción nueva, falla a depurar, dilema o caso de contraste donde debes analizar, evaluar, justificar o diseñar una alternativa con criterio verificable explícito.
+    - Ejercicio 2 (TRANSFERENCIA / ANÁLISIS / EVALUACIÓN / CREACIÓN — Bloom alto): "enunciado" de ${f.practicaEnunciadoPerItem.min} a ${f.practicaEnunciadoPerItem.max} palabras; introduce una restricción nueva, falla a depurar, dilema o caso de contraste donde debes analizar, evaluar, justificar o diseñar una alternativa con criterio verificable explícito. DEBE ser un ejercicio RESOLUBLE con datos, casos, configuraciones o evidencias y consigna cerrada; PROHIBIDO que sea solo una pregunta de reflexión u opinión sin producto evaluable; PROHIBIDO convertirlo en un problema aritmético de palabras cuando el tema no lo exige.
     - "pista": ${f.practicaPistaPerItem.min} a ${f.practicaPistaPerItem.max} palabras; orientación metodológica específica y distinta para cada ejercicio (única ayuda visible en el libro del estudiante).
     - "solucion": arreglo OBLIGATORIO de 3 a 5 cadenas concretas ("Paso 1: ...", "Paso 2: ...", "Respuesta final: ...", ~${f.practicaSolucionPerItem.min} a ${f.practicaSolucionPerItem.max} palabras en total) de USO EXCLUSIVO para el solucionario docente (jamás visible en el libro del estudiante).
-(j) "aplicacion": ("Tu turno") ${f.aplicacion.min} a ${f.aplicacion.max} palabras; consigna ejecutable para transferir lo aprendido al entorno real o al proyecto del bloque con un entregable observable y criterio claro de verificación. PROHIBIDO redactar consignas vacías como "reflexiona con tus compañeros" o "comparte en plenaria" sin producto concreto.
+(j) "aplicacion": ("Tu turno") ${f.aplicacion.min} a ${f.aplicacion.max} palabras; consigna ejecutable para transferir lo aprendido al entorno real o al proyecto del bloque con un entregable observable y criterio claro de verificación. Debe ser una resolución de caso, análisis o producto técnico verificable, NO un mapa conceptual, folleto, reflexión genérica o lista. Nombra el entregable por la acción técnica concreta y evita lenguaje administrativo ("portafolio de evidencias", "expediente de bloque", "memoria técnica", "reporte técnico", "presentación de resultados", "lámina"). PROHIBIDO redactar consignas vacías como "reflexiona con tus compañeros" o "comparte en plenaria" sin producto concreto. PROHIBIDO mencionar que un docente evaluará o revisará el entregable; tú mismo aplicas el criterio y registras el resultado.
 (k) "autoevaluacion": arreglo de 2 preguntas reflexivas específicas sobre el dominio del tema (${f.autoevaluacionPerItem.min} a ${f.autoevaluacionPerItem.max} palabras cada una).
 (l) "recursos": arreglo de 2 recursos del catálogo curado o portales institucionales oficiales. PROHIBIDO google.com/search, youtube.com/results o URLs inventadas.
-(m) "productoIntegrador": ${f.productoIntegrador.min} a ${f.productoIntegrador.max} palabras; evidencia o avance concreto que incorporas al portafolio.
+(m) "productoIntegrador": ${f.productoIntegrador.min} a ${f.productoIntegrador.max} palabras; evidencia técnica concreta, en segunda persona, que conservas para tu proyecto. PROHIBIDO "portafolio de evidencias", "expediente de bloque" o cualquier etiqueta administrativa; describe el producto por lo que demuestra técnicamente.
 (n) "sintesisVisual": objeto OBLIGATORIO para 08_Presentaciones y 09_Infografías:
     - "conceptoBreve": ${f.sintesisVisualConceptoBreve.min} a ${f.sintesisVisualConceptoBreve.max} palabras; oración completa con sujeto, verbo conjugado y predicado que explica qué es y cómo funciona el concepto central (PROHIBIDO entregar solo un título o sintagma nominal sin verbo).
     - "formulaOReglaClave": ${adapter.keyFormulaOrRuleDirective}
@@ -169,6 +187,9 @@ Para CADA sesión solicitada incluye exactamente estos campos:
 CONTRAEJEMPLOS NEGATIVOS (PROHIBIDO — ESTO ES SUPERFICIAL Y SERÁ RECHAZADO):
 - MAL ejemploResuelto: "En el plantel se analiza una situación real del entorno con dos registros comparables. Paso 1: Identifica los datos relevantes. Paso 2: Aplica el criterio adecuado..." → RECHAZADO por vacío y genérico (sin datos, código, norma ni fragmento concreto).
 - MAL aplicacionResuelta: repetir el mismo caso, las mismas cantidades o el mismo texto de "ejemploResuelto" cambiando dos adjetivos → RECHAZADO por duplicación.
+- MAL aplicacionResuelta: "64 GB - 12 GB - 15 GB = 37 GB" como único desarrollo → RECHAZADO por aritmética trivial sin procedimiento técnico.
+- MAL aplicacion: "Crea un mapa conceptual..." o "Escribe una reflexión..." → RECHAZADO por no ser resolución de caso ni producto técnico verificable.
+- MAL productoIntegrador: "Guarda tu trabajo en el portafolio de evidencias" → RECHAZADO por lenguaje administrativo y voz no estudiantil.
 - MAL practica[0]: "Retoma la tabla del ejemplo anterior e investiga en internet cómo aplicarla en tu comunidad." → RECHAZADO por no ser autocontenido ni resoluble en cuaderno.
 - MAL aplicacion: "Reflexiona con tus compañeros sobre la importancia del tema y comparte tus conclusiones en plenaria." → RECHAZADO por carecer de entregable observable y criterio de verificación.
 
@@ -182,8 +203,14 @@ AUTOCHEQUEO ANTES DE RESPONDER (OBLIGATORIO PARA CADA SESIÓN):
 Cuenta las palabras reales de "contenido", "ejemploResuelto", "aplicacionResuelta", "practica" y el total de la sesión ANTES de escribir el JSON final:
 - ¿Cada párrafo de "contenido" tiene 100–120 palabras (3 párrafos = ${f.contenido.min}–${f.contenido.max} palabras en total)?
 - ¿"ejemploResuelto" suma ${f.ejemploResuelto.min}–${f.ejemploResuelto.max} palabras con "Planteamiento:", Pasos 1–3 y cierre LITERAL con "Paso 4: Conclusión:" o "Paso 4: Resultado:" en líneas separadas?
-- ¿"aplicacionResuelta" suma ${f.aplicacionResuelta.min}–${f.aplicacionResuelta.max} palabras sobre un CASO COMPLETAMENTE DISTINTO a "ejemploResuelto"?
-- ¿"practica[0]" es 100% autocontenido en cuaderno (45–75 palabras), "practica[1]" exige análisis/evaluación/creación (45–75 palabras), cada "pista" tiene 18–30 palabras y cada "solucion" tiene 3–5 pasos concretos?
+- ¿"aplicacionResuelta" suma ${f.aplicacionResuelta.min}–${f.aplicacionResuelta.max} palabras (objetivo 100–135) sobre un CASO COMPLETAMENTE DISTINTO a "ejemploResuelto", narrado en segunda persona y situado en un plantel o comunidad, con 3 pasos que operan con datos o elementos del caso y una "verificacion" con resultado ya comprobado?
+- ¿La "aplicacionResuelta" resuelve el procedimiento técnico del objetivo con al menos 2 herramientas/parámetros reales y una decisión, y NO es solo una suma, resta o regla de tres?
+- ¿La "aplicacionResuelta" usa una secuencia de cálculo, procedimiento, fórmula o modelo DISTINTO al "ejemploResuelto", y no solo cambia las cifras?
+- ¿Toda métrica o unidad, cuando exista, tiene unidad, instrumento y criterio de validez, y la verificación del ejemplo contrasta contra un límite/norma/cálculo inverso/dato observado?
+- ¿La "aplicacion" es una resolución de caso o producto técnico, no un mapa conceptual/reflexión/folleto, y el "productoIntegrador" evita "portafolio de evidencias" y "expediente de bloque"?
+- ¿El "ejemploResuelto" avanza sin saltos lógicos y la "aplicacionResuelta" mantiene una escala de datos comparable y el fenómeno central del objetivo?
+- ¿"practica[0]" es 100% autocontenido en cuaderno (45–75 palabras), "practica[1]" es un ejercicio resoluble con datos, casos o evidencias y consigna cerrada (45–75 palabras), cada "pista" tiene 18–30 palabras y cada "solucion" tiene 3–5 pasos concretos?
+- ¿Evitaste dirigirte a un evaluador o docente ("Tu trabajo será evaluado") y toda comprobación queda en tus propias manos con resultado observable?
 - ¿La sesión completa suma ${SESSION_PLAN_WORD_CONTRACT.targetMin}–${SESSION_PLAN_WORD_CONTRACT.targetMax} palabras e incluye "contractVersion": "v3" y "sintesisVisual" completo?
 Si algún campo está por debajo del rango objetivo o cae en un contraejemplo superficial, REESCRÍBELO con detalle disciplinar auténtico antes de responder.`;
 }

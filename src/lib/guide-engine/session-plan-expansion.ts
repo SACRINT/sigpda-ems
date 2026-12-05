@@ -273,7 +273,7 @@ function sentenceScore(sentence: string, index: number, total: number): number {
  * apertura, el cierre y las oraciones con datos/ecuaciones. Si la selección
  * por oraciones no alcanza el presupuesto, delega en el fitter editorial.
  */
-function compactTextToWordBudget(
+export function compactTextToWordBudget(
   raw: string,
   targetWords: number,
   role: PedagogicalTextRole

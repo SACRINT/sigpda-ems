@@ -14,6 +14,7 @@ import {
   densityThresholdsFor,
   generateShardedSessionPlans,
   distributeTermsAcrossPacks,
+  buildSessionPackPrompts,
   sessionPlanWordTarget,
   SESSION_PACK_MAX_TOKENS,
   type SessionShardContext,
@@ -30,10 +31,10 @@ function goodPlan(n: number, over: Record<string, unknown> = {}) {
     sessionNumber: n,
     contractVersion: 'v3',
     objetivo: `Lo que vas a aprender en la sesión ${n} sobre el tema`,
-    motivacion: words(90),
-    saberesPrevios: words(60),
-    contenido: [para(160), para(160), para(160)].join('\n\n'),
-    ejemploResuelto: `Planteamiento: ${words(60)}\nPaso 1: ${words(70)}\nPaso 2: ${words(70)}\nPaso 3: ${words(70)}\nPaso 4: ${words(70)}\nConclusión: x = 7.`,
+    motivacion: words(62),
+    saberesPrevios: words(45),
+    contenido: [para(136), para(136), para(136)].join('\n\n'),
+    ejemploResuelto: `Planteamiento: ${words(44)}\nPaso 1: ${words(44)}\nPaso 2: ${words(44)}\nPaso 3: ${words(44)}\nPaso 4: Conclusión: ${words(44)} x = 7.`,
     aplicacionResuelta: {
       planteamiento:
         'Una cooperativa estudiantil administra un huerto con tanque de 450 litros y riego por goteo de 18 litros por hora, conservando una reserva mínima de 90 litros.',
@@ -48,13 +49,13 @@ function goodPlan(n: number, over: Record<string, unknown> = {}) {
         'Al sustituir t = 20 en V(20) = 450 menos 18 por 20 se obtienen exactamente 90 litros en el tanque.',
     },
     practica: [
-      { enunciado: `${words(60)} Calcula el valor de x.`, pista: words(24), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
-      { enunciado: `${words(60)} Determina el resultado del caso.`, pista: words(24), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
+      { enunciado: `${words(52)} Calcula el valor de x.`, pista: words(18), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
+      { enunciado: `${words(52)} Determina el resultado del caso.`, pista: words(18), solucion: ['Paso 1: x', 'Paso 2: y', 'Respuesta final: z'] },
     ],
-    aplicacion: words(60),
+    aplicacion: words(52),
     autoevaluacion: ['¿Puedo explicar el concepto central?', '¿Logré la práctica sin mirar?'],
     recursos: [{ titulo: 'Video educativo', url: 'https://www.youtube.com/results?search_query=x', tipo: 'video' }],
-    productoIntegrador: words(60),
+    productoIntegrador: words(45),
     sintesisVisual: {
       conceptoBreve:
         'El concepto central de esta sesión relaciona las magnitudes observables y permite explicar cómo cambian los datos en situaciones reales de la comunidad.',
@@ -612,5 +613,356 @@ describe('generateShardedSessionPlans — fail-closed V2.1 (Tarea 1)', () => {
     expect(repairPrompt).toContain('300 a 360 palabras');
     expect(repairPrompt).toContain('100 a 140 palabras');
     expect(repairPrompt).not.toContain('345 a 435 palabras');
+  });
+});
+
+describe('PR 4.7.4 — Alineación SSoT session-shard ↔ evaluateSessionSemanticQualityV3 y compactación', () => {
+  beforeEach(() => {
+    mockGenerate.mockReset();
+  });
+
+  it('acota sessionPlanWordTarget y minTotalWords a <= 1,400 sin rebajar ningún mínimo del contrato V3', () => {
+    expect(sessionPlanWordTarget(20000, 8)).toBeLessThanOrEqual(1400);
+    expect(sessionPlanWordTarget(20000, 8)).toBeGreaterThanOrEqual(1160);
+    expect(sessionPlanWordTarget(4000, 4)).toBe(1160);
+
+    const highBudgetThresholds = densityThresholdsFor(2500, false, true, true);
+    expect(highBudgetThresholds.maxTotalWords).toBe(1400);
+    expect(highBudgetThresholds.minTotalWords).toBeLessThanOrEqual(1400);
+    expect(highBudgetThresholds.minTotalWords).toBeGreaterThanOrEqual(1151);
+    expect(highBudgetThresholds.minContenidoWords).toBe(300);
+    expect(highBudgetThresholds.minEjemploWords).toBe(220);
+    expect(highBudgetThresholds.minAplicacionWords).toBe(45);
+    expect(highBudgetThresholds.minAplicacionResueltaWords).toBe(100);
+    expect(highBudgetThresholds.maxAplicacionResueltaWords).toBe(140);
+  });
+
+  it('refuerza en el prompt la aplicación técnica, el caso situado y la voz estudiantil sin relajar umbrales', () => {
+    const { user } = buildSessionPackPrompts(makeCtx([1]), [1]);
+    expect(user).toContain('una suma, resta o regla de tres aislada NO basta');
+    expect(user).toContain('NO mapa conceptual');
+    expect(user).toContain('portafolio de evidencias');
+    expect(user).toContain('escala de datos comparable');
+    expect(user).toContain('saltos lógicos');
+    expect(user).toContain('resolución de caso o producto técnico verificable');
+    expect(user).toContain('misma secuencia de cálculo');
+    expect(user).toContain('Toda métrica debe tener unidad, instrumento y criterio de validez');
+  });
+
+  it('detecta sesión sobredimensionada (~1,430 palabras), genera prompt AJUSTAR/COMPACTAR (<= 1,400) y acepta compactación sin bajar mínimos', async () => {
+    const {
+      buildFieldRepairPrompts,
+      classifyDeficientFields,
+      mergeRepairedSessionFields,
+    } = await import('@/lib/guide-engine/writers/session-shard');
+    const { countSessionPlanWords } = await import('@/lib/guide-engine/content-budget');
+
+    const thresholds = densityThresholdsFor(1160, false, true, true);
+    // Inflamos contenido a ~540 palabras para llevar el total a ~1,440 (> 1,400)
+    const oversized = goodPlan(10, {
+      contenido: [para(180), para(180), para(180)].join('\n\n'),
+    }) as unknown as Parameters<typeof evaluateSessionPlanDensity>[0];
+    const totalBefore = countSessionPlanWords(oversized);
+    expect(totalBefore).toBeGreaterThan(1400);
+
+    const report = evaluateSessionPlanDensity(oversized, thresholds);
+    expect(report.ok).toBe(false);
+    expect(report.deficits.join(' ')).toMatch(/máximo permitido 1400/);
+
+    const fields = classifyDeficientFields(oversized, thresholds);
+    expect(fields).toContain('contenido');
+
+    const prompts = buildFieldRepairPrompts(
+      makeCtx([10], { targetWordsPerPlan: 1200 }),
+      [{ plan: oversized, report }],
+      thresholds
+    );
+    expect(prompts.system).toMatch(/AJUSTAR, COMPACTAR/i);
+    expect(prompts.system).not.toMatch(/EXPANDIR/i);
+    expect(prompts.system).toContain('1400');
+    expect(prompts.user).toMatch(/ACCIÓN OBLIGATORIA DE COMPACTACIÓN/);
+    expect(prompts.user).toContain('1400');
+
+    // Compactación que baja contenido por debajo del mínimo (250w < 300w) DEBE ser rechazada
+    const illegalShrink = mergeRepairedSessionFields({
+      prevPlan: oversized,
+      rawPatch: {
+        sessionNumber: 10,
+        contenido: [para(80), para(80), para(80)].join('\n\n'),
+      },
+      fieldsToRepair: fields,
+      thresholds,
+      fallbackContext: { uacName: 'Asignatura de prueba' },
+    });
+    expect(illegalShrink.updatedFields).toEqual([]);
+    expect(illegalShrink.plan.contenido).toBe(oversized.contenido);
+
+    // Compactación válida (330w >= 300w, total <= 1,400) DEBE ser aceptada
+    const validCompactContenido = [para(110), para(110), para(110)].join('\n\n');
+    const compacted = mergeRepairedSessionFields({
+      prevPlan: oversized,
+      rawPatch: {
+        sessionNumber: 10,
+        contenido: validCompactContenido,
+      },
+      fieldsToRepair: fields,
+      thresholds,
+      fallbackContext: { uacName: 'Asignatura de prueba' },
+    });
+    expect(compacted.updatedFields).toContain('contenido');
+    expect(countSessionPlanWords(compacted.plan)).toBeLessThanOrEqual(1400);
+    expect(countSessionPlanWords(compacted.plan)).toBeGreaterThanOrEqual(1160);
+    expect(evaluateSessionPlanDensity(compacted.plan, thresholds).ok).toBe(true);
+
+    // Si la IA devuelve la sesión sobredimensionada, la compactación determinista
+    // final la ajusta al máximo V3 sin bajar mínimos ni fallar en SessionShard.
+    mockGenerate.mockResolvedValue(JSON.stringify({ sessionPlans: [oversized] }));
+    const result = await generateShardedSessionPlans(makeCtx([10], { targetWordsPerPlan: 1200 }));
+    const compactedPlan = result.plans[0]!;
+    expect(countSessionPlanWords(compactedPlan)).toBeLessThanOrEqual(1400);
+    expect(countSessionPlanWords(compactedPlan)).toBeGreaterThanOrEqual(1160);
+    expect(evaluateSessionPlanDensity(compactedPlan, thresholds).ok).toBe(true);
+  });
+
+  it('compactPlanToV3Max reduce el exceso sin tocar aplicacionResuelta ni bajar m��nimos', async () => {
+    const { compactPlanToV3Max } = await import(
+      '@/lib/guide-engine/writers/session-shard'
+    );
+    const { countSessionPlanWords } = await import('@/lib/guide-engine/content-budget');
+
+    const thresholds = densityThresholdsFor(1160, false, true, true);
+    const plan = goodPlan(13, {
+      contenido: [para(180), para(180), para(180)].join('\n\n'),
+    }) as unknown as Parameters<typeof compactPlanToV3Max>[0];
+    const arBefore = JSON.stringify(plan.aplicacionResuelta);
+    expect(countSessionPlanWords(plan)).toBeGreaterThan(1400);
+
+    expect(compactPlanToV3Max(plan, 1400, 1160)).toBe(true);
+    expect(countSessionPlanWords(plan)).toBeLessThanOrEqual(1400);
+    expect(countSessionPlanWords(plan)).toBeGreaterThanOrEqual(1160);
+    expect(JSON.stringify(plan.aplicacionResuelta)).toBe(arBefore);
+    expect(evaluateSessionPlanDensity(plan, thresholds).ok).toBe(true);
+  });
+
+  it('detecta exceso por sintesisVisual y acepta su compactación sin bajar mínimos', async () => {
+    const { classifyDeficientFields, mergeRepairedSessionFields } = await import(
+      '@/lib/guide-engine/writers/session-shard'
+    );
+    const { countSessionPlanWords } = await import('@/lib/guide-engine/content-budget');
+
+    const thresholds = densityThresholdsFor(1160, false, true, true);
+    const base = goodPlan(11);
+    const oversizedVisual = {
+      ...base.sintesisVisual,
+      conceptoBreve: words(120),
+      ejemploBreve: {
+        planteamiento: words(80),
+        pasos: [words(60), words(60), words(60)],
+        conclusion: words(40),
+      },
+      mapaConceptual: {
+        definicionClave: words(40),
+        criterioDesarrollo: words(40),
+        errorComun: words(40),
+        correccionBreve: words(40),
+      },
+    };
+    const plan = goodPlan(11, { sintesisVisual: oversizedVisual }) as unknown as Parameters<
+      typeof evaluateSessionPlanDensity
+    >[0];
+    expect(countSessionPlanWords(plan)).toBeGreaterThan(1400);
+
+    const fields = classifyDeficientFields(plan, thresholds);
+    expect(fields).toContain('sintesisVisual');
+
+    const merged = mergeRepairedSessionFields({
+      prevPlan: plan,
+      rawPatch: {
+        sessionNumber: 11,
+        sintesisVisual: base.sintesisVisual,
+      },
+      fieldsToRepair: fields,
+      thresholds,
+      fallbackContext: { uacName: 'Asignatura de prueba' },
+    });
+    expect(merged.updatedFields).toContain('sintesisVisual');
+    expect(countSessionPlanWords(merged.plan)).toBeLessThanOrEqual(1400);
+    expect(countSessionPlanWords(merged.plan)).toBeGreaterThanOrEqual(1160);
+  });
+
+  it('detecta exceso por campo auxiliar (motivacion) y acepta su compactación', async () => {
+    const { classifyDeficientFields, mergeRepairedSessionFields } = await import(
+      '@/lib/guide-engine/writers/session-shard'
+    );
+    const { countSessionPlanWords } = await import('@/lib/guide-engine/content-budget');
+
+    const thresholds = densityThresholdsFor(1160, false, true, true);
+    const base = goodPlan(12);
+    const plan = goodPlan(12, { motivacion: words(260) }) as unknown as Parameters<
+      typeof evaluateSessionPlanDensity
+    >[0];
+    expect(countSessionPlanWords(plan)).toBeGreaterThan(1400);
+
+    const fields = classifyDeficientFields(plan, thresholds);
+    expect(fields).toContain('motivacion');
+
+    const merged = mergeRepairedSessionFields({
+      prevPlan: plan,
+      rawPatch: {
+        sessionNumber: 12,
+        motivacion: base.motivacion,
+      },
+      fieldsToRepair: fields,
+      thresholds,
+      fallbackContext: { uacName: 'Asignatura de prueba' },
+    });
+    expect(merged.updatedFields).toContain('motivacion');
+    expect(countSessionPlanWords(merged.plan)).toBeLessThanOrEqual(1400);
+    expect(countSessionPlanWords(merged.plan)).toBeGreaterThanOrEqual(1160);
+  });
+
+  it('garantiza paridad de cierre entre WORKED_EXAMPLE_CLOSURE_RE y hasCompleteWorkedExampleClosure', async () => {
+    const { hasCompleteWorkedExampleClosure } = await import(
+      '@/lib/guide-engine/writers/writer-contract'
+    );
+    const { WORKED_EXAMPLE_CLOSURE_RE } = await import(
+      '@/lib/editorial/semantic-quality-contract'
+    );
+    const {
+      buildFieldRepairPrompts,
+      classifyDeficientFields,
+      mergeRepairedSessionFields,
+    } = await import('@/lib/guide-engine/writers/session-shard');
+
+    const weakClosureEjemplo =
+      `Planteamiento: ${words(44)}\n` +
+      `Paso 1: ${words(44)}\n` +
+      `Paso 2: ${words(44)}\n` +
+      `Paso 3: ${words(44)}\n` +
+      `Paso 4: Por lo tanto se obtiene ${words(40)} x = 7.`;
+
+    // Pasa hasCompleteWorkedExampleClosure pero NO cumple WORKED_EXAMPLE_CLOSURE_RE de compose
+    expect(hasCompleteWorkedExampleClosure(weakClosureEjemplo)).toBe(true);
+    expect(WORKED_EXAMPLE_CLOSURE_RE.test(weakClosureEjemplo)).toBe(false);
+
+    const thresholds = densityThresholdsFor(1160, false, true, true);
+    const planWeak = goodPlan(3, {
+      ejemploResuelto: weakClosureEjemplo,
+    }) as unknown as Parameters<typeof evaluateSessionPlanDensity>[0];
+
+    const report = evaluateSessionPlanDensity(planWeak, thresholds);
+    expect(report.ok).toBe(false);
+    expect(report.deficits.join(' ')).toMatch(/cierre explícito/i);
+    expect(classifyDeficientFields(planWeak, thresholds)).toContain('ejemploResuelto');
+
+    const prompts = buildFieldRepairPrompts(
+      makeCtx([3], { targetWordsPerPlan: 1160 }),
+      [{ plan: planWeak, report }],
+      thresholds
+    );
+    expect(prompts.user).toContain('CORRECCIÓN DE CIERRE OBLIGATORIA');
+
+    const repaired = mergeRepairedSessionFields({
+      prevPlan: planWeak,
+      rawPatch: {
+        sessionNumber: 3,
+        ejemploResuelto: (goodPlan(3) as Record<string, unknown>).ejemploResuelto,
+      },
+      fieldsToRepair: ['ejemploResuelto'],
+      thresholds,
+      fallbackContext: { uacName: 'Asignatura de prueba' },
+    });
+    expect(repaired.updatedFields).toEqual(['ejemploResuelto']);
+    expect(evaluateSessionPlanDensity(repaired.plan, thresholds).ok).toBe(true);
+  });
+
+  it('detecta un tercer ejercicio de practica fuera de 45–75 palabras y acepta la reparación a 2 ejercicios válidos', async () => {
+    const { classifyDeficientFields, mergeRepairedSessionFields } = await import(
+      '@/lib/guide-engine/writers/session-shard'
+    );
+
+    const thresholds = densityThresholdsFor(1160, false, true, true);
+    const validPracticas = (goodPlan(4) as { practica: unknown[] }).practica;
+    const planWithThirdBad = goodPlan(4, {
+      practica: [
+        ...validPracticas,
+        {
+          enunciado: `${words(15)} Calcula el valor.`,
+          pista: 'Usa la tabla.',
+          solucion: ['Paso 1: a', 'Paso 2: b', 'Respuesta final: c'],
+        },
+      ],
+    }) as unknown as Parameters<typeof evaluateSessionPlanDensity>[0];
+
+    const report = evaluateSessionPlanDensity(planWithThirdBad, thresholds);
+    expect(report.ok).toBe(false);
+    expect(report.deficits.join(' ')).toMatch(/practica\[2\]\.enunciado/);
+    expect(classifyDeficientFields(planWithThirdBad, thresholds)).toContain('practica');
+
+    const merged = mergeRepairedSessionFields({
+      prevPlan: planWithThirdBad,
+      rawPatch: {
+        sessionNumber: 4,
+        practica: validPracticas,
+      },
+      fieldsToRepair: ['practica'],
+      thresholds,
+      fallbackContext: { uacName: 'Asignatura de prueba' },
+    });
+    expect(merged.updatedFields).toEqual(['practica']);
+    expect(merged.plan.practica).toHaveLength(2);
+    expect(evaluateSessionPlanDensity(merged.plan, thresholds).ok).toBe(true);
+  });
+
+  it('detecta clichés de aplicacion (EMPTY_APPLICATION_CLICHE_RE) y frases genéricas (findGenericContent) y acepta su reparación', async () => {
+    const { classifyDeficientFields, mergeRepairedSessionFields } = await import(
+      '@/lib/guide-engine/writers/session-shard'
+    );
+
+    const thresholds = densityThresholdsFor(1160, false, true, true);
+
+    // 1) Cliché en aplicacion con longitud >= 45 palabras
+    const planCliche = goodPlan(5, {
+      aplicacion: `Reflexiona con tus compañeros sobre el impacto comunitario ${words(48)}.`,
+    }) as unknown as Parameters<typeof evaluateSessionPlanDensity>[0];
+    const clicheReport = evaluateSessionPlanDensity(planCliche, thresholds);
+    expect(clicheReport.ok).toBe(false);
+    expect(clicheReport.deficits.join(' ')).toMatch(/consigna genérica/i);
+    expect(classifyDeficientFields(planCliche, thresholds)).toContain('aplicacion');
+
+    const mergedCliche = mergeRepairedSessionFields({
+      prevPlan: planCliche,
+      rawPatch: {
+        sessionNumber: 5,
+        aplicacion: (goodPlan(5) as Record<string, unknown>).aplicacion,
+      },
+      fieldsToRepair: ['aplicacion'],
+      thresholds,
+      fallbackContext: { uacName: 'Asignatura de prueba' },
+    });
+    expect(mergedCliche.updatedFields).toEqual(['aplicacion']);
+    expect(evaluateSessionPlanDensity(mergedCliche.plan, thresholds).ok).toBe(true);
+
+    // 2) Frase genérica en campo auxiliar (motivacion)
+    const planGeneric = goodPlan(6, {
+      motivacion: `Imagina que en tu comunidad existe un problema real que puede resolverse con lo que vas a aprender hoy. ${words(40)}.`,
+    }) as unknown as Parameters<typeof evaluateSessionPlanDensity>[0];
+    const genericReport = evaluateSessionPlanDensity(planGeneric, thresholds);
+    expect(genericReport.ok).toBe(false);
+    expect(genericReport.deficits.join(' ')).toMatch(/contenido genérico detectado/i);
+    expect(classifyDeficientFields(planGeneric, thresholds)).toContain('motivacion');
+
+    const mergedGeneric = mergeRepairedSessionFields({
+      prevPlan: planGeneric,
+      rawPatch: {
+        sessionNumber: 6,
+        motivacion: (goodPlan(6) as Record<string, unknown>).motivacion,
+      },
+      fieldsToRepair: ['motivacion'],
+      thresholds,
+      fallbackContext: { uacName: 'Asignatura de prueba' },
+    });
+    expect(mergedGeneric.updatedFields).toEqual(['motivacion']);
+    expect(evaluateSessionPlanDensity(mergedGeneric.plan, thresholds).ok).toBe(true);
   });
 });
