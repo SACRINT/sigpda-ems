@@ -117,13 +117,15 @@ export async function POST(request: NextRequest) {
       parsed.warnings = [];
     }
 
-    // B3 - Invariante numérico bidireccional (invariant-engine) y reconciliación compartida v6.4
+    // B3 - Invariante numérico bidireccional + Pre-Scan enterprise + reconciliación compartida v6.4
     const reconciled = reconcilePreviousExtractionWithInvariants({
       data: parsed.data,
       warnings: parsed.warnings,
       expectedActivities: extractionResult.expectedActivities,
       allowEmptyPadding: false, // Al extraer de PMC previo, solo conservar trabajadores humanos reales identificados
       foldStaffIndividualMetas: true,
+      ingestedGrid: ingested.grid,
+      documentMarkdown: documentText,
     });
 
     const synthesizedFoda = synthesizeSituatedFoda({
@@ -145,6 +147,7 @@ export async function POST(request: NextRequest) {
       elementos_plan: reconciled.elementos_plan,
       metas_institucionales_previas: reconciled.metas_institucionales_previas,
       categorias_priorizadas: reconciled.categorias_priorizadas,
+      totales_detectados: reconciled.totales_detectados ?? parsed.data.totales_detectados,
       foda: synthesizedFoda,
     };
 
@@ -162,6 +165,9 @@ export async function POST(request: NextRequest) {
         ...coverage,
         truncado: extractionResult.truncado,
       },
+      ...(reconciled.enterpriseReconcile
+        ? { reconciliacionEnterprise: reconciled.enterpriseReconcile }
+        : {}),
     });
   } catch (err: unknown) {
     logger.error('[pmc-parse-previous] Unhandled error:', err);

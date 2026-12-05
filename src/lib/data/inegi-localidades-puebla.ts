@@ -60,25 +60,66 @@ function normalizeText(s: string): string {
     .trim();
 }
 
+function extractLocalityVariants(raw: string): string[] {
+  const fullNorm = normalizeText(raw);
+  if (!fullNorm) return [];
+  const variants = new Set<string>([fullNorm]);
+
+  // Extraer nombre principal y alias entre paréntesis o diagonal ("Coronel Tito Hernández (María Andrea)")
+  const parenMatches = raw.match(/\(([^)]+)\)/g) || [];
+  let mainWithoutParens = raw;
+  for (const m of parenMatches) {
+    mainWithoutParens = mainWithoutParens.replace(m, ' ');
+    const innerNorm = normalizeText(m.slice(1, -1));
+    if (innerNorm) variants.add(innerNorm);
+  }
+  const mainNorm = normalizeText(mainWithoutParens);
+  if (mainNorm) variants.add(mainNorm);
+
+  return Array.from(variants);
+}
+
+function matchesCanonicalField(
+  queryNorm: string,
+  canonicalVariants: string[]
+): boolean {
+  if (!queryNorm) return false;
+
+  for (const variant of canonicalVariants) {
+    if (!variant) continue;
+    if (queryNorm === variant) return true;
+
+    // Solo aceptar inclusión con frontera de palabra cuando la variante completa está contenida en un contexto compuesto
+    // (p. ej. "Coronel Tito Hernández, Venustiano Carranza, Puebla"), nunca subcadenas parciales arbitrarias
+    const variantTokens = variant.split(' ').filter(Boolean);
+    if (variantTokens.length >= 2 && ` ${queryNorm} `.includes(` ${variant} `)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Busca y recupera la estadística demográfica oficial de una localidad en Puebla.
+ * Exige coincidencia real de localidad (no subcadenas parciales ni solo municipio).
  * Si no hay correspondencia fidedigna, retorna null (sin datos ficticios).
  */
 export function getInegiDemographics(
   municipio?: string | null,
   localidad?: string | null
 ): InegiLocalidadDemographics | null {
-  if (!municipio && !localidad) return null;
-
   const normMuni = normalizeText(municipio || '');
   const normLoc = normalizeText(localidad || '');
 
-  for (const item of Object.values(INEGI_LOCALIDADES_PUEBLA)) {
-    const itemMuni = normalizeText(item.municipio);
-    const itemLoc = normalizeText(item.localidad);
+  // Nunca asignar demografía de una localidad particular si el nombre de localidad está vacío o es trivial
+  if (!normLoc || normLoc.length < 4) return null;
 
-    const muniMatch = !normMuni || itemMuni.includes(normMuni) || normMuni.includes(itemMuni);
-    const locMatch = !normLoc || itemLoc.includes(normLoc) || normLoc.includes(itemLoc);
+  for (const item of Object.values(INEGI_LOCALIDADES_PUEBLA)) {
+    const muniVariants = extractLocalityVariants(item.municipio);
+    const locVariants = extractLocalityVariants(item.localidad);
+
+    const muniMatch = !normMuni || matchesCanonicalField(normMuni, muniVariants);
+    const locMatch = matchesCanonicalField(normLoc, locVariants);
 
     if (muniMatch && locMatch) {
       return item;

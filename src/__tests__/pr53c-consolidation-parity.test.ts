@@ -112,6 +112,9 @@ import {
 import { buildDisciplinaryPromptBlock } from '@/lib/prompts/disciplinary-adapters';
 import { getSupervisorZoneCcts } from '@/lib/zone-sync-service';
 import { POST as postAssistantChat } from '@/app/api/assistant/chat/route';
+import { convertDocxHtmlToMarkdown } from '@/lib/document-ingestion/parsers/docx-parser';
+import { parseInegiHtml } from '@/lib/inegi-demographic-parser';
+import { getInegiDemographics } from '@/lib/data/inegi-localidades-puebla';
 import type { PaecProject } from '@/types/paec';
 
 describe('PR 5.3c · Consolidación PMC v6.4, INEGI->PAEC, Paridad PAEC, IMC y P3 5.3b', () => {
@@ -424,6 +427,177 @@ describe('PR 5.3c · Consolidación PMC v6.4, INEGI->PAEC, Paridad PAEC, IMC y P
       const [systemPromptArg] = mockGenerateWithRotation.mock.calls[0] as [string, string];
       expect(systemPromptArg).toContain('Bachillerato Real Destino PMC');
       expect(systemPromptArg).not.toContain('Plantel Propio Del Supervisor');
+    });
+  });
+
+  describe('6. Conexión Enterprise preScan, paridad foldStaffIndividualMetas y endurecimiento INEGI P3', () => {
+    it('convertDocxHtmlToMarkdown conserva GridCell[] ignorando fechas y conecta preScan end-to-end produciendo QUARANTINE_REQUIRED ante faltantes y duplicados', async () => {
+      const htmlTableRows = Array.from({ length: 12 }, (_, idx) => {
+        const n = idx + 1;
+        return `<tr><td><p>Docente ${n}</p></td><td><p>Meta ${n}: Alcanzar 85% en UAC ${n}</p><p>12. enero de 2026</p></td><td><p>Taller semanal</p></td></tr>`;
+      }).join('');
+      const { grid, fullMarkdown } = convertDocxHtmlToMarkdown(
+        `<table><tr><th>Responsable</th><th>Metas Institucionales</th><th>Estrategias</th></tr>${htmlTableRows}</table>`
+      );
+
+      // Las fechas ("12. enero") nunca contaminan los índices de metas en GridCell
+      const metaColumnCells = grid.filter((c) => c.headerName.includes('meta'));
+      expect(metaColumnCells.length).toBe(12);
+      expect(metaColumnCells[0].items.some((i) => i.index === 12)).toBe(false);
+
+      // Extraemos 12 elementos donde falta #4 y se duplica #3 -> QUARANTINE_REQUIRED en ambos caminos (OFF y ON)
+      const seqWithMissingAndDup = [1, 2, 3, 3, 5, 6, 7, 8, 9, 10, 11, 12];
+      const aiPayload = JSON.stringify({
+        schoolName: 'BACHILLERATO ENTERPRISE',
+        schoolCct: '21EBH0282Y',
+        cicloEscolar: '2026-2027',
+        elementos_plan: seqWithMissingAndDup.map((num, idx) => ({
+          tipo: 'meta',
+          numero_origen: num,
+          texto_original: `Meta ${num}: Alcanzar 85% en UAC ${idx + 1}`,
+          texto_normalizado: `Alcanzar 85% en UAC ${idx + 1}`,
+          categoria: '1',
+          tema: 'Aprobación',
+          responsable: `Docente ${idx + 1}`,
+        })),
+      });
+
+      const makeReq = () => {
+        const fd = new FormData();
+        fd.append('file', new File(['docx'], 'pmc.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+        return new NextRequest('http://localhost/api/pmc/parse-previous', { method: 'POST', body: fd });
+      };
+
+      for (const flagEnabled of [false, true]) {
+        setFeatureFlag('PMC_ORCHESTRATOR_V2', flagEnabled);
+        mockGuardRole.mockResolvedValueOnce({
+          ok: true,
+          context: { teacher: { id: 'dir-2', role: 'director' }, email: 'dir2@sep.gob.mx' },
+        });
+        mockResolveUserIsPremium.mockResolvedValueOnce(true);
+        mockIngestDocument.mockResolvedValueOnce({
+          fullText: 'Documento DOCX enterprise con 12 metas institucionales en tabla estructurada.',
+          markdown: fullMarkdown,
+          grid,
+          pageCount: 2,
+        });
+        mockGenerateWithRotation.mockResolvedValueOnce(aiPayload);
+
+        const res = await postParsePrevious(makeReq());
+        expect(res.status).toBe(200);
+        const json = await res.json();
+
+        expect(json.reconciliacionEnterprise).toBeDefined();
+        expect(json.reconciliacionEnterprise.status).toBe('QUARANTINE_REQUIRED');
+        expect(json.reconciliacionEnterprise.ambito).toBe('GLOBAL_VERIFIABLE');
+        expect(json.reconciliacionEnterprise.expectedCount).toBe(12);
+        expect(json.reconciliacionEnterprise.missing).toContain(4);
+        expect(json.reconciliacionEnterprise.duplicates).toContain(3);
+
+        const dupItems = json.data.elementos_plan.filter(
+          (e: { numero_origen?: number }) => e.numero_origen === 3
+        );
+        expect(dupItems).toHaveLength(2);
+        expect(dupItems[0].requiere_revision).toBe(true);
+        expect(dupItems[0].motivos_revision).toContain('META_DUPLICADA_3');
+        expect(
+          json.warnings.some((w: string) => w.includes('Reconciliación Enterprise · Cuarentena'))
+        ).toBe(true);
+      }
+
+      // También reconstruye GridCell desde tabla Markdown si `ingested.grid` viene ausente (PDF/mock)
+      resetFeatureFlags();
+      mockGuardRole.mockResolvedValueOnce({
+        ok: true,
+        context: { teacher: { id: 'dir-3', role: 'director' }, email: 'dir3@sep.gob.mx' },
+      });
+      mockResolveUserIsPremium.mockResolvedValueOnce(true);
+      mockIngestDocument.mockResolvedValueOnce({
+        fullText: 'Documento con tabla Markdown de metas sin rejilla DOCX.',
+        markdown: fullMarkdown,
+        pageCount: 2,
+      });
+      mockGenerateWithRotation.mockResolvedValueOnce(aiPayload);
+
+      const mdRes = await postParsePrevious(makeReq());
+      expect(mdRes.status).toBe(200);
+      const mdJson = await mdRes.json();
+      expect(mdJson.reconciliacionEnterprise?.status).toBe('QUARANTINE_REQUIRED');
+      expect(mdJson.reconciliacionEnterprise?.missing).toContain(4);
+    });
+
+    it('PmcOrchestrator (V2 ON) mantiene paridad en foldStaffIndividualMetas heredando metas_individuales hacia elementos_plan y metas_institucionales_previas', async () => {
+      setFeatureFlag('PMC_ORCHESTRATOR_V2', true);
+      mockGuardRole.mockResolvedValueOnce({
+        ok: true,
+        context: { teacher: { id: 'dir-4', role: 'director' }, email: 'dir4@sep.gob.mx' },
+      });
+      mockResolveUserIsPremium.mockResolvedValueOnce(true);
+      mockIngestDocument.mockResolvedValueOnce({
+        fullText: 'PMC institucional con metas asignadas por docente en plantilla oficial.',
+        markdown: 'PMC institucional con metas asignadas por docente en plantilla oficial.',
+        pageCount: 1,
+      });
+      mockGenerateWithRotation.mockResolvedValueOnce(
+        JSON.stringify({
+          schoolName: 'BACHILLERATO PARIDAD V2',
+          schoolCct: '21EBH0101X',
+          cicloEscolar: '2026-2027',
+          elementos_plan: [],
+          staffData: [
+            {
+              nombre: 'Profr. Luis Mendoza',
+              cargo: 'Docente',
+              metas_individuales: [
+                {
+                  categoria: '1',
+                  tema: 'tutorias',
+                  meta: 'Reducir rezago lector en 10%',
+                },
+              ],
+            },
+          ],
+        })
+      );
+
+      const fd = new FormData();
+      fd.append('file', new File(['bytes'], 'pmc.pdf', { type: 'application/pdf' }));
+      const res = await postParsePrevious(
+        new NextRequest('http://localhost/api/pmc/parse-previous', { method: 'POST', body: fd })
+      );
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.data.elementos_plan.length).toBe(1);
+      expect(json.data.elementos_plan[0].texto_normalizado).toBe('Reducir rezago lector en 10%');
+      expect(json.data.metas_institucionales_previas.length).toBe(1);
+      expect(json.data.metas_institucionales_previas[0].meta).toBe('Reducir rezago lector en 10%');
+    });
+
+    it('P3 INEGI: parseInegiHtml rechaza totales en 0 y getInegiDemographics rechaza localidad vacía o subcadenas parciales', () => {
+      const zeroTotalsHtml = `
+        <html><body>
+          <div>Instituto Nacional de Estadística y Geografía</div>
+          <table>
+            <tr><th>Entidad</th><td>Puebla (21)</td></tr>
+            <tr><th>Municipio</th><td>Venustiano Carranza (21194)</td></tr>
+            <tr><th>Localidad</th><td>Coronel Tito Hernández (211940012)</td></tr>
+          </table>
+          <table id="tablePoblacion"><tbody>
+            <tr><td>Población total</td><td>0</td></tr>
+          </tbody></table>
+          <table id="tableViviendas"><tbody>
+            <tr><td>Total de viviendas</td><td>0</td></tr>
+          </tbody></table>
+        </body></html>
+      `;
+      expect(parseInegiHtml(zeroTotalsHtml)).toBeNull();
+
+      expect(getInegiDemographics('Venustiano Carranza', '')).toBeNull();
+      expect(getInegiDemographics('Venustiano Carranza', 'Tito')).toBeNull();
+      expect(getInegiDemographics('Venustiano Carranza', 'Maria')).toBeNull();
+      expect(getInegiDemographics('Otro Municipio', 'María Andrea')).toBeNull();
+      expect(getInegiDemographics('Venustiano Carranza', 'Coronel Tito Hernández')?.poblacion.total).toBe(2183);
+      expect(getInegiDemographics('Venustiano Carranza', 'María Andrea')?.poblacion.total).toBe(2183);
     });
   });
 });

@@ -12,18 +12,16 @@
 
 import mammoth from 'mammoth';
 import * as cheerio from 'cheerio';
-import type { IngestedDocument } from '../types';
+import type { GridCell, IngestedDocument } from '../types';
 
-export interface GridCell {
-  tableIndex: number;
-  originRow: number;
-  originCol: number;
-  rowSpan: number;
-  colSpan: number;
-  headerName: string;
-  rawText: string;
-  items: { index: number | null; text: string }[];
-}
+export type { GridCell };
+
+const DOCX_MONTHS_ES =
+  'enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre';
+const DOCX_META_MARKER_REGEX = new RegExp(
+  `^\\s*(?:meta\\s*)?(\\d{1,2})\\s*[.)\\-:]\\s+(?!(?:${DOCX_MONTHS_ES})\\b)(.*)$`,
+  'i'
+);
 
 /**
  * Parsea el HTML generado por Mammoth a Markdown estructurado con tablas normalizadas.
@@ -39,9 +37,10 @@ export function convertDocxHtmlToMarkdown(rawHtml: string): {
 
   $('table').each((tIdx, table) => {
     const tableNum = tIdx + 1;
-    const matrix: (any | null)[][] = [];
+    type CellNode = Parameters<typeof $>[0];
+    const matrix: (CellNode | null)[][] = [];
     const headers: string[] = [];
-    const processedCells = new Set<any>();
+    const processedCells = new Set<CellNode>();
 
     // 1. Mapeo matricial bidimensional con inicialización defensiva
     $(table).find('tr').each((rIdx, tr) => {
@@ -117,7 +116,7 @@ export function convertDocxHtmlToMarkdown(rawHtml: string): {
           rawLines.forEach((line) => {
             const text = $('<div>').html(line).text().trim();
             if (text) {
-              const markerMatch = text.match(/^\s*(?:meta\s*)?(\d{1,2})[.)\-:]\s+(.*)/i);
+              const markerMatch = text.match(DOCX_META_MARKER_REGEX);
               if (markerMatch) {
                 cellItems.push({ index: parseInt(markerMatch[1], 10), text: markerMatch[2].trim() });
               } else {
@@ -231,7 +230,7 @@ export async function parseDocxDocument(buffer: Buffer): Promise<IngestedDocumen
   }
 
   // 3. Procesar cuadrícula bidimensional de tablas e inyectar tablas markdown en-línea preservando filas horizontales exactas
-  const { fullMarkdown } = convertDocxHtmlToMarkdown(rawHtml);
+  const { fullMarkdown, grid } = convertDocxHtmlToMarkdown(rawHtml);
   const finalMarkdown = fullMarkdown.length > 50 ? fullMarkdown : fullText;
 
   // Desglosar por secciones a partir del markdown canónico
@@ -248,6 +247,7 @@ export async function parseDocxDocument(buffer: Buffer): Promise<IngestedDocumen
     fullText,
     totalPages: Math.max(1, pages.length),
     pages,
+    ...(grid.length > 0 ? { grid } : {}),
     metadata: {
       format: 'docx',
       wordCount: fullText.split(/\s+/).filter(Boolean).length,

@@ -8,6 +8,7 @@ import {
   normalizePmcCategoria,
   normalizePmcTema,
 } from '@/lib/constants/pmc-categorias';
+import type { GridCell } from '@/lib/document-ingestion/parsers/docx-parser';
 import {
   auditAndReconcileEnterprise,
   auditPlanElementsWithInvariants,
@@ -21,12 +22,26 @@ import {
   correctInvertedMetricGoals,
   type PmcExtractionCoverage,
 } from '@/lib/pmc/plan-element-normalizer';
-import type { PreScanScopeResult } from '@/lib/pmc/pre-scanner';
+import {
+  resolveScopePreScanFromIngestion,
+  type PreScanScopeResult,
+} from '@/lib/pmc/pre-scanner';
 import { reconcilePmcStaff } from '@/lib/pmc/staff-reconciler';
 import type {
   PmcPlanElement,
   PmcPreviousExtractDTO,
 } from '@/lib/prompts/pmc-extraction';
+
+export interface EnterpriseReconcileSummary {
+  status: ReconcileResult['status'];
+  ambito: string;
+  expectedCount: number;
+  extractedCount: number;
+  missing: number[];
+  unexpected: number[];
+  duplicates: number[];
+  quarantinedCount: number;
+}
 
 export interface ReconcilePreviousExtractionOptions {
   data: PmcPreviousExtractDTO;
@@ -35,6 +50,8 @@ export interface ReconcilePreviousExtractionOptions {
   allowEmptyPadding?: boolean;
   foldStaffIndividualMetas?: boolean;
   preScan?: PreScanScopeResult;
+  ingestedGrid?: GridCell[] | null;
+  documentMarkdown?: string | null;
 }
 
 export interface ReconcilePreviousExtractionResult {
@@ -44,12 +61,15 @@ export interface ReconcilePreviousExtractionResult {
   elementos_plan: PmcPlanElement[];
   metas_institucionales_previas: ReturnType<typeof deriveMetasPreviasFromElementos>;
   categorias_priorizadas: { categoria: string; temas: string[] }[];
+  totales_detectados?: PmcPreviousExtractDTO['totales_detectados'];
   coverage: PmcExtractionCoverage;
   invariantReconcile?: ReconcileResult;
+  enterpriseReconcile?: EnterpriseReconcileSummary;
 }
 
 /**
- * Ejecuta invariantes bidireccionales, reconciliación de personal, derivación de metas,
+ * Ejecuta invariantes bidireccionales, reconciliación enterprise (`runScopePreScan` +
+ * `auditAndReconcileEnterprise`), reconciliación de personal, derivación de metas,
  * normalización de categorías/temas y cálculo de cobertura sin duplicación entre rutas.
  */
 export function reconcilePreviousExtractionWithInvariants({
@@ -59,6 +79,8 @@ export function reconcilePreviousExtractionWithInvariants({
   allowEmptyPadding = false,
   foldStaffIndividualMetas = true,
   preScan,
+  ingestedGrid,
+  documentMarkdown,
 }: ReconcilePreviousExtractionOptions): ReconcilePreviousExtractionResult {
   const auditedElementos = auditPlanElementsWithInvariants({
     elementos: data.elementos_plan || [],
@@ -140,15 +162,73 @@ export function reconcilePreviousExtractionWithInvariants({
     }
   }
 
+  const effectivePreScan =
+    preScan ??
+    resolveScopePreScanFromIngestion({
+      grid: ingestedGrid,
+      markdown: documentMarkdown,
+    });
+
   let invariantReconcile: ReconcileResult | undefined;
-  if (preScan) {
+  let enterpriseReconcile: EnterpriseReconcileSummary | undefined;
+  let reconciledTotales = data.totales_detectados;
+
+  if (effectivePreScan) {
+    const reconcileTarget = {
+      ...data,
+      elementos_plan: finalElementos,
+    };
     invariantReconcile = auditAndReconcileEnterprise(
-      {
-        ...data,
-        elementos_plan: finalElementos,
-      },
-      preScan
+      reconcileTarget,
+      effectivePreScan
     );
+    reconciledTotales = reconcileTarget.totales_detectados;
+
+    if (invariantReconcile.duplicates.length > 0) {
+      const dupSet = new Set(invariantReconcile.duplicates);
+      for (const elem of finalElementos) {
+        if (
+          (elem.tipo || '').toLowerCase() === 'meta' &&
+          typeof elem.numero_origen === 'number' &&
+          dupSet.has(elem.numero_origen)
+        ) {
+          elem.requiere_revision = true;
+          elem.motivos_revision = [
+            ...(elem.motivos_revision || []),
+            `META_DUPLICADA_${elem.numero_origen}`,
+          ];
+          if (!invariantReconcile.quarantinedMetas.includes(elem)) {
+            invariantReconcile.quarantinedMetas.push(elem);
+          }
+        }
+      }
+      warnings.push(
+        `[Reconciliación Enterprise · Cuarentena]: Metas duplicadas detectadas [${invariantReconcile.duplicates.join(', ')}] en ámbito ${invariantReconcile.ambito}.`
+      );
+    }
+
+    if (invariantReconcile.missing.length > 0) {
+      warnings.push(
+        `[Reconciliación Enterprise · Cuarentena]: Faltan metas en secuencia (${invariantReconcile.ambito}): [${invariantReconcile.missing.join(', ')}] (esperadas: ${invariantReconcile.expectedCount}, extraídas: ${invariantReconcile.extractedCount}).`
+      );
+    }
+
+    if (invariantReconcile.unexpected.length > 0) {
+      warnings.push(
+        `[Reconciliación Enterprise · Cuarentena]: Metas fuera de rango esperado: [${invariantReconcile.unexpected.join(', ')}].`
+      );
+    }
+
+    enterpriseReconcile = {
+      status: invariantReconcile.status,
+      ambito: invariantReconcile.ambito,
+      expectedCount: invariantReconcile.expectedCount,
+      extractedCount: invariantReconcile.extractedCount,
+      missing: invariantReconcile.missing,
+      unexpected: invariantReconcile.unexpected,
+      duplicates: invariantReconcile.duplicates,
+      quarantinedCount: invariantReconcile.quarantinedMetas.length,
+    };
   }
 
   const derivedMetas = deriveMetasPreviasFromElementos(
@@ -172,11 +252,17 @@ export function reconcilePreviousExtractionWithInvariants({
     const catNorm = normalizePmcCategoria(elem.categoria);
     const temaNorm = normalizePmcTema(elem.tema, catNorm);
     const textNorm = cleanPmcPlaceholders(elem.texto_normalizado);
+    const dedupMotivos = elem.motivos_revision
+      ? Array.from(new Set(elem.motivos_revision))
+      : undefined;
     return {
       ...elem,
       texto_normalizado: textNorm,
       categoria: catNorm,
       tema: temaNorm,
+      ...(dedupMotivos && dedupMotivos.length > 0
+        ? { motivos_revision: dedupMotivos }
+        : {}),
     };
   });
 
@@ -212,7 +298,7 @@ export function reconcilePreviousExtractionWithInvariants({
   );
 
   const coverage = calculatePmcCoverage(
-    data.totales_detectados,
+    reconciledTotales,
     normalizedMetasPrevias.length,
     normalizedElementosPlan.length,
     expectedActivities
@@ -235,7 +321,9 @@ export function reconcilePreviousExtractionWithInvariants({
     elementos_plan: normalizedElementosPlan,
     metas_institucionales_previas: normalizedMetasPrevias,
     categorias_priorizadas: reconciledCategoriasPriorizadas,
+    totales_detectados: reconciledTotales,
     coverage,
     invariantReconcile,
+    enterpriseReconcile,
   };
 }

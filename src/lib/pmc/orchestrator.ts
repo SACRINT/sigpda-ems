@@ -29,7 +29,10 @@ import {
 } from '@/lib/prompts/estadistica-911-extraction';
 import { parseConcentrado911Layout } from '@/lib/concentrado-911-calculator';
 import { type PmcExtractionCoverage } from '@/lib/pmc/plan-element-normalizer';
-import { reconcilePreviousExtractionWithInvariants } from '@/lib/pmc/previous-extraction-reconciler';
+import {
+  reconcilePreviousExtractionWithInvariants,
+  type EnterpriseReconcileSummary,
+} from '@/lib/pmc/previous-extraction-reconciler';
 import { extractPmcPreviousWithPartitioning } from './pmc-partitioner';
 
 export type PmcDocumentType = 'f11' | '911' | 'previous';
@@ -50,6 +53,7 @@ export interface PmcExtractionSuccess<T = unknown> {
   data: T;
   warnings?: string[];
   coverage?: PmcExtractionCoverage;
+  reconciliacionEnterprise?: EnterpriseReconcileSummary;
 }
 
 export class PmcOrchestratorError extends Error {
@@ -466,13 +470,15 @@ export class PmcOrchestrator implements IPmcOrchestrator {
           parsed.warnings = [];
         }
 
-        // B3 - Invariante numérico bidireccional (invariant-engine) y reconciliación compartida v6.4
+        // B3 - Invariante numérico bidireccional + Pre-Scan enterprise + reconciliación compartida v6.4
         const reconciled = reconcilePreviousExtractionWithInvariants({
           data: parsed.data,
           warnings: parsed.warnings,
           expectedActivities: extractionResult.expectedActivities,
           allowEmptyPadding: false,
           foldStaffIndividualMetas: true,
+          ingestedGrid: ingested.grid,
+          documentMarkdown: documentText,
         });
 
         return {
@@ -486,6 +492,8 @@ export class PmcOrchestrator implements IPmcOrchestrator {
             elementos_plan: reconciled.elementos_plan,
             metas_institucionales_previas: reconciled.metas_institucionales_previas,
             categorias_priorizadas: reconciled.categorias_priorizadas,
+            totales_detectados:
+              reconciled.totales_detectados ?? parsed.data.totales_detectados,
             cobertura_incompleta: reconciled.coverage.parcial,
           },
           warnings: parsed.warnings,
@@ -493,6 +501,9 @@ export class PmcOrchestrator implements IPmcOrchestrator {
             ...reconciled.coverage,
             truncado: extractionResult.truncado,
           },
+          ...(reconciled.enterpriseReconcile
+            ? { reconciliacionEnterprise: reconciled.enterpriseReconcile }
+            : {}),
         };
       }
 

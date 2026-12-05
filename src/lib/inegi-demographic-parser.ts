@@ -148,6 +148,13 @@ export function parseInegiHtml(htmlContent: string): InegiLocalidadDemographics 
     return found;
   };
 
+  const totalPoblacion = pMap['población total'] || pMap['poblacion total'] || 0;
+  const totalViviendas = vMap['total de viviendas'] || 0;
+
+  if (totalPoblacion <= 0 || totalViviendas <= 0) {
+    return null;
+  }
+
   return {
     entidad: entidad || 'Puebla',
     cveEntidad: cveEntidad || '21',
@@ -156,7 +163,7 @@ export function parseInegiHtml(htmlContent: string): InegiLocalidadDemographics 
     localidad,
     cveLocalidad,
     poblacion: {
-      total: pMap['población total'] || pMap['poblacion total'] || 0,
+      total: totalPoblacion,
       femenina: pMap['población femenina'] || pMap['poblacion femenina'] || 0,
       masculina: pMap['población masculina'] || pMap['poblacion masculina'] || 0,
       rango0a14: pMap['población de 0 a 14 años'] || pMap['poblacion de 0 a 14 anos'] || 0,
@@ -169,7 +176,7 @@ export function parseInegiHtml(htmlContent: string): InegiLocalidadDemographics 
       gradoPromedioMasculino: pMap['grado promedio de escolaridad de la población masculina'] || undefined,
     },
     viviendas: {
-      total: vMap['total de viviendas'] || 0,
+      total: totalViviendas,
       particularesHabitadas: vMap['total de viviendas particulares habitadas'] || 0,
       promedioOcupantes: vMap['promedio de ocupantes en viviendas particulares habitadas'] || 0,
       disponenDrenaje: vMap['viviendas particulares habitadas que disponen de drenaje'] || 0,
@@ -196,7 +203,7 @@ export function parseInegiHtml(htmlContent: string): InegiLocalidadDemographics 
 export function formatInegiDemographicsPromptBlock(
   demo?: InegiLocalidadDemographics | null
 ): string {
-  if (!demo) return '';
+  if (!demo || !demo.poblacion || demo.poblacion.total <= 0) return '';
 
   const p = demo.poblacion;
   const v = demo.viviendas;
