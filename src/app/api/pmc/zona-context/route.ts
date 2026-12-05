@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { DIRECTIVO_ROLES, guardRole } from '@/lib/rbac';
+import { HORARIOS_READ_ROLES, guardRole } from '@/lib/rbac';
 import {
+  buildUnauthorizedCctError,
   buildZonaContextPayload,
   loadZoneAndPmcContext,
-  resolveEffectiveCct,
+  resolveAuthorizedCctForUser,
 } from '@/lib/pmc-zone-bridge';
 import { logger } from '@/lib/logger';
 
@@ -11,25 +12,25 @@ export const runtime = 'nodejs';
 
 export async function GET(req: NextRequest) {
   try {
-    const guard = await guardRole(DIRECTIVO_ROLES);
+    const guard = await guardRole(HORARIOS_READ_ROLES);
     if (!guard.ok) return guard.response;
-    const { teacher } = guard.context;
+    const { teacher, role, isAdmin: isUserAdmin } = guard.context;
 
     const { searchParams } = new URL(req.url);
-    const cct = resolveEffectiveCct(
-      searchParams.get('cct'),
-      teacher as Record<string, unknown>
-    );
+    const cctAuth = await resolveAuthorizedCctForUser({
+      teacher: { ...(teacher as Record<string, unknown>), role },
+      isUserAdmin,
+      requestedCct: searchParams.get('cct'),
+      unauthorizedMode: 'reject',
+    });
 
-    if (!cct) {
-      return NextResponse.json(
-        { error: 'CCT escolar no proporcionado ni registrado en el perfil docente.' },
-        { status: 400 }
-      );
+    if (!cctAuth.authorized) {
+      const err = buildUnauthorizedCctError(cctAuth);
+      return NextResponse.json({ error: err.error }, { status: err.status });
     }
 
-    const { zoneContext, pmcSummary } = await loadZoneAndPmcContext(cct);
-    return NextResponse.json(buildZonaContextPayload(cct, zoneContext, pmcSummary), {
+    const { zoneContext, pmcSummary } = await loadZoneAndPmcContext(cctAuth.cct);
+    return NextResponse.json(buildZonaContextPayload(cctAuth.cct, zoneContext, pmcSummary), {
       status: 200,
     });
   } catch (error) {

@@ -7,6 +7,7 @@
 import { sql } from '@/lib/db';
 import { logger } from '@/lib/logger';
 import {
+  getSupervisorZoneCcts,
   getZoneContextForSchool,
   type SchoolZoneContextResponse,
 } from '@/lib/zone-sync-service';
@@ -43,6 +44,15 @@ function parseOptionalNonNegativeMetric(val: unknown): number | undefined {
 }
 
 /**
+ * Convierte marcas temporales opcionales a ISO string sin lanzar ante valores inválidos.
+ */
+function formatOptionalIsoDate(val: unknown): string | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const parsed = val instanceof Date ? val : new Date(val as string | number);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+}
+
+/**
  * Mapea una fila cruda de `pmc_projects` a `PmcSummaryContext`.
  */
 function mapPmcSummaryRow(row: Record<string, unknown>, fallbackCct?: string): PmcSummaryContext {
@@ -67,9 +77,7 @@ function mapPmcSummaryRow(row: Record<string, unknown>, fallbackCct?: string): P
       aprobacion_ant: parseOptionalNonNegativeMetric(rawIndicadores.aprobacion_ant),
     },
     categoriasPriorizadasCount: categorias.length,
-    updatedAt: row.updated_at
-      ? new Date(row.updated_at as string | number | Date).toISOString()
-      : undefined,
+    updatedAt: formatOptionalIsoDate(row.updated_at),
   };
 }
 
@@ -152,24 +160,185 @@ export async function loadPmcSummariesByCcts(
   }
 }
 
+export interface AuthorizedCctOptions {
+  teacher: Record<string, unknown> | null | undefined;
+  isUserAdmin?: boolean;
+  requestedCct?: string | null;
+  unauthorizedMode?: 'reject' | 'fallback_own';
+}
+
+export interface AuthorizedCctResult {
+  authorized: boolean;
+  cct: string;
+  reason?: 'forbidden_cct' | 'missing_cct' | 'unverified_teacher';
+  rejectedRequestedCct?: boolean;
+  scope: 'admin' | 'supervisor' | 'school' | 'none';
+}
+
+function normalizeCct(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toUpperCase() : '';
+}
+
 /**
- * Resuelve el CCT efectivo normalizado a partir de un valor explícito (query/contexto)
- * o del registro del docente (`teachers.cct` o campo legado `school_cct`).
+ * Extrae el CCT canónico registrado en el perfil `teachers.cct` del usuario autenticado.
  */
-export function resolveEffectiveCct(
-  explicitCct?: string | null,
+export function resolveAuthenticatedTeacherCct(
   teacher?: Record<string, unknown> | null
 ): string {
-  const fromExplicit = typeof explicitCct === 'string' ? explicitCct.trim().toUpperCase() : '';
-  if (fromExplicit) return fromExplicit;
-
   if (!teacher) return '';
-  const fromCct = typeof teacher.cct === 'string' ? teacher.cct.trim().toUpperCase() : '';
-  if (fromCct) return fromCct;
+  return normalizeCct(teacher.cct);
+}
 
-  const fromLegacySchoolCct =
-    typeof teacher.school_cct === 'string' ? teacher.school_cct.trim().toUpperCase() : '';
-  return fromLegacySchoolCct;
+/**
+ * Resuelve y autoriza el CCT efectivo según el alcance del usuario autenticado:
+ * - Admin: cualquier CCT solicitado o su `teachers.cct`.
+ * - Supervisor: únicamente CCTs pertenecientes a su zona (`supervisor_escuelas` / `pips_projects`).
+ * - Director / Docente: únicamente su propio `teachers.cct`.
+ *
+ * Nunca prioriza un CCT arbitrario del cliente sobre el control de acceso del usuario.
+ */
+export async function resolveAuthorizedCctForUser(
+  options: AuthorizedCctOptions
+): Promise<AuthorizedCctResult> {
+  const {
+    teacher,
+    isUserAdmin = false,
+    requestedCct,
+    unauthorizedMode = 'reject',
+  } = options;
+
+  if (!teacher) {
+    return {
+      authorized: false,
+      cct: '',
+      reason: 'unverified_teacher',
+      rejectedRequestedCct: Boolean(normalizeCct(requestedCct)),
+      scope: 'none',
+    };
+  }
+
+  const cleanRequested = normalizeCct(requestedCct);
+  const teacherCct = resolveAuthenticatedTeacherCct(teacher);
+  const role = typeof teacher.role === 'string' && teacher.role.trim()
+    ? teacher.role.trim().toLowerCase()
+    : 'docente';
+  const adminAccess = isUserAdmin || role === 'administrador' || role === 'admin';
+
+  if (adminAccess) {
+    const resolved = cleanRequested || teacherCct;
+    if (!resolved) {
+      return {
+        authorized: false,
+        cct: '',
+        reason: 'missing_cct',
+        scope: 'admin',
+      };
+    }
+    return {
+      authorized: true,
+      cct: resolved,
+      scope: 'admin',
+    };
+  }
+
+  if (role === 'supervisor') {
+    const teacherId = typeof teacher.id === 'string' ? teacher.id.trim() : '';
+    const zoneCcts = await getSupervisorZoneCcts(teacherId);
+    const ownCctInZone = Boolean(teacherCct && zoneCcts.has(teacherCct));
+
+    if (cleanRequested) {
+      if (zoneCcts.has(cleanRequested)) {
+        return {
+          authorized: true,
+          cct: cleanRequested,
+          scope: 'supervisor',
+        };
+      }
+      if (unauthorizedMode === 'fallback_own' && ownCctInZone) {
+        return {
+          authorized: true,
+          cct: teacherCct,
+          rejectedRequestedCct: true,
+          scope: 'supervisor',
+        };
+      }
+      return {
+        authorized: false,
+        cct: '',
+        reason: 'forbidden_cct',
+        rejectedRequestedCct: true,
+        scope: 'supervisor',
+      };
+    }
+
+    if (ownCctInZone) {
+      return {
+        authorized: true,
+        cct: teacherCct,
+        scope: 'supervisor',
+      };
+    }
+
+    return {
+      authorized: false,
+      cct: '',
+      reason: 'missing_cct',
+      scope: 'supervisor',
+    };
+  }
+
+  if (!teacherCct) {
+    return {
+      authorized: false,
+      cct: '',
+      reason: cleanRequested ? 'forbidden_cct' : 'missing_cct',
+      rejectedRequestedCct: Boolean(cleanRequested),
+      scope: 'school',
+    };
+  }
+
+  if (cleanRequested && cleanRequested !== teacherCct) {
+    if (unauthorizedMode === 'fallback_own') {
+      return {
+        authorized: true,
+        cct: teacherCct,
+        rejectedRequestedCct: true,
+        scope: 'school',
+      };
+    }
+    return {
+      authorized: false,
+      cct: '',
+      reason: 'forbidden_cct',
+      rejectedRequestedCct: true,
+      scope: 'school',
+    };
+  }
+
+  return {
+    authorized: true,
+    cct: teacherCct,
+    scope: 'school',
+  };
+}
+
+/**
+ * Traduce un rechazo de `resolveAuthorizedCctForUser` a código HTTP y mensaje uniforme.
+ */
+export function buildUnauthorizedCctError(authResult: AuthorizedCctResult): {
+  status: 400 | 403;
+  error: string;
+} {
+  if (authResult.reason === 'missing_cct') {
+    return {
+      status: 400,
+      error: 'CCT escolar no proporcionado ni registrado en el perfil docente.',
+    };
+  }
+  return {
+    status: 403,
+    error: 'No tienes autorización para consultar información de este CCT escolar.',
+  };
 }
 
 /**

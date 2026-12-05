@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getTeacherByEmail } from '@/lib/db';
+import { isAdmin } from '@/lib/admin-unified';
 import {
+  buildUnauthorizedCctError,
   buildZonaContextPayload,
   loadZoneAndPmcContext,
-  resolveEffectiveCct,
+  resolveAuthorizedCctForUser,
 } from '@/lib/pmc-zone-bridge';
 import { logger } from '@/lib/logger';
 
@@ -22,21 +24,22 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 404 });
     }
 
+    const isUserAdmin = await isAdmin(session.user.email, teacher.role);
     const { searchParams } = new URL(req.url);
-    const cct = resolveEffectiveCct(
-      searchParams.get('cct'),
-      teacher as Record<string, unknown>
-    );
+    const cctAuth = await resolveAuthorizedCctForUser({
+      teacher: teacher as Record<string, unknown>,
+      isUserAdmin,
+      requestedCct: searchParams.get('cct'),
+      unauthorizedMode: 'reject',
+    });
 
-    if (!cct) {
-      return NextResponse.json(
-        { error: 'CCT escolar no proporcionado ni registrado en el perfil docente.' },
-        { status: 400 }
-      );
+    if (!cctAuth.authorized) {
+      const err = buildUnauthorizedCctError(cctAuth);
+      return NextResponse.json({ error: err.error }, { status: err.status });
     }
 
-    const { zoneContext, pmcSummary } = await loadZoneAndPmcContext(cct);
-    return NextResponse.json(buildZonaContextPayload(cct, zoneContext, pmcSummary), {
+    const { zoneContext, pmcSummary } = await loadZoneAndPmcContext(cctAuth.cct);
+    return NextResponse.json(buildZonaContextPayload(cctAuth.cct, zoneContext, pmcSummary), {
       status: 200,
     });
   } catch (error) {

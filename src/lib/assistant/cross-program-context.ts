@@ -530,7 +530,8 @@ export function buildCrossProgramContext(
   const bridgeSummary = getProgramBridgeSummary(activeProgram.id);
   const suggestedCrossActions = spec.buildActions(enriched, relatedData);
 
-  return Object.assign(enriched, {
+  return {
+    ...enriched,
     activeProgram,
     primaryEntityName,
     relatedProgramIds,
@@ -539,7 +540,7 @@ export function buildCrossProgramContext(
     bridgeSummary,
     suggestedCrossActions,
     contexto: enriched,
-  });
+  };
 }
 
 /**

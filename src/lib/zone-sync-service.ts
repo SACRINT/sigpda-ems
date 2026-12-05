@@ -195,6 +195,60 @@ export async function getZoneContextForSchool(cct: string): Promise<SchoolZoneCo
 }
 
 /**
+ * Devuelve el conjunto normalizado de CCTs pertenecientes a la zona de un supervisor
+ * combinando `supervisor_escuelas` (activas) y `pips_projects.planteles_json`.
+ * Ante cualquier error de lectura falla cerrado devolviendo un conjunto vacío.
+ */
+export async function getSupervisorZoneCcts(supervisorId: string): Promise<Set<string>> {
+  const ccts = new Set<string>();
+  const cleanSupervisorId = (supervisorId || '').trim();
+  if (!cleanSupervisorId) {
+    return ccts;
+  }
+
+  try {
+    const db = sql();
+    const [escuelasRows, pipsRows] = await Promise.all([
+      db`
+        SELECT cct, activa
+        FROM supervisor_escuelas
+        WHERE supervisor_id = ${cleanSupervisorId}::uuid
+      `,
+      db`
+        SELECT planteles_json
+        FROM pips_projects
+        WHERE teacher_id = ${cleanSupervisorId}::uuid
+        ORDER BY updated_at DESC
+        LIMIT 1
+      `,
+    ]);
+
+    for (const row of escuelasRows) {
+      if (row.activa === false) continue;
+      const cleanCct = typeof row.cct === 'string' ? row.cct.trim().toUpperCase() : '';
+      if (cleanCct) ccts.add(cleanCct);
+    }
+
+    const latestPips = pipsRows[0];
+    if (latestPips) {
+      const pipsCtx = buildCartografiaBaseContext(latestPips);
+      for (const plantel of pipsCtx.planteles) {
+        const cleanCct = plantel.cct.trim().toUpperCase();
+        if (cleanCct) ccts.add(cleanCct);
+      }
+    }
+
+    return ccts;
+  } catch (error) {
+    logger.error(
+      `[ZoneSyncService] Error resolviendo CCTs autorizados de zona para supervisor ${cleanSupervisorId}:`,
+      error
+    );
+    return new Set<string>();
+  }
+}
+
+/**
  * Construye el Semáforo de Zona en tiempo real para el Supervisor Escolar.
  * Agrega el estatus de PMC, PAEC y Cartografía de todos los planteles vinculados.
  */

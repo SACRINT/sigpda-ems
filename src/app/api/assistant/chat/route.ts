@@ -6,6 +6,7 @@
 
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { isAdmin } from "@/lib/admin-unified";
 import { sql } from "@/lib/db/client";
 import { generateWithRotation } from "@/lib/ai-provider";
 import { logger } from "@/lib/logger";
@@ -24,7 +25,10 @@ import {
   type CrossProgramRelatedData,
 } from "@/lib/assistant/cross-program-context";
 import { evaluarContextoPedagogico } from "@/lib/assistant/pedagogical-rules-engine";
-import { loadZoneAndPmcContext, resolveEffectiveCct } from "@/lib/pmc-zone-bridge";
+import {
+  loadZoneAndPmcContext,
+  resolveAuthorizedCctForUser,
+} from "@/lib/pmc-zone-bridge";
 
 export const maxDuration = 60;
 
@@ -53,17 +57,18 @@ export async function POST(req: Request) {
       programa: "general",
     };
 
-    // Resolver teacherId, CCT y nombre del plantel para rotación de claves y puente transversal
+    // Resolver teacherId, rol, CCT y plantel autenticado para rotación y aislamiento multi-plantel
     let teacherId: string | undefined;
     let teacherRow: Record<string, unknown> | undefined;
     let teacherSchoolName: string | undefined;
+    let teacherRole: string | undefined;
     try {
       if (process.env.DATABASE_URL) {
         const db = sql();
         const teachers = await db`
-          SELECT id, cct, school_name
+          SELECT id, cct, school_name, role
           FROM teachers
-          WHERE email = ${session.user.email}
+          WHERE LOWER(email) = ${session.user.email.toLowerCase().trim()}
           LIMIT 1
         `;
         teacherRow = teachers[0] as Record<string, unknown> | undefined;
@@ -73,23 +78,43 @@ export async function POST(req: Request) {
         if (typeof teacherRow?.school_name === "string" && teacherRow.school_name.trim()) {
           teacherSchoolName = teacherRow.school_name.trim();
         }
+        if (typeof teacherRow?.role === "string" && teacherRow.role.trim()) {
+          teacherRole = teacherRow.role.trim();
+        }
       }
     } catch {
-      // Continuar con pool general si la BD no está configurada o no responde
+      // Si falla la lectura del docente, mantener teacherRow=undefined y omitir cross-context por CCT
+      teacherRow = undefined;
     }
 
-    const effectiveCct = resolveEffectiveCct(safeContext.plantel?.cct, teacherRow);
+    const isUserAdmin = teacherRow ? await isAdmin(session.user.email, teacherRole) : false;
+    const cctAuth = await resolveAuthorizedCctForUser({
+      teacher: teacherRow,
+      isUserAdmin,
+      requestedCct: safeContext.plantel?.cct,
+      unauthorizedMode: "fallback_own",
+    });
+
+    const effectiveCct = cctAuth.authorized ? cctAuth.cct : "";
+    const resolvedPlantelNombre =
+      cctAuth.rejectedRequestedCct || !cctAuth.authorized
+        ? teacherSchoolName
+        : teacherSchoolName || safeContext.plantel?.nombre;
+
+    const sanitizedPlantel =
+      effectiveCct || resolvedPlantelNombre || safeContext.plantel?.subsistema
+        ? {
+            ...(safeContext.plantel?.subsistema
+              ? { subsistema: safeContext.plantel.subsistema }
+              : {}),
+            ...(effectiveCct ? { cct: effectiveCct } : {}),
+            ...(resolvedPlantelNombre ? { nombre: resolvedPlantelNombre } : {}),
+          }
+        : undefined;
+
     const contextWithPlantel: ContextoAsistente = {
       ...safeContext,
-      ...(effectiveCct || teacherSchoolName || safeContext.plantel
-        ? {
-            plantel: {
-              ...safeContext.plantel,
-              cct: effectiveCct || undefined,
-              nombre: safeContext.plantel?.nombre || teacherSchoolName || undefined,
-            },
-          }
-        : {}),
+      plantel: sanitizedPlantel,
     };
 
     // Enriquecer puente transversal con resumen de PMC y Cartografía/PAEC por CCT cuando esté disponible

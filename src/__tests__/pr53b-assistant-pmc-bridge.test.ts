@@ -27,23 +27,54 @@ const {
     supervisorEscuelasRows: [] as Record<string, unknown>[],
     shouldThrow: false,
     pmcShouldThrow: false,
+    teachersShouldThrow: false,
   };
 
-  const sqlFn = vi.fn((strings: TemplateStringsArray) => {
+  const sqlFn = vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => {
     if (state.shouldThrow) {
       return Promise.reject(new Error('Simulated Neon Failure'));
     }
     const q = strings.join('?').toLowerCase();
     if (q.includes('from teachers')) {
+      if (state.teachersShouldThrow) {
+        return Promise.reject(new Error('Simulated Teachers Read Failure'));
+      }
       return Promise.resolve(state.teachersRows);
     }
     if (q.includes('from pmc_projects')) {
       if (state.pmcShouldThrow) {
         return Promise.reject(new Error('Simulated PMC Query Timeout'));
       }
+      const firstVal = values[0];
+      if (typeof firstVal === 'string') {
+        const target = firstVal.trim().toUpperCase();
+        return Promise.resolve(
+          state.pmcRows.filter((r) => String(r.school_cct || '').trim().toUpperCase() === target)
+        );
+      }
+      if (Array.isArray(firstVal)) {
+        const set = new Set(firstVal.map((c) => String(c).trim().toUpperCase()));
+        return Promise.resolve(
+          state.pmcRows.filter((r) => set.has(String(r.school_cct || '').trim().toUpperCase()))
+        );
+      }
       return Promise.resolve(state.pmcRows);
     }
     if (q.includes('from pips_projects')) {
+      const firstVal = values[0];
+      if (q.includes('jsonb_array_elements') && typeof firstVal === 'string') {
+        const target = firstVal.trim().toUpperCase();
+        return Promise.resolve(
+          state.pipsRows.filter((row) => {
+            const planteles = Array.isArray(row.planteles_json)
+              ? (row.planteles_json as Array<Record<string, unknown>>)
+              : [];
+            return planteles.some(
+              (p) => String(p.cct || '').trim().toUpperCase() === target
+            );
+          })
+        );
+      }
       return Promise.resolve(state.pipsRows);
     }
     if (q.includes('from paec_projects')) {
@@ -96,11 +127,13 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import {
+  buildUnauthorizedCctError,
   buildZonaContextPayload,
   loadPmcSummary,
   loadPmcSummariesByCcts,
   loadZoneAndPmcContext,
-  resolveEffectiveCct,
+  resolveAuthenticatedTeacherCct,
+  resolveAuthorizedCctForUser,
 } from '@/lib/pmc-zone-bridge';
 import {
   buildCrossProgramContext,
@@ -130,6 +163,7 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
     mockSqlState.supervisorEscuelasRows = [];
     mockSqlState.shouldThrow = false;
     mockSqlState.pmcShouldThrow = false;
+    mockSqlState.teachersShouldThrow = false;
     mockIsAdmin.mockResolvedValue(false);
     process.env.DATABASE_URL = 'postgresql://mock-neon-pr53b/test';
   });
@@ -174,6 +208,20 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
       expect(summary.indicadoresAcademicos?.et_ant).toBe(100);
       expect(summary.indicadoresAcademicos?.reprobacion_ant).toBe(0);
       expect(summary.indicadoresAcademicos?.aprobacion_ant).toBeUndefined();
+      expect(summary.updatedAt).toBe('2026-10-01T12:00:00.000Z');
+
+      mockSqlState.pmcRows = [
+        {
+          id: 'pmc-bad-date',
+          school_cct: '21EBH0099Z',
+          status: 'draft',
+          current_step: 2,
+          updated_at: 'fecha-corrupta-no-iso',
+        },
+      ];
+      const badDateSummary = await loadPmcSummary('21EBH0099Z');
+      expect(badDateSummary.found).toBe(true);
+      expect(badDateSummary.updatedAt).toBeUndefined();
     });
 
     it('loadPmcSummariesByCcts consolida múltiples CCTs, marca faltantes y tolera error SQL', async () => {
@@ -259,6 +307,8 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
       expect(cross.integrationNotes.some((n) => n.includes('abandono 0%'))).toBe(true);
       expect(cross.integrationNotes.some((n) => n.includes('Zona 004'))).toBe(true);
       expect(cross.integrationNotes.some((n) => n.includes('Zona Zona'))).toBe(false);
+      expect(cross.contexto).not.toBe(cross);
+      expect(() => JSON.stringify(cross)).not.toThrow();
 
       const sysPrompt = buildSystemPrompt(cross.contexto, cross);
       const userPrompt = buildUserPromptWithContext('Mejora mi reto situado', cross.contexto, cross);
@@ -371,9 +421,104 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
       expect(userPromptArg).toContain('Zona 004');
     });
 
-    it('degrada de forma segura sin fallar cuando no hay DATABASE_URL o falla la BD', async () => {
+    it('ignora CCT spoofed del cliente cuando docente autenticado pertenece a otro plantel', async () => {
+      mockAuth.mockResolvedValue({ user: { email: 'docente.a@sep.gob.mx' } });
+      mockSqlState.teachersRows = [
+        {
+          id: 'teacher-a',
+          cct: '21EBH0001A',
+          school_name: 'Plantel A Propio',
+          role: 'docente',
+        },
+      ];
+      mockSqlState.pmcRows = [
+        {
+          id: 'pmc-a',
+          school_cct: '21EBH0001A',
+          school_name: 'Plantel A Propio',
+          status: 'completed',
+          current_step: 8,
+          indicadores_academicos: { matricula: 200, abandono_ant: 4.2 },
+          categorias_priorizadas: [{ id: 1 }],
+        },
+        {
+          id: 'pmc-b',
+          school_cct: '21EBH0002B',
+          school_name: 'Plantel B Confidencial',
+          director_name: 'Director Secreto B',
+          status: 'completed',
+          current_step: 8,
+          indicadores_academicos: { matricula: 500, abandono_ant: 19.9 },
+          categorias_priorizadas: [{ id: 1 }],
+        },
+      ];
+      mockSqlState.pipsRows = [
+        {
+          id: 'pips-a',
+          zona_nombre: 'Zona 004',
+          planteles_json: [
+            {
+              cct: '21EBH0001A',
+              nombre: 'Plantel A Propio',
+              paecProyecto: 'Proyecto A Autorizado',
+            },
+            {
+              cct: '21EBH0002B',
+              nombre: 'Plantel B Confidencial',
+              paecProyecto: 'Proyecto B Secreto',
+            },
+          ],
+        },
+      ];
+      mockGenerateWithRotation.mockResolvedValue('Respuesta segura sobre Plantel A.');
+
+      const req = new Request('http://localhost/api/assistant/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mensaje: 'Resume los indicadores del plantel.',
+          contexto: {
+            nivel: 'media_superior',
+            programa: 'planeaciones',
+            plantel: {
+              cct: '21EBH0002B',
+              nombre: 'Plantel B Confidencial',
+            },
+          },
+        }),
+      });
+
+      const res = await postAssistantChat(req);
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data.contextoTransversal).toMatchObject({
+        cct: '21EBH0001A',
+        pmcEncontrado: true,
+      });
+
+      const [sysPromptArg] = mockGenerateWithRotation.mock.calls[0];
+      expect(sysPromptArg).toContain('21EBH0001A');
+      expect(sysPromptArg).toContain('Proyecto A Autorizado');
+      expect(sysPromptArg).toContain('abandono 4.2%');
+      expect(sysPromptArg).not.toContain('21EBH0002B');
+      expect(sysPromptArg).not.toContain('Plantel B Confidencial');
+      expect(sysPromptArg).not.toContain('Proyecto B Secreto');
+      expect(sysPromptArg).not.toContain('19.9%');
+    });
+
+    it('omite cross-context cuando falta DATABASE_URL o falla la lectura del docente sin usar CCT del cliente', async () => {
       delete process.env.DATABASE_URL;
       mockAuth.mockResolvedValue({ user: { email: 'docente@sep.gob.mx' } });
+      mockSqlState.pmcRows = [
+        {
+          id: 'pmc-secret',
+          school_cct: '21EBH9999Z',
+          school_name: 'Plantel Secreto',
+          status: 'completed',
+          current_step: 8,
+          indicadores_academicos: { abandono_ant: 15.5 },
+        },
+      ];
       mockGenerateWithRotation.mockResolvedValue('Sugerencia contextual lista.');
 
       const req = new Request('http://localhost/api/assistant/chat', {
@@ -384,7 +529,7 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
           contexto: {
             nivel: 'media_superior',
             programa: 'paec',
-            plantel: { cct: '21EBH9999Z' },
+            plantel: { cct: '21EBH9999Z', nombre: 'Plantel Secreto' },
           },
         }),
       });
@@ -394,9 +539,37 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
       const data = await res.json();
       expect(data.success).toBe(true);
       expect(data.contextoTransversal.pmcEncontrado).toBe(false);
+      expect(data.contextoTransversal.cct).toBeUndefined();
       expect(data.accionesSugeridas.some((a: { id: string }) => a.id === 'cross-paec-pmc')).toBe(
         true
       );
+      const [sysNoDb] = mockGenerateWithRotation.mock.calls[0];
+      expect(sysNoDb).not.toContain('21EBH9999Z');
+      expect(sysNoDb).not.toContain('Plantel Secreto');
+      expect(sysNoDb).not.toContain('15.5%');
+
+      process.env.DATABASE_URL = 'postgresql://mock-neon-pr53b/test';
+      mockSqlState.teachersShouldThrow = true;
+      const resErr = await postAssistantChat(
+        new Request('http://localhost/api/assistant/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mensaje: 'Consulta con error DB docente.',
+            contexto: {
+              nivel: 'media_superior',
+              programa: 'pmc',
+              plantel: { cct: '21EBH9999Z' },
+            },
+          }),
+        })
+      );
+      expect(resErr.status).toBe(200);
+      const dataErr = await resErr.json();
+      expect(dataErr.contextoTransversal.pmcEncontrado).toBe(false);
+      expect(dataErr.contextoTransversal.cct).toBeUndefined();
+      const [sysDbErr] = mockGenerateWithRotation.mock.calls[1];
+      expect(sysDbErr).not.toContain('21EBH9999Z');
     });
   });
 
@@ -537,11 +710,29 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
       });
     });
 
-    it('valida resolveEffectiveCct, buildZonaContextPayload y rechazos 401/403/400', async () => {
-      expect(resolveEffectiveCct(' 21ebh0009x ', { cct: '21EBH0001A' })).toBe('21EBH0009X');
-      expect(resolveEffectiveCct(null, { cct: ' 21ebh0001a ' })).toBe('21EBH0001A');
-      expect(resolveEffectiveCct(undefined, { school_cct: '21ebh0002b' })).toBe('21EBH0002B');
-      expect(resolveEffectiveCct('', {})).toBe('');
+    it('aplica autorización estricta de CCT por rol (docente/director/supervisor/admin) y helper compartidos', async () => {
+      expect(resolveAuthenticatedTeacherCct({ cct: ' 21ebh0001a ' })).toBe('21EBH0001A');
+      expect(resolveAuthenticatedTeacherCct({ school_cct: '21ebh0002b' })).toBe('');
+      expect(resolveAuthenticatedTeacherCct(null)).toBe('');
+
+      const unverified = await resolveAuthorizedCctForUser({
+        teacher: undefined,
+        requestedCct: '21EBH0001A',
+        unauthorizedMode: 'fallback_own',
+      });
+      expect(unverified).toMatchObject({
+        authorized: false,
+        cct: '',
+        reason: 'unverified_teacher',
+      });
+
+      const errForbidden = buildUnauthorizedCctError({
+        authorized: false,
+        cct: '',
+        reason: 'forbidden_cct',
+        scope: 'school',
+      });
+      expect(errForbidden.status).toBe(403);
 
       const emptyCombined = await loadZoneAndPmcContext('');
       expect(emptyCombined).toEqual({
@@ -557,6 +748,7 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
       expect(payloadNotFound.found).toBe(false);
       expect(payloadNotFound.pmcSummary?.projectId).toBe('p-1');
 
+      // 1. 401 sin sesión
       mockAuth.mockResolvedValueOnce(null);
       const unauthChat = await postAssistantChat(
         new Request('http://localhost/api/assistant/chat', {
@@ -566,13 +758,53 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
       );
       expect(unauthChat.status).toBe(401);
 
-      mockAuth.mockResolvedValueOnce({ user: { email: 'docente@sep.gob.mx' } });
-      mockGetTeacherByEmail.mockResolvedValueOnce({ id: 't-1', role: 'docente' });
-      const forbiddenPmc = await getPmcZonaContext(
+      // 2. Docente A -> CCT B rechazado con 403 en /api/paec/zona-context y en /api/pmc/zona-context
+      mockAuth.mockResolvedValueOnce({ user: { email: 'docente.a@sep.gob.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: 't-a',
+        role: 'docente',
+        cct: '21EBH0001A',
+      });
+      const docenteForbiddenPaec = await getPaecZonaContext(
+        new NextRequest('http://localhost/api/paec/zona-context?cct=21EBH0002B')
+      );
+      expect(docenteForbiddenPaec.status).toBe(403);
+
+      mockAuth.mockResolvedValueOnce({ user: { email: 'docente.a@sep.gob.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: 't-a',
+        role: 'docente',
+        cct: '21EBH0001A',
+      });
+      const docenteForbiddenPmc = await getPmcZonaContext(
         new NextRequest('http://localhost/api/pmc/zona-context?cct=21EBH0001A')
       );
-      expect(forbiddenPmc.status).toBe(403);
+      expect(docenteForbiddenPmc.status).toBe(403);
 
+      // 3. Director A -> CCT B rechazado con 403 en /api/pmc/zona-context y /api/paec/zona-context
+      mockAuth.mockResolvedValueOnce({ user: { email: 'director.a@sep.gob.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: 'd-a',
+        role: 'director',
+        cct: '21EBH0001A',
+      });
+      const directorForbiddenPmc = await getPmcZonaContext(
+        new NextRequest('http://localhost/api/pmc/zona-context?cct=21EBH0002B')
+      );
+      expect(directorForbiddenPmc.status).toBe(403);
+
+      mockAuth.mockResolvedValueOnce({ user: { email: 'director.a@sep.gob.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: 'd-a',
+        role: 'director',
+        cct: '21EBH0001A',
+      });
+      const directorForbiddenPaec = await getPaecZonaContext(
+        new NextRequest('http://localhost/api/paec/zona-context?cct=21EBH0002B')
+      );
+      expect(directorForbiddenPaec.status).toBe(403);
+
+      // Director sin CCT -> 400
       mockAuth.mockResolvedValueOnce({ user: { email: 'director@sep.gob.mx' } });
       mockGetTeacherByEmail.mockResolvedValueOnce({ id: 'd-1', role: 'director' });
       const missingCctPmc = await getPmcZonaContext(
@@ -580,6 +812,100 @@ describe('PR 5.3b — Cross-Program SAPCU & PMC Zone Bridge', () => {
       );
       expect(missingCctPmc.status).toBe(400);
 
+      // 4. Supervisor de zona: CCT dentro de su zona -> 200 OK; CCT fuera de zona o inactivo -> 403
+      mockSqlState.supervisorEscuelasRows = [
+        { cct: '21EBH0002B', activa: true },
+        { cct: '21EBH0003C', activa: false },
+      ];
+      mockSqlState.pipsRows = [
+        {
+          id: 'pips-zona-4',
+          zona_nombre: 'Zona 004',
+          planteles_json: [{ cct: '21EBH0002B', nombre: 'Plantel Zona 4', matricula: 140 }],
+        },
+      ];
+      mockSqlState.pmcRows = [
+        {
+          id: 'pmc-b',
+          school_cct: '21EBH0002B',
+          status: 'completed',
+          current_step: 8,
+        },
+      ];
+
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@sep.gob.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({ id: 'sup-1', role: 'supervisor' });
+      const supOkPmc = await getPmcZonaContext(
+        new NextRequest('http://localhost/api/pmc/zona-context?cct=21EBH0002B')
+      );
+      expect(supOkPmc.status).toBe(200);
+      const supJson = await supOkPmc.json();
+      expect(supJson.found).toBe(true);
+      expect(supJson.pmcSummary?.projectId).toBe('pmc-b');
+
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@sep.gob.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({ id: 'sup-1', role: 'supervisor' });
+      const supOutOfZone = await getPmcZonaContext(
+        new NextRequest('http://localhost/api/pmc/zona-context?cct=21EBH9999X')
+      );
+      expect(supOutOfZone.status).toBe(403);
+
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@sep.gob.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({ id: 'sup-1', role: 'supervisor' });
+      const supInactiveSchool = await getPaecZonaContext(
+        new NextRequest('http://localhost/api/paec/zona-context?cct=21EBH0003C')
+      );
+      expect(supInactiveSchool.status).toBe(403);
+
+      // 5. Admin: cualquier CCT -> 200 OK (en /api/pmc/zona-context, /api/paec/zona-context y /api/assistant/chat)
+      mockSqlState.pmcRows = [
+        {
+          id: 'pmc-99',
+          school_cct: '21EBH0099Z',
+          school_name: 'Plantel Admin Target',
+          status: 'completed',
+          current_step: 8,
+        },
+      ];
+      mockAuth.mockResolvedValueOnce({ user: { email: 'admin@sep.gob.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: 'adm-1',
+        role: 'administrador',
+        cct: '21EBH0001A',
+      });
+      const adminOkPmc = await getPmcZonaContext(
+        new NextRequest('http://localhost/api/pmc/zona-context?cct=21EBH0099Z')
+      );
+      expect(adminOkPmc.status).toBe(200);
+      const adminPmcJson = await adminOkPmc.json();
+      expect(adminPmcJson.pmcSummary?.projectId).toBe('pmc-99');
+
+      mockAuth.mockResolvedValueOnce({ user: { email: 'admin@sep.gob.mx' } });
+      mockIsAdmin.mockResolvedValueOnce(true);
+      mockSqlState.teachersRows = [{ id: 'adm-1', role: 'administrador', cct: null }];
+      mockGenerateWithRotation.mockResolvedValueOnce('Respuesta admin OK.');
+      const adminChat = await postAssistantChat(
+        new Request('http://localhost/api/assistant/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mensaje: 'Revisa Plantel Admin Target.',
+            contexto: {
+              nivel: 'media_superior',
+              programa: 'pmc',
+              plantel: { cct: '21EBH0099Z', nombre: 'Plantel Admin Target' },
+            },
+          }),
+        })
+      );
+      expect(adminChat.status).toBe(200);
+      const adminChatJson = await adminChat.json();
+      expect(adminChatJson.contextoTransversal).toMatchObject({
+        cct: '21EBH0099Z',
+        pmcEncontrado: true,
+      });
+
+      // 6. Dashboard supervisor 403 para docente
       mockAuth.mockResolvedValueOnce({ user: { email: 'docente@sep.gob.mx' } });
       mockGetTeacherByEmail.mockResolvedValueOnce({ id: 't-1', role: 'docente' });
       const forbiddenDash = await getSupervisorDashboard();
