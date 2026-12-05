@@ -223,10 +223,17 @@ export async function getSupervisorZoneCcts(supervisorId: string): Promise<Set<s
       `,
     ]);
 
+    const inactiveCcts = new Set<string>();
     for (const row of escuelasRows) {
-      if (row.activa === false) continue;
       const cleanCct = typeof row.cct === 'string' ? row.cct.trim().toUpperCase() : '';
-      if (cleanCct) ccts.add(cleanCct);
+      if (!cleanCct) continue;
+      if (row.activa === false) {
+        inactiveCcts.add(cleanCct);
+        ccts.delete(cleanCct);
+        continue;
+      }
+      inactiveCcts.delete(cleanCct);
+      ccts.add(cleanCct);
     }
 
     const latestPips = pipsRows[0];
@@ -234,7 +241,9 @@ export async function getSupervisorZoneCcts(supervisorId: string): Promise<Set<s
       const pipsCtx = buildCartografiaBaseContext(latestPips);
       for (const plantel of pipsCtx.planteles) {
         const cleanCct = plantel.cct.trim().toUpperCase();
-        if (cleanCct) ccts.add(cleanCct);
+        if (cleanCct && !inactiveCcts.has(cleanCct)) {
+          ccts.add(cleanCct);
+        }
       }
     }
 

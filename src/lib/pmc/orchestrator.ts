@@ -28,19 +28,8 @@ import {
   Estadistica911ExtractDTO,
 } from '@/lib/prompts/estadistica-911-extraction';
 import { parseConcentrado911Layout } from '@/lib/concentrado-911-calculator';
-import {
-  normalizePmcCategoria,
-  normalizePmcTema,
-} from '@/lib/constants/pmc-categorias';
-import { reconcilePmcStaff } from '@/lib/pmc/staff-reconciler';
-import {
-  validateNormalizedText,
-  deriveMetasPreviasFromElementos,
-  deriveElementosFromMetasPrevias,
-  calculatePmcCoverage,
-  cleanPmcPlaceholders,
-  type PmcExtractionCoverage,
-} from '@/lib/pmc/plan-element-normalizer';
+import { type PmcExtractionCoverage } from '@/lib/pmc/plan-element-normalizer';
+import { reconcilePreviousExtractionWithInvariants } from '@/lib/pmc/previous-extraction-reconciler';
 import { extractPmcPreviousWithPartitioning } from './pmc-partitioner';
 
 export type PmcDocumentType = 'f11' | '911' | 'previous';
@@ -477,114 +466,14 @@ export class PmcOrchestrator implements IPmcOrchestrator {
           parsed.warnings = [];
         }
 
-        // B3 - Invariante numérico del lado servidor (Cero fabricación B-001) y limpieza de placeholders
-        const validatedElementos = (parsed.data.elementos_plan || []).map((elem) => {
-          const cleanedNorm = cleanPmcPlaceholders(elem.texto_normalizado);
-          const val = validateNormalizedText(elem.texto_original, cleanedNorm || elem.texto_normalizado);
-          if (!val.ok) {
-            parsed.warnings.push(
-              `Normalización rechazada por invariantes de datos: faltan cifras [${val.faltantes.join(', ')}] en ${elem.tipo}. Se conserva texto original.`
-            );
-            return {
-              ...elem,
-              texto_normalizado: cleanPmcPlaceholders(elem.texto_original),
-              requiere_revision: true,
-            };
-          }
-          return {
-            ...elem,
-            texto_normalizado: cleanedNorm || cleanPmcPlaceholders(elem.texto_original),
-          };
+        // B3 - Invariante numérico bidireccional (invariant-engine) y reconciliación compartida v6.4
+        const reconciled = reconcilePreviousExtractionWithInvariants({
+          data: parsed.data,
+          warnings: parsed.warnings,
+          expectedActivities: extractionResult.expectedActivities,
+          allowEmptyPadding: false,
+          foldStaffIndividualMetas: true,
         });
-
-        const finalElementos = validatedElementos.length > 0
-          ? validatedElementos
-          : deriveElementosFromMetasPrevias(parsed.data.metas_institucionales_previas);
-
-        // Reconciliación arquitectónica de plantilla: consolida staffData, participantes, directorName y elementosPlan
-        const reconciled = reconcilePmcStaff({
-          extractedStaff: parsed.data.staffData,
-          participantes: parsed.data.participantes,
-          directorName: parsed.data.directorName,
-          targetTotalStaff: parsed.data.totalStaff,
-          cicloEscolar: parsed.data.cicloEscolar,
-          elementosPlan: finalElementos,
-        });
-
-        // B1 - Derivar metas_institucionales_previas a partir de elementos_plan
-        const derivedMetas = deriveMetasPreviasFromElementos(
-          finalElementos,
-          parsed.data.metas_institucionales_previas
-        );
-
-        const normalizedMetasPrevias = derivedMetas.map((m) => {
-          const catNorm = normalizePmcCategoria(m.categoria);
-          const temaNorm = normalizePmcTema(m.tema, catNorm);
-          return {
-            ...m,
-            meta: cleanPmcPlaceholders(m.meta),
-            estrategia: cleanPmcPlaceholders(m.estrategia),
-            categoria: catNorm,
-            tema: temaNorm,
-          };
-        });
-
-        const normalizedElementosPlan = finalElementos.map((elem) => {
-          const catNorm = normalizePmcCategoria(elem.categoria);
-          const temaNorm = normalizePmcTema(elem.tema, catNorm);
-          return {
-            ...elem,
-            texto_normalizado: cleanPmcPlaceholders(elem.texto_normalizado),
-            categoria: catNorm,
-            tema: temaNorm,
-          };
-        });
-
-        const categoriasMap = new Map<string, Set<string>>();
-        for (const cp of parsed.data.categorias_priorizadas || []) {
-          if (cp && cp.categoria) {
-            const catNorm = normalizePmcCategoria(cp.categoria);
-            if (!categoriasMap.has(catNorm)) {
-              categoriasMap.set(catNorm, new Set());
-            }
-            for (const t of cp.temas || []) {
-              const tNorm = normalizePmcTema(t, catNorm);
-              if (tNorm) categoriasMap.get(catNorm)!.add(tNorm);
-            }
-          }
-        }
-        for (const m of normalizedMetasPrevias) {
-          if (m.categoria) {
-            if (!categoriasMap.has(m.categoria)) {
-              categoriasMap.set(m.categoria, new Set());
-            }
-            if (m.tema) {
-              categoriasMap.get(m.categoria)!.add(m.tema);
-            }
-          }
-        }
-
-        const reconciledCategoriasPriorizadas = Array.from(categoriasMap.entries()).map(
-          ([categoria, temasSet]) => ({
-            categoria,
-            temas: Array.from(temasSet),
-          })
-        );
-
-        const actividadesExtraidas = normalizedElementosPlan.filter((e) => e.tipo === 'actividad').length;
-        const totalExtraidos = normalizedElementosPlan.length;
-        const coverage = calculatePmcCoverage(
-          parsed.data.totales_detectados,
-          normalizedMetasPrevias.length,
-          totalExtraidos,
-          extractionResult.expectedActivities
-        );
-
-        if (coverage.parcial) {
-          parsed.warnings.push(
-            `Cobertura ${totalExtraidos}/${extractionResult.expectedActivities} (${Math.round((coverage.ratio || 0) * 100)}%): faltan metas por estructurar. Revise antes de generar.`
-          );
-        }
 
         return {
           success: true,
@@ -592,16 +481,16 @@ export class PmcOrchestrator implements IPmcOrchestrator {
           data: {
             ...parsed.data,
             totalStaff: reconciled.totalStaff,
-            staffData: reconciled.staff,
-            participantes: parsed.data.participantes || [],
-            elementos_plan: normalizedElementosPlan,
-            metas_institucionales_previas: normalizedMetasPrevias,
-            categorias_priorizadas: reconciledCategoriasPriorizadas,
-            cobertura_incompleta: coverage.parcial,
+            staffData: reconciled.staffData,
+            participantes: reconciled.participantes,
+            elementos_plan: reconciled.elementos_plan,
+            metas_institucionales_previas: reconciled.metas_institucionales_previas,
+            categorias_priorizadas: reconciled.categorias_priorizadas,
+            cobertura_incompleta: reconciled.coverage.parcial,
           },
           warnings: parsed.warnings,
           coverage: {
-            ...coverage,
+            ...reconciled.coverage,
             truncado: extractionResult.truncado,
           },
         };

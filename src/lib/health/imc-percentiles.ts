@@ -101,3 +101,22 @@ export function getImcPercentileCategory(
     protocoloBioetico: PROTOCOLO_BIOETICO_AULA,
   };
 }
+
+/**
+ * Formatea un bloque pedagógico-bioético con los cortes P85/P95 de OMS 2007 (15–18 años)
+ * y el protocolo de confidencialidad en aula, sin emitir diagnósticos clínicos.
+ */
+export function formatImcProtocolPromptBlock(): string {
+  const rows = ([15, 16, 17, 18] as const).map((age) => {
+    const m = WHO_2007_PERCENTILES.M[age];
+    const f = WHO_2007_PERCENTILES.F[age];
+    return `  - ${age} años: Mujeres P85=${f.p85} / P95=${f.p95} | Varones P85=${m.p85} / P95=${m.p95}`;
+  });
+
+  return [
+    '• REFERENCIA OMS 2007 (15–18 años) Y PROTOCOLO BIOÉTICO DE AULA PARA IMC ADOLESCENTE:',
+    ...rows,
+    `• ${PROTOCOLO_BIOETICO_AULA}`,
+    '• ALCANCE ESTRICTAMENTE PEDAGÓGICO: Utilizar únicamente con fines formativos y de alfabetización científica en salud preventiva; prohibido emitir diagnósticos médicos individuales o inferencias clínicas no solicitadas.',
+  ].join('\n');
+}

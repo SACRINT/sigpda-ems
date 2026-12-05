@@ -96,31 +96,23 @@ export async function POST(req: Request) {
     });
 
     const effectiveCct = cctAuth.authorized ? cctAuth.cct : "";
-    const resolvedPlantelNombre =
-      cctAuth.rejectedRequestedCct || !cctAuth.authorized
-        ? teacherSchoolName
-        : teacherSchoolName || safeContext.plantel?.nombre;
-
-    const sanitizedPlantel =
-      effectiveCct || resolvedPlantelNombre || safeContext.plantel?.subsistema
-        ? {
-            ...(safeContext.plantel?.subsistema
-              ? { subsistema: safeContext.plantel.subsistema }
-              : {}),
-            ...(effectiveCct ? { cct: effectiveCct } : {}),
-            ...(resolvedPlantelNombre ? { nombre: resolvedPlantelNombre } : {}),
-          }
-        : undefined;
-
-    const contextWithPlantel: ContextoAsistente = {
-      ...safeContext,
-      plantel: sanitizedPlantel,
-    };
+    const teacherOwnCct =
+      typeof teacherRow?.cct === "string" ? teacherRow.cct.trim().toUpperCase() : "";
+    const isAuthorizedCrossCct = Boolean(
+      cctAuth.authorized && !cctAuth.rejectedRequestedCct && effectiveCct && effectiveCct !== teacherOwnCct
+    );
 
     // Enriquecer puente transversal con resumen de PMC y Cartografía/PAEC por CCT cuando esté disponible
     let relatedData: CrossProgramRelatedData | undefined;
+    let authoritativeCrossSchoolName: string | undefined;
     if (effectiveCct) {
       const { zoneContext, pmcSummary } = await loadZoneAndPmcContext(effectiveCct);
+
+      if (pmcSummary.found && pmcSummary.schoolName) {
+        authoritativeCrossSchoolName = pmcSummary.schoolName;
+      } else if (zoneContext.found && zoneContext.plantel?.nombre) {
+        authoritativeCrossSchoolName = zoneContext.plantel.nombre;
+      }
 
       relatedData = {
         pmcData: pmcSummary.found
@@ -149,6 +141,29 @@ export async function POST(req: Request) {
           : {}),
       };
     }
+
+    const resolvedPlantelNombre =
+      cctAuth.rejectedRequestedCct || !cctAuth.authorized
+        ? teacherSchoolName
+        : isAuthorizedCrossCct
+          ? authoritativeCrossSchoolName || safeContext.plantel?.nombre
+          : teacherSchoolName || authoritativeCrossSchoolName || safeContext.plantel?.nombre;
+
+    const sanitizedPlantel =
+      effectiveCct || resolvedPlantelNombre || safeContext.plantel?.subsistema
+        ? {
+            ...(safeContext.plantel?.subsistema
+              ? { subsistema: safeContext.plantel.subsistema }
+              : {}),
+            ...(effectiveCct ? { cct: effectiveCct } : {}),
+            ...(resolvedPlantelNombre ? { nombre: resolvedPlantelNombre } : {}),
+          }
+        : undefined;
+
+    const contextWithPlantel: ContextoAsistente = {
+      ...safeContext,
+      plantel: sanitizedPlantel,
+    };
 
     const crossContext = buildCrossProgramContext(contextWithPlantel, relatedData);
 

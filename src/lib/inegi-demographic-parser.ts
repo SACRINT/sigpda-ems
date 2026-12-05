@@ -188,3 +188,48 @@ export function parseInegiHtml(htmlContent: string): InegiLocalidadDemographics 
     anioCenso: 2020,
   };
 }
+
+/**
+ * Formatea un bloque de contexto con cifras oficiales de INEGI para prompts de PAEC.
+ * Devuelve cadena vacía si no hay registro verificado (cero datos sintéticos).
+ */
+export function formatInegiDemographicsPromptBlock(
+  demo?: InegiLocalidadDemographics | null
+): string {
+  if (!demo) return '';
+
+  const p = demo.poblacion;
+  const v = demo.viviendas;
+  const lines: string[] = [
+    `- Población total: ${p.total.toLocaleString('en-US')} habitantes (${p.femenina.toLocaleString('en-US')} mujeres, ${p.masculina.toLocaleString('en-US')} hombres)`,
+    `- Grupos de edad: 0-14 años (${p.rango0a14.toLocaleString('en-US')}), 15-29 años (${p.rango15a29.toLocaleString('en-US')}), 30-59 años (${p.rango30a59.toLocaleString('en-US')}), 60+ años (${p.rango60mas.toLocaleString('en-US')})`,
+    `- Población con discapacidad: ${p.conDiscapacidad.toLocaleString('en-US')} personas`,
+    `- Grado promedio de escolaridad: ${p.gradoPromedioEscolaridad} años`,
+    `- Viviendas: ${v.total.toLocaleString('en-US')} totales, ${v.particularesHabitadas.toLocaleString('en-US')} particulares habitadas (promedio ${v.promedioOcupantes} ocupantes)`,
+    `- Servicios en viviendas habitadas: drenaje (${v.disponenDrenaje.toLocaleString('en-US')}), energía eléctrica (${v.disponenEnergiaElectrica.toLocaleString('en-US')}), sanitario (${v.disponenSanitario.toLocaleString('en-US')}), piso diferente de tierra (${v.pisoMaterialDiferenteTierra.toLocaleString('en-US')})`,
+  ];
+
+  const envParts: string[] = [];
+  if (demo.entornoUrbano.alumbradoPublico) {
+    envParts.push(`alumbrado público en todas (${demo.entornoUrbano.alumbradoPublico.enTodas} manzanas)`);
+  }
+  if (demo.entornoUrbano.banquetas) {
+    envParts.push(`banquetas en todas (${demo.entornoUrbano.banquetas.enTodas})`);
+  }
+  if (demo.entornoUrbano.recubrimientoCalle) {
+    envParts.push(`recubrimiento de calle en todas (${demo.entornoUrbano.recubrimientoCalle.enTodas})`);
+  }
+  if (demo.entornoUrbano.arbolesPalmeras) {
+    envParts.push(`árboles/palmeras en todas (${demo.entornoUrbano.arbolesPalmeras.enTodas})`);
+  }
+  if (demo.entornoUrbano.drenajePluvial) {
+    envParts.push(`drenaje pluvial en todas (${demo.entornoUrbano.drenajePluvial.enTodas})`);
+  }
+  if (envParts.length > 0) {
+    lines.push(`- Entorno urbano (manzanas): ${envParts.join('; ')}`);
+  }
+
+  lines.push(`- Fuente verificada: ${demo.fuente}`);
+
+  return `\nESTADÍSTICA DEMOGRÁFICA OFICIAL INEGI (Censo ${demo.anioCenso} · ${demo.localidad}, ${demo.municipio}, ${demo.entidad} · Clave ${demo.cveLocalidad}):\n${lines.join('\n')}\n`;
+}

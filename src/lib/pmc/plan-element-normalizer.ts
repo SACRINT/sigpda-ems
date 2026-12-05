@@ -6,10 +6,20 @@
  */
 
 import type { PmcPlanElement, PmcPreviousExtractDTO } from '@/lib/prompts/pmc-extraction';
+import {
+  NUMERIC_TOKEN_REGEX,
+  cleanNum,
+  stripStructuralIndexPrefixes,
+  validateBidirectionalNumericInvariant,
+  type BidirectionalInvariantOptions,
+} from '@/lib/pmc/invariant-engine';
+
+export { stripStructuralIndexPrefixes, validateBidirectionalNumericInvariant };
 
 export interface NumericValidationResult {
   ok: boolean;
   faltantes: string[];
+  inventados: string[];
 }
 
 export interface PmcCoverageDetails {
@@ -38,28 +48,15 @@ export interface PmcExtractionCoverage {
   detalles?: PmcCoverageDetails;
 }
 
-const NUMERIC_TOKEN_REGEX = /(?:\b\d+(?:[.,]\d+)?|[.,]\d+)\s?%?/g;
-
 /**
- * Normaliza un token numérico eliminando espacios interiores, unificando comas decimales a puntos
- * y agregando cero inicial si comienza con punto decimal (ej. ".5" -> "0.5").
- */
-function cleanNumericToken(tok: string): string {
-  let cleaned = tok.replace(/\s+/g, '').replace(',', '.');
-  if (cleaned.startsWith('.')) {
-    cleaned = '0' + cleaned;
-  }
-  return cleaned.replace(/\.$/, '');
-}
-
-/**
- * Extrae y normaliza los tokens numéricos y de porcentaje de un texto.
+ * Extrae y normaliza los tokens numéricos y de porcentaje de un texto,
+ * preservando rangos de ciclo escolar (ej. "2026-2027").
  */
 export function extractNumericTokens(text: string): string[] {
   if (!text) return [];
   const matches = text.match(NUMERIC_TOKEN_REGEX);
   if (!matches) return [];
-  return matches.map(cleanNumericToken);
+  return matches.map(cleanNum).filter(Boolean);
 }
 
 /**
@@ -88,76 +85,46 @@ export function calculateWordOverlap(textA: string, textB: string): number {
 }
 
 /**
- * Elimina etiquetas estructurales o de índice de lista (ej. "Meta 1:", "Actividad 2.",
- * "1.", "1.-", "1)", "(1)", "No. 1") al inicio del texto o de líneas para que los números
- * de índice de filas o viñetas no se confundan con cifras o métricas cuantitativas institucionales (B-001).
- */
-export function stripStructuralIndexPrefixes(text: string): string {
-  if (!text) return '';
-  // 1. Prefijos de tipo y número al inicio de línea: "Meta 1:", "Actividad 2 -", "Evidencia 1.", etc.
-  const withoutLabeledPrefix = text.replace(
-    /(?:^|[\r\n]+)\s*(?:[*•\-–—]\s*)?(?:meta|actividad|estrategia|acción|accion|objetivo|indicador|evidencia|recurso|tarea|compromiso|no\.?|n°|núm\.?|num\.?|número|numero)\s*#?\s*\d+(?:\.\d+)*\s*[\.:\-\)–—]?\s*/gi,
-    (m) => (m.includes('\n') ? '\n' : ' ')
-  );
-
-  // 2. Prefijos de enumeración de listas numéricas al inicio de línea: "1. ", "1.- ", "1) ", "(1) ", "1.1. "
-  const withoutLineNumbers = withoutLabeledPrefix.replace(
-    /(?:^|[\r\n]+)\s*(?:[*•\-–—]\s*)?(?:\(?\d+(?:\.\d+)*[\.\)]|\d+(?:\.\d+)*\.-|\d+[\-–—])\s+/g,
-    (m) => (m.includes('\n') ? '\n' : ' ')
-  );
-
-  // 3. Enumeración numérica inline (ej. " ... 2. Fotos ... 3. Constancias", " 2) ", " 3.- ")
-  return withoutLineNumbers.replace(
-    /(?:\s+[*•\-–—]?\s*|;\s*)(?:\(?\d+[\.\)]|\d+\.-|\d+[\-–—])\s+/g,
-    ' '
-  ).trim();
-}
-
-/**
- * Invariante numérico: valida que todos los números y porcentajes del texto original
- * estén presentes en el texto normalizado.
+ * Invariante numérico bidireccional: valida que todos los números y porcentajes del texto original
+ * estén presentes en el texto normalizado y no existan cifras inventadas.
  *
  * @param original Texto literal extraído del documento
  * @param normalizado Texto procesado o corregido
- * @returns Resultado con bandera booleana y lista de tokens faltantes
+ * @param options Opciones de validación (ej. cicloEscolar heredado permitido)
+ * @returns Resultado con bandera booleana, cifras faltantes y cifras inventadas
  */
-export function validateNormalizedText(original: string, normalizado: string): NumericValidationResult {
+export function validateNormalizedText(
+  original: string,
+  normalizado: string,
+  options?: BidirectionalInvariantOptions
+): NumericValidationResult {
+  const res = validateBidirectionalNumericInvariant(original || '', normalizado || '', options);
+
+  // Cuando no hay texto original pero normalizado introduce cifras no respaldadas, rechazar por inventados
   if (!original) {
-    return { ok: true, faltantes: [] };
+    return {
+      ok: res.inventados.length === 0,
+      faltantes: [],
+      inventados: res.inventados,
+    };
   }
 
-  const cleanOriginal = stripStructuralIndexPrefixes(original);
-  const cleanNormalizado = stripStructuralIndexPrefixes(normalizado);
-
-  const originalTokens = extractNumericTokens(cleanOriginal);
-  if (originalTokens.length === 0) {
-    return { ok: true, faltantes: [] };
-  }
-
-  if (!normalizado) {
-    return { ok: false, faltantes: originalTokens };
-  }
-
-  const normalizedTokens = extractNumericTokens(cleanNormalizado);
-  const normCounts = new Map<string, number>();
-
-  for (const tok of normalizedTokens) {
-    normCounts.set(tok, (normCounts.get(tok) || 0) + 1);
-  }
-
+  // Expandir rangos de ciclo escolar faltantes ("2025-2026" -> ["2025-2026", "2025", "2026"])
+  // si los años individuales tampoco aparecen en el texto normalizado (compatibilidad H-181/B-001).
   const faltantes: string[] = [];
-  for (const tok of originalTokens) {
-    const current = normCounts.get(tok) || 0;
-    if (current <= 0) {
-      faltantes.push(tok);
-    } else {
-      normCounts.set(tok, current - 1);
+  for (const token of res.perdidos) {
+    faltantes.push(token);
+    if (/^\d{4}-\d{4}$/.test(token)) {
+      const [startYear, endYear] = token.split('-');
+      if (startYear && !res.normBag.has(startYear)) faltantes.push(startYear);
+      if (endYear && !res.normBag.has(endYear)) faltantes.push(endYear);
     }
   }
 
   return {
-    ok: faltantes.length === 0,
+    ok: res.ok,
     faltantes,
+    inventados: res.inventados,
   };
 }
 
