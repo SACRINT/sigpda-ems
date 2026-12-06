@@ -143,30 +143,85 @@ describe('HorariosOrchestrator (Fase F — Piloto Nivel 1 & Strangler Fig)', () 
     expect(metricsOn.flags).toEqual({ HORARIOS_ORCHESTRATOR_V2: true });
   });
 
-  it('4. Política B-001 (Zero Silent Stubs): Métodos no migrados lanzan 501 NOT_IMPLEMENTED ruidosamente', async () => {
+  it('4. Contrato N1 completo en HorariosOrchestrator: generateFullSchedule(), exportScheduleExcel(), exportSchedulePdf() y validateTeacherAvailability() sin 501', async () => {
+    // 4a. Validación defensiva (400) cuando faltan parámetros obligatorios
     await expect(horariosOrchestrator.generateFullSchedule()).rejects.toBeInstanceOf(HorariosOrchestratorError);
-    await expect(horariosOrchestrator.generateFullSchedule()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
-    });
+    await expect(horariosOrchestrator.generateFullSchedule()).rejects.toMatchObject({ status: 400 });
+    await expect(horariosOrchestrator.exportScheduleExcel()).rejects.toMatchObject({ status: 400 });
+    await expect(horariosOrchestrator.exportSchedulePdf()).rejects.toMatchObject({ status: 400 });
+    await expect(horariosOrchestrator.validateTeacherAvailability()).rejects.toMatchObject({ status: 400 });
 
-    await expect(horariosOrchestrator.exportScheduleExcel()).rejects.toBeInstanceOf(HorariosOrchestratorError);
-    await expect(horariosOrchestrator.exportScheduleExcel()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
-    });
+    // 4b. generateFullSchedule() invoca el solver CSP y retorna celdas + métricas + availabilityCheck
+    vi.mocked(resolverHorario).mockReturnValueOnce({
+      exito: true,
+      celdas: [
+        { diaSemana: 1, periodo: 1, grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1', aulaId: 'aula-1' },
+        { diaSemana: 1, periodo: 2, grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1', aulaId: 'aula-1' },
+      ],
+      conflictos: [],
+      metricas: {
+        totalClasesProgramadas: 2,
+        totalClasesRequeridas: 2,
+        huecosDocentes: 0,
+        huecosGrupos: 0,
+        diasAisladosDocentes: 0,
+        materiasSinDispersion: 1,
+        bloquesDoblesExitosos: 1,
+        softScore: 99,
+        tiempoEjecucionMs: 12,
+      },
+    } as never);
 
-    await expect(horariosOrchestrator.exportSchedulePdf()).rejects.toBeInstanceOf(HorariosOrchestratorError);
-    await expect(horariosOrchestrator.exportSchedulePdf()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
+    const genRes = await horariosOrchestrator.generateFullSchedule({
+      diasLectivos: 5,
+      horasPorDia: 6,
+      grupos: mockSchedule.grupos,
+      docentes: mockSchedule.docentes,
+      aulas: mockSchedule.aulas,
+      cargas: mockSchedule.cargas,
     });
+    expect(genRes.ok).toBe(true);
+    expect((genRes.celdas as unknown[]).length).toBe(2);
+    expect((genRes.availabilityCheck as { valid: boolean }).valid).toBe(true);
 
-    await expect(horariosOrchestrator.validateTeacherAvailability()).rejects.toBeInstanceOf(HorariosOrchestratorError);
-    await expect(horariosOrchestrator.validateTeacherAvailability()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
+    // 4c. exportScheduleExcel() genera Buffer XLSX real (cabecera ZIP PK) desde horario por ID
+    const xlsxBuf = await horariosOrchestrator.exportScheduleExcel('sch-test-001', {
+      teacherId: mockTeacher.id,
+      tipoVista: 'GRUPO',
     });
+    expect(Buffer.isBuffer(xlsxBuf)).toBe(true);
+    expect(xlsxBuf.subarray(0, 2).toString()).toBe('PK');
+    expect(xlsxBuf.byteLength).toBeGreaterThan(2000);
+
+    // 4d. exportSchedulePdf() / renderSchedulePdf() genera Buffer PDF real (%PDF)
+    const pdfBuf = await horariosOrchestrator.exportSchedulePdf('sch-test-001', {
+      teacherId: mockTeacher.id,
+      tipoVista: 'DOCENTE',
+    });
+    expect(Buffer.isBuffer(pdfBuf)).toBe(true);
+    expect(pdfBuf.subarray(0, 4).toString()).toBe('%PDF');
+    expect(pdfBuf.byteLength).toBeGreaterThan(1500);
+
+    // 4e. validateTeacherAvailability() detecta empalmes docentes, día indisponible y exceso diario
+    const valRes = await horariosOrchestrator.validateTeacherAvailability({
+      diasLectivos: 5,
+      horasPorDia: 6,
+      docentes: [
+        { id: 'd1', nombre: 'Prof. Juan Pérez', horasMaxDia: 2, diasIndisponibles: [3] },
+      ],
+      cargas: [
+        { grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1', horasSemanales: 4 },
+      ],
+      celdas: [
+        { diaSemana: 1, periodo: 1, grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1' },
+        { diaSemana: 1, periodo: 1, grupoId: 'g2', docenteId: 'd1', asignaturaId: 'asig2' }, // DOUBLE_BOOKED_TEACHER
+        { diaSemana: 3, periodo: 2, grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1' }, // UNAVAILABLE_DAY
+      ],
+    });
+    expect(valRes.valid).toBe(false);
+    expect(valRes.conflicts.some((c) => c.code === 'DOUBLE_BOOKED_TEACHER')).toBe(true);
+    expect(valRes.conflicts.some((c) => c.code === 'UNAVAILABLE_DAY')).toBe(true);
+    expect(valRes.teacherSummary[0].hasConflict).toBe(true);
   });
 
   it('5. optimizeSchedule ejecuta optimización pedagógica con IA y actualiza el horario', async () => {

@@ -86,7 +86,7 @@ export function getHashColor(texto: string): string {
 // =========================================================================
 // 1. EXPORTACIÓN A PDF OFICIAL FORMAL (Landscape Carta / Letter Anti-Colisión)
 // =========================================================================
-export function exportarHorarioPDF(datos: DatosExportacionHorario) {
+export function buildHorarioPdfDocument(datos: DatosExportacionHorario): jsPDF {
   // Tamaño Carta Horizontal: 279.4 mm x 215.9 mm (Estándar México)
   const doc = new jsPDF({
     orientation: "landscape",
@@ -349,6 +349,16 @@ export function exportarHorarioPDF(datos: DatosExportacionHorario) {
     );
   });
 
+  return doc;
+}
+
+export function buildHorarioPdfBuffer(datos: DatosExportacionHorario): Buffer {
+  const doc = buildHorarioPdfDocument(datos);
+  return Buffer.from(doc.output("arraybuffer"));
+}
+
+export function exportarHorarioPDF(datos: DatosExportacionHorario) {
+  const doc = buildHorarioPdfDocument(datos);
   const fileName = `Horario_Oficial_${datos.cct}_${datos.tipoVista}.pdf`;
   doc.save(fileName);
 }
@@ -672,14 +682,22 @@ export async function exportarHorarioDOCX(datos: DatosExportacionHorario) {
 // =========================================================================
 // 3. EXPORTACIÓN A EXCEL (.XLSX) — ExcelJS con formato condicional y membrete dinámico
 // =========================================================================
-export async function exportarHorarioExcel(datos: DatosExportacionHorario) {
+export async function buildHorarioExcelBuffer(datos: DatosExportacionHorario): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.creator = getRuntimePlatformName();
   wb.created = new Date();
   const zonaTexto = datos.zonaEscolar ? (datos.zonaEscolar.toLowerCase().includes("zona") ? datos.zonaEscolar.toUpperCase() : `ZONA ${datos.zonaEscolar}`) : "ZONA NO REGISTRADA";
+  const usedSheetNames = new Set<string>();
 
   for (const fila of datos.filas) {
-    const sheetName = fila.encabezado.replace(/[\\/?*:[\]]/g, "_").slice(0, 30);
+    const rawBase = fila.encabezado.replace(/[\\/?*:[\]]/g, "_").trim() || "Horario";
+    let sheetName = rawBase.slice(0, 30);
+    let suffix = 2;
+    while (usedSheetNames.has(sheetName.toLowerCase())) {
+      const tag = `_${suffix++}`;
+      sheetName = `${rawBase.slice(0, Math.max(1, 30 - tag.length))}${tag}`;
+    }
+    usedSheetNames.add(sheetName.toLowerCase());
     const ws = wb.addWorksheet(sheetName, {
       views: [{ state: "frozen", ySplit: 6 }]
     });
@@ -797,8 +815,15 @@ export async function exportarHorarioExcel(datos: DatosExportacionHorario) {
     ];
   }
 
-  const buffer = await wb.xlsx.writeBuffer();
-  const blob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const rawBuffer = await wb.xlsx.writeBuffer();
+  return Buffer.isBuffer(rawBuffer)
+    ? rawBuffer
+    : Buffer.from(rawBuffer as ArrayBuffer);
+}
+
+export async function exportarHorarioExcel(datos: DatosExportacionHorario) {
+  const buffer = await buildHorarioExcelBuffer(datos);
+  const blob = new Blob([new Uint8Array(buffer)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
