@@ -76,6 +76,8 @@ export interface SafeExcelReadOptions {
   maxSheets?: number;
   maxRowsPerSheet?: number;
   timeoutMs?: number;
+  /** Permite inyectar la fábrica de Workbook (p. ej. bundle browser de exceljs en pruebas). */
+  createWorkbook?: () => ExcelJS.Workbook;
 }
 
 function toUint8Array(input: Buffer | Uint8Array | ArrayBuffer): Uint8Array {
@@ -307,11 +309,15 @@ export async function readExcelSheetsSafe(
     );
   }
 
-  const workbook = new ExcelJS.Workbook();
+  const workbook = options.createWorkbook ? options.createWorkbook() : new ExcelJS.Workbook();
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    const loadInput = Buffer.isBuffer(input)
+    const isNodeBuffer =
+      typeof Buffer !== 'undefined' &&
+      typeof Buffer.isBuffer === 'function' &&
+      Buffer.isBuffer(input);
+    const loadInput = isNodeBuffer
       ? input
       : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 

@@ -18,7 +18,13 @@ export interface SecurityAuditChange {
 
 export interface SecurityAuditEvent {
   actorEmail: string;
-  action: 'ADMIN_ROLE_CHANGE' | 'ADMIN_USER_UPDATE' | 'ADMIN_CCT_OVERRIDE';
+  action:
+    | 'ADMIN_ROLE_CHANGE'
+    | 'ADMIN_USER_UPDATE'
+    | 'ADMIN_CCT_OVERRIDE'
+    | 'ADMIN_ZONE_SCHOOL_ASSIGN'
+    | 'ADMIN_ZONE_SCHOOL_UPDATE'
+    | 'ADMIN_ZONE_SCHOOL_REMOVE';
   targetTeacherId: string;
   targetEmail: string | null;
   changes: SecurityAuditChange[];

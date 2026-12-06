@@ -58,19 +58,22 @@ export function normalizeUserRole(raw: unknown): AssignableUserRole {
 export interface OfficialCctValidationResult {
   valid: boolean;
   cct: string;
-  source?: 'catalogo_fijo' | 'supervisor_escuelas' | 'pmc_projects';
+  source?: 'catalogo_fijo';
   reason?: string;
 }
 
 /**
- * Valida que un CCT cumpla el formato oficial SEP (10 caracteres) y exista en una
- * fuente institucional autoritativa (`CATALOGO_PUEBLA_FIJO`, `supervisor_escuelas` activas
- * o `pmc_projects`). No confía en CCTs auto-declarados en `teachers`.
+ * Valida que un CCT cumpla el formato oficial SEP (10 caracteres) y exista en el
+ * catálogo institucional oficial inmutable (`CATALOGO_PUEBLA_FIJO`).
+ * No confía en CCTs auto-inscritos en tablas editables por usuarios/supervisores
+ * (`teachers`, `supervisor_escuelas`, `pmc_projects`); los planteles fuera del
+ * catálogo estático deben asignarse vía aprobación administrativa en `/api/admin/users`.
  */
 export async function validateOfficialCctInCatalog(
   rawCct: unknown,
-  dbClient?: DbClient
+  _dbClient?: DbClient
 ): Promise<OfficialCctValidationResult> {
+  void _dbClient;
   const cct = normalizeCct(rawCct);
   if (!OFFICIAL_CCT_REGEX.test(cct)) {
     return {
@@ -84,33 +87,11 @@ export async function validateOfficialCctInCatalog(
     return { valid: true, cct, source: 'catalogo_fijo' };
   }
 
-  const db = dbClient ?? sql();
-
-  const supervisorRows = await db`
-    SELECT 1 AS found
-    FROM supervisor_escuelas
-    WHERE UPPER(TRIM(cct)) = ${cct}
-      AND COALESCE(activa, true) = true
-    LIMIT 1
-  `;
-  if (Array.isArray(supervisorRows) && supervisorRows.length > 0) {
-    return { valid: true, cct, source: 'supervisor_escuelas' };
-  }
-
-  const pmcRows = await db`
-    SELECT 1 AS found
-    FROM pmc_projects
-    WHERE UPPER(TRIM(school_cct)) = ${cct}
-    LIMIT 1
-  `;
-  if (Array.isArray(pmcRows) && pmcRows.length > 0) {
-    return { valid: true, cct, source: 'pmc_projects' };
-  }
-
   return {
     valid: false,
     cct,
-    reason: 'El CCT proporcionado no existe en el catálogo oficial de planteles registrados.',
+    reason:
+      'El CCT proporcionado no existe en el catálogo oficial de planteles. Si tu plantel es nuevo, solicita alta y asignación a un administrador.',
   };
 }
 

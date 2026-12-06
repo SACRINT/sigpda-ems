@@ -201,6 +201,41 @@ describe('Seguridad P1 — Cron Fail-Closed (M-2), Excel Seguro / Upload Caps (A
       ).rejects.toBeInstanceOf(UnsafeExcelError);
     });
 
+    it('funciona en navegador sin global Buffer (ExcelUploadZone cliente) al leer ArrayBuffer .xlsx', async () => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('911');
+      ws.addRow(['CCT', 'PLANTEL', 'MATRICULA']);
+      ws.addRow(['21EBH0200X', 'Héroes de la Patria', 180]);
+      const raw: unknown = await wb.xlsx.writeBuffer();
+      const arrayBuf: ArrayBuffer = raw instanceof Uint8Array
+        ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer)
+        : (raw as ArrayBuffer);
+
+      // Cargar el bundle browser oficial de exceljs (el que Next.js empaca para ExcelUploadZone)
+      const { createRequire } = await import('node:module');
+      const localRequire = createRequire(import.meta.url);
+      const BrowserExcelJS = localRequire('exceljs/dist/exceljs.min.js') as typeof ExcelJS;
+
+      const originalBuffer = globalThis.Buffer;
+      try {
+        (globalThis as unknown as { Buffer: undefined }).Buffer = undefined;
+        const parsed = await readExcelSheetsSafe(arrayBuf, {
+          filename: 'zona-browser.xlsx',
+          createWorkbook: () => new BrowserExcelJS.Workbook(),
+        });
+        expect(parsed.sheets).toHaveLength(1);
+        expect(parsed.sheets[0].records[0]['CCT']).toBe('21EBH0200X');
+        expect(parsed.sheets[0].records[0]['MATRICULA']).toBe(180);
+
+        // También valida ruta CSV pura sin Buffer global
+        const csvBytes = new TextEncoder().encode('CCT,MATRICULA\n21EBH0200X,180\n');
+        const csvParsed = await readExcelSheetsSafe(csvBytes.buffer, { filename: 'zona.csv' });
+        expect(csvParsed.sheets[0].records[0]['CCT']).toBe('21EBH0200X');
+      } finally {
+        (globalThis as unknown as { Buffer: typeof Buffer }).Buffer = originalBuffer;
+      }
+    });
+
     it('rechaza con HTTP 413 cargas sobredimensionadas en /api/pdf/parse-paec y /api/admin/programs/extract', async () => {
       const oversizedFile = {
         name: 'enorme.pdf',

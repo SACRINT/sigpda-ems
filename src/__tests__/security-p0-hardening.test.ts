@@ -108,11 +108,17 @@ import { GET as expedientesPersonalGet } from '@/app/api/expedientes/personal/ro
 import { GET as paecZonaContextGet } from '@/app/api/paec/zona-context/route';
 import { POST as mapaCurricularPost } from '@/app/api/escuelas/[id]/mapa-curricular/route';
 import { GET as estatusEntregaGet } from '@/app/api/admin/estatus-entrega/route';
-import { GET as supervisorEscuelasGet } from '@/app/api/supervisor-escuelas/route';
+import {
+  GET as supervisorEscuelasGet,
+  POST as supervisorEscuelasPost,
+  PUT as supervisorEscuelasPut,
+  DELETE as supervisorEscuelasDelete,
+} from '@/app/api/supervisor-escuelas/route';
 import { GET as escuelaPersonalGet } from '@/app/api/escuela-personal/route';
 import { assertRole, DIRECTIVO_ROLES, SUPERVISION_ROLES } from '@/lib/rbac';
 import { requireAdmin } from '@/lib/admin-unified';
 import { resetRateLimitStoreForTests } from '@/lib/security/rate-limiter';
+import { validateOfficialCctInCatalog } from '@/lib/security/tenant-authz';
 
 const UUID_TEACHER = '11111111-1111-4111-8111-111111111111';
 const UUID_TARGET = '22222222-2222-4222-8222-222222222222';
@@ -760,6 +766,165 @@ describe('Seguridad P0/P1 — Aceptación Arquitectónica (C-1..C-4, A-1, M-1, M
         { params: Promise.resolve({ id: UUID_TARGET }) }
       );
       expect(resAllowed.status).toBe(200);
+    });
+  });
+
+  // ── Revisión OpenCode (ALTA): Anti auto-expansión de zona por supervisor ──
+  describe('Anti auto-expansión de zona · /api/supervisor-escuelas + validateOfficialCctInCatalog', () => {
+    it('POST y DELETE /api/supervisor-escuelas rechazan con 403 a un supervisor (solo admin puede dar alta/baja)', async () => {
+      // POST por supervisor -> 403
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@zona04.mx' } });
+      mockSql
+        .mockResolvedValueOnce([]) // admins
+        .mockResolvedValueOnce([{ role: 'supervisor', is_blocked: false }]); // teachers
+
+      const resPost = await supervisorEscuelasPost(
+        new Request('http://localhost/api/supervisor-escuelas', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ nombre: 'Plantel Ajeno', cct: '21EBH0040G' }),
+        })
+      );
+      expect(resPost.status).toBe(403);
+
+      // DELETE por supervisor -> 403
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@zona04.mx' } });
+      mockSql
+        .mockResolvedValueOnce([]) // admins
+        .mockResolvedValueOnce([{ role: 'supervisor', is_blocked: false }]); // teachers
+
+      const resDel = await supervisorEscuelasDelete(
+        new Request(`http://localhost/api/supervisor-escuelas?id=${UUID_TARGET}`, { method: 'DELETE' })
+      );
+      expect(resDel.status).toBe(403);
+    });
+
+    it('POST y DELETE /api/supervisor-escuelas permiten a admin y registran auditoría', async () => {
+      process.env.ADMIN_EMAIL = 'admin@sigpda.mx';
+      mockAuth.mockResolvedValueOnce({ user: { email: 'admin@sigpda.mx' } });
+      mockSql
+        .mockResolvedValueOnce([{ is_blocked: false }]) // requireAdmin block check
+        .mockResolvedValueOnce([{ id: UUID_OTHER }]) // INSERT RETURNING id
+        .mockResolvedValueOnce([]); // INSERT activity_log
+
+      const resPost = await supervisorEscuelasPost(
+        new Request('http://localhost/api/supervisor-escuelas', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            supervisorId: UUID_TEACHER,
+            nombre: 'Mecapalapa',
+            cct: '21EBH0214Z',
+          }),
+        })
+      );
+      expect(resPost.status).toBe(200);
+      const assignAudit = mockSql.mock.calls.find((c) =>
+        sqlTextFromCall(c).includes('INSERT INTO activity_log')
+      );
+      expect(assignAudit).toContain('ADMIN_ZONE_SCHOOL_ASSIGN');
+
+      mockSql.mockClear();
+      mockAuth.mockResolvedValueOnce({ user: { email: 'admin@sigpda.mx' } });
+      mockSql
+        .mockResolvedValueOnce([{ is_blocked: false }]) // requireAdmin block check
+        .mockResolvedValueOnce([{ id: UUID_OTHER, supervisor_id: UUID_TEACHER, cct: '21EBH0214Z' }]) // DELETE RETURNING
+        .mockResolvedValueOnce([]); // INSERT activity_log
+
+      const resDel = await supervisorEscuelasDelete(
+        new Request(`http://localhost/api/supervisor-escuelas?id=${UUID_OTHER}`, { method: 'DELETE' })
+      );
+      expect(resDel.status).toBe(200);
+      const removeAudit = mockSql.mock.calls.find((c) =>
+        sqlTextFromCall(c).includes('INSERT INTO activity_log')
+      );
+      expect(removeAudit).toContain('ADMIN_ZONE_SCHOOL_REMOVE');
+    });
+
+    it('PUT /api/supervisor-escuelas bloquea con 403 que un supervisor cambie CCT o estatus activa, pero permite editar metadata operativa', async () => {
+      // Intento de cambiar CCT -> 403
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@zona04.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: UUID_TEACHER,
+        email: 'sup@zona04.mx',
+        role: 'supervisor',
+        is_blocked: false,
+      });
+      mockSql
+        .mockResolvedValueOnce([]) // isAdmin: admins
+        .mockResolvedValueOnce([{ role: 'supervisor', is_blocked: false }]) // isAdmin: teachers
+        .mockResolvedValueOnce([{ id: UUID_TARGET, cct: '21EBH0214Z', activa: true }]); // existing row
+
+      const resCctChange = await supervisorEscuelasPut(
+        new Request('http://localhost/api/supervisor-escuelas', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: UUID_TARGET, nombre: 'Hack', cct: '21EBH0040G' }),
+        })
+      );
+      expect(resCctChange.status).toBe(403);
+      expect((await resCctChange.json()).code).toBe('ADMIN_REQUIRED_FOR_CCT_CHANGE');
+
+      // Intento de reactivar/desactivar -> 403
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@zona04.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: UUID_TEACHER,
+        email: 'sup@zona04.mx',
+        role: 'supervisor',
+        is_blocked: false,
+      });
+      mockSql
+        .mockResolvedValueOnce([]) // isAdmin: admins
+        .mockResolvedValueOnce([{ role: 'supervisor', is_blocked: false }]) // isAdmin: teachers
+        .mockResolvedValueOnce([{ id: UUID_TARGET, cct: '21EBH0214Z', activa: false }]); // existing row
+
+      const resStatusChange = await supervisorEscuelasPut(
+        new Request('http://localhost/api/supervisor-escuelas', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: UUID_TARGET, nombre: 'Mecapalapa', activa: true }),
+        })
+      );
+      expect(resStatusChange.status).toBe(403);
+      expect((await resStatusChange.json()).code).toBe('ADMIN_REQUIRED_FOR_STATUS_CHANGE');
+
+      // Edición de metadata operativa sin tocar CCT ni activa -> 200
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@zona04.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: UUID_TEACHER,
+        email: 'sup@zona04.mx',
+        role: 'supervisor',
+        is_blocked: false,
+      });
+      mockSql
+        .mockResolvedValueOnce([]) // isAdmin: admins
+        .mockResolvedValueOnce([{ role: 'supervisor', is_blocked: false }]) // isAdmin: teachers
+        .mockResolvedValueOnce([{ id: UUID_TARGET, cct: '21EBH0214Z', activa: true }]) // existing row
+        .mockResolvedValueOnce([]); // UPDATE
+
+      const resMetaOk = await supervisorEscuelasPut(
+        new Request('http://localhost/api/supervisor-escuelas', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: UUID_TARGET,
+            nombre: 'Bachillerato Mecapalapa',
+            directorNombre: 'Mtra. Laura Pérez',
+          }),
+        })
+      );
+      expect(resMetaOk.status).toBe(200);
+    });
+
+    it('validateOfficialCctInCatalog NO confía en CCTs auto-inscritos en supervisor_escuelas', async () => {
+      const fakeDb = vi.fn().mockResolvedValue([{ found: 1 }]);
+      const res = await validateOfficialCctInCatalog('21EBH9999X', fakeDb as never);
+      expect(res.valid).toBe(false);
+      expect(fakeDb).not.toHaveBeenCalled();
+
+      const validCatalog = await validateOfficialCctInCatalog('21EBH0200X', fakeDb as never);
+      expect(validCatalog.valid).toBe(true);
+      expect(validCatalog.source).toBe('catalogo_fijo');
     });
   });
 });
