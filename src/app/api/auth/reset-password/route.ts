@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { verifyAndResetPassword } from '@/lib/db';
-
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { logger } from '@/lib/logger';
+
 export async function POST(req: NextRequest) {
   try {
+    const rateLimited = await enforceRateLimit(req, 'auth_password_reset');
+    if (rateLimited) return rateLimited;
+
     const { token, newPassword, confirmPassword } = await req.json();
 
     if (!token || !newPassword) {

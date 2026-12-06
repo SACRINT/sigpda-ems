@@ -5,6 +5,7 @@ import { getStripe } from '@/lib/stripe';
 import { logger } from '@/lib/logger';
 import { getPlatformName } from '@/lib/platform/platform-name';
 import { requireActiveTeacher } from '@/lib/api-auth';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import {
   resolveConfiguredStripePriceId,
   resolveSubscriptionPlan,
@@ -17,6 +18,11 @@ export async function POST(req: Request) {
       return authResult.error;
     }
     const { teacher, session } = authResult;
+
+    const rateLimited = await enforceRateLimit(req, 'stripe_checkout', {
+      userIdentifier: String(teacher.id),
+    });
+    if (rateLimited) return rateLimited;
 
     const platformName = await getPlatformName();
     const body = await req.json();

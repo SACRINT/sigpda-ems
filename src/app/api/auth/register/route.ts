@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { getTeacherByEmail, createTeacherWithPassword, ensureWelcomeSubscription } from '@/lib/db';
-
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { logger } from '@/lib/logger';
+
 export async function POST(req: NextRequest) {
   try {
+    const rateLimited = await enforceRateLimit(req, 'auth_register');
+    if (rateLimited) return rateLimited;
+
     const body = await req.json();
     const { name, email, password, confirmPassword, schoolName, cct, municipality, subsystem } = body;
 

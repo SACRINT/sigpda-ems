@@ -10,6 +10,7 @@ import {
   assertUploadWithinLimit,
   MAX_EXCEL_UPLOAD_BYTES,
 } from '@/lib/security/safe-excel';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
@@ -19,6 +20,11 @@ export async function POST(request: NextRequest) {
   try {
     const guard = await guardRole(SUPERVISION_ROLES);
     if (!guard.ok) return guard.response;
+
+    const rateLimited = await enforceRateLimit(request, 'parse_heavy', {
+      userIdentifier: String(guard.context.teacher.id),
+    });
+    if (rateLimited) return rateLimited;
 
     const formData = await request.formData();
     const file = formData.get('file') as File | null;

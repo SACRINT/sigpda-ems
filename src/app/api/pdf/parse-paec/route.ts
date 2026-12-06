@@ -4,6 +4,7 @@ import { generateWithRotation, resolveUserIsPremium } from '@/lib/ai-provider';
 import { logger } from '@/lib/logger';
 import { ingestDocument } from '@/lib/document-ingestion';
 import { assertUploadWithinLimit, MAX_PDF_UPLOAD_BYTES } from '@/lib/security/safe-excel';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { parseAIResponse } from '@/lib/ai-response-parser';
 import { PaecExtractedDocSchema } from '@/lib/ai-schemas';
 import type { PaecOperationalActivity, PaecParseResult } from '@/types/planning';
@@ -29,6 +30,11 @@ export async function POST(request: NextRequest) {
       return authResult.error;
     }
     const { teacher } = authResult;
+
+    const rateLimited = await enforceRateLimit(request, 'parse_heavy', {
+      userIdentifier: String(teacher.id),
+    });
+    if (rateLimited) return rateLimited;
 
     const formData = await request.formData();
     const file = (formData.get('pdf') as File) || (formData.get('file') as File);

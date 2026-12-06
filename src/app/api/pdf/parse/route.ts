@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireActiveTeacher } from '@/lib/api-auth';
 import { parsePdfBuffer } from '@/lib/pdf-parser';
 import { assertUploadWithinLimit, MAX_PDF_UPLOAD_BYTES } from '@/lib/security/safe-excel';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 
 import { logger } from '@/lib/logger';
 export const runtime = 'nodejs';
@@ -14,6 +15,11 @@ export async function POST(request: NextRequest) {
     if (authResult.error) {
       return authResult.error;
     }
+
+    const rateLimited = await enforceRateLimit(request, 'parse_heavy', {
+      userIdentifier: String(authResult.teacher.id),
+    });
+    if (rateLimited) return rateLimited;
 
     // Get file from form data
     const formData = await request.formData();
