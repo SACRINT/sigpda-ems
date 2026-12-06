@@ -50,6 +50,11 @@ import {
   HorariosOrchestratorError,
 } from '@/lib/horarios/orchestrator';
 import {
+  buildHorarioExcelUint8Array,
+  exportarHorarioExcel,
+  type DatosExportacionHorario,
+} from '@/lib/horarios/exportador';
+import {
   setFeatureFlag,
   resetFeatureFlags,
   isFeatureEnabled,
@@ -360,5 +365,74 @@ describe('HorariosOrchestrator (Fase F — Piloto Nivel 1 & Strangler Fig)', () 
 
     // Hash criptográfico de referencia sellado en Fases B..E
     expect(hash).toBe('d030d785788c2b41a13abb83fa0e24b46f1ebd4cc82cfaf6b1cb8c852cf5a653');
+  });
+
+  it('11. Regresión navegador (sin globalThis.Buffer): exportarHorarioExcel y buildHorarioExcelUint8Array generan .xlsx sin ReferenceError', async () => {
+    const { createRequire } = await import('node:module');
+    const localRequire = createRequire(import.meta.url);
+    const BrowserExcelJS = localRequire('exceljs/dist/exceljs.min.js') as typeof import('exceljs');
+
+    const sampleExport: DatosExportacionHorario = {
+      nombreEscuela: 'Bachillerato General Héroes de la Patria',
+      cct: '21EBH0200X',
+      zonaEscolar: '086',
+      cicloEscolar: '2026-2027',
+      tipoVista: 'GRUPO',
+      tituloTabla: 'Horario 1-A',
+      dias: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+      periodos: ['Hora 1', 'Hora 2'],
+      filas: [
+        {
+          encabezado: 'GRUPO 1-A',
+          celdas: {
+            '1_1': { materia: 'Pensamiento Matemático I', docente: 'Juan Pérez', aula: 'Salón 1' },
+          },
+        },
+      ],
+    };
+
+    const originalBuffer = globalThis.Buffer;
+    const originalDocument = globalThis.document;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+
+    const clickSpy = vi.fn();
+    let capturedBlob: Blob | null = null;
+
+    try {
+      (globalThis as unknown as { Buffer: undefined }).Buffer = undefined;
+
+      // 1. Uint8Array puro con el bundle browser oficial de exceljs sin Buffer global
+      const bytes = await buildHorarioExcelUint8Array(sampleExport, {
+        createWorkbook: () => new BrowserExcelJS.Workbook(),
+      });
+      expect(bytes).toBeInstanceOf(Uint8Array);
+      expect(bytes[0]).toBe(0x50); // 'P'
+      expect(bytes[1]).toBe(0x4b); // 'K'
+      expect(bytes.byteLength).toBeGreaterThan(2000);
+
+      // 2. Ruta cliente exportarHorarioExcel sin Buffer global
+      URL.createObjectURL = vi.fn((blob: Blob) => {
+        capturedBlob = blob;
+        return 'blob:mock-horario-xlsx';
+      }) as typeof URL.createObjectURL;
+      URL.revokeObjectURL = vi.fn();
+      (globalThis as unknown as { document: unknown }).document = {
+        createElement: () => ({ href: '', download: '', click: clickSpy }),
+      };
+
+      await exportarHorarioExcel(sampleExport, {
+        createWorkbook: () => new BrowserExcelJS.Workbook(),
+      });
+
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      expect((capturedBlob as unknown as Blob).size).toBeGreaterThan(2000);
+    } finally {
+      (globalThis as unknown as { Buffer: typeof Buffer }).Buffer = originalBuffer;
+      (globalThis as unknown as { document: typeof document }).document = originalDocument;
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
   });
 });

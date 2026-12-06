@@ -352,9 +352,17 @@ export function buildHorarioPdfDocument(datos: DatosExportacionHorario): jsPDF {
   return doc;
 }
 
-export function buildHorarioPdfBuffer(datos: DatosExportacionHorario): Buffer {
+export function buildHorarioPdfUint8Array(datos: DatosExportacionHorario): Uint8Array {
   const doc = buildHorarioPdfDocument(datos);
-  return Buffer.from(doc.output("arraybuffer"));
+  return new Uint8Array(doc.output("arraybuffer"));
+}
+
+export function buildHorarioPdfBuffer(datos: DatosExportacionHorario): Buffer {
+  const bytes = buildHorarioPdfUint8Array(datos);
+  if (typeof Buffer !== "undefined" && typeof Buffer.from === "function") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+  return bytes as unknown as Buffer;
 }
 
 export function exportarHorarioPDF(datos: DatosExportacionHorario) {
@@ -682,8 +690,19 @@ export async function exportarHorarioDOCX(datos: DatosExportacionHorario) {
 // =========================================================================
 // 3. EXPORTACIÓN A EXCEL (.XLSX) — ExcelJS con formato condicional y membrete dinámico
 // =========================================================================
-export async function buildHorarioExcelBuffer(datos: DatosExportacionHorario): Promise<Buffer> {
-  const wb = new ExcelJS.Workbook();
+export interface BuildHorarioExcelOptions {
+  /** Permite inyectar la fábrica de Workbook (p. ej. bundle browser de exceljs en pruebas). */
+  createWorkbook?: () => ExcelJS.Workbook;
+}
+
+/**
+ * Construye los bytes .xlsx como Uint8Array puro (100% compatible con navegador sin global Buffer).
+ */
+export async function buildHorarioExcelUint8Array(
+  datos: DatosExportacionHorario,
+  options?: BuildHorarioExcelOptions
+): Promise<Uint8Array> {
+  const wb = options?.createWorkbook ? options.createWorkbook() : new ExcelJS.Workbook();
   wb.creator = getRuntimePlatformName();
   wb.created = new Date();
   const zonaTexto = datos.zonaEscolar ? (datos.zonaEscolar.toLowerCase().includes("zona") ? datos.zonaEscolar.toUpperCase() : `ZONA ${datos.zonaEscolar}`) : "ZONA NO REGISTRADA";
@@ -815,15 +834,43 @@ export async function buildHorarioExcelBuffer(datos: DatosExportacionHorario): P
     ];
   }
 
-  const rawBuffer = await wb.xlsx.writeBuffer();
-  return Buffer.isBuffer(rawBuffer)
-    ? rawBuffer
-    : Buffer.from(rawBuffer as ArrayBuffer);
+  const rawBuffer: unknown = await wb.xlsx.writeBuffer();
+  if (rawBuffer instanceof Uint8Array) {
+    return new Uint8Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.byteLength);
+  }
+  return new Uint8Array(rawBuffer as ArrayBuffer);
 }
 
-export async function exportarHorarioExcel(datos: DatosExportacionHorario) {
-  const buffer = await buildHorarioExcelBuffer(datos);
-  const blob = new Blob([new Uint8Array(buffer)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+/**
+ * Constructor server-side que envuelve buildHorarioExcelUint8Array en Buffer de Node.js.
+ * Usar exclusivamente en servidor (HorariosOrchestrator / Route Handlers).
+ */
+export async function buildHorarioExcelBuffer(
+  datos: DatosExportacionHorario,
+  options?: BuildHorarioExcelOptions
+): Promise<Buffer> {
+  const bytes = await buildHorarioExcelUint8Array(datos, options);
+  if (typeof Buffer !== "undefined" && typeof Buffer.from === "function") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+  return bytes as unknown as Buffer;
+}
+
+/**
+ * Exportación cliente en navegador (.xlsx) usando ArrayBuffer/Uint8Array puro sin dependencia de Buffer.
+ */
+export async function exportarHorarioExcel(
+  datos: DatosExportacionHorario,
+  options?: BuildHorarioExcelOptions
+) {
+  const bytes = await buildHorarioExcelUint8Array(datos, options);
+  const arrayBuf = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength
+  ) as ArrayBuffer;
+  const blob = new Blob([arrayBuf], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
