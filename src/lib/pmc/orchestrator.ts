@@ -149,7 +149,7 @@ export interface PmcImportPaecResult {
 
 export interface PmcRenderDocxOptions {
   teacherId?: string;
-  teacher?: { id: string; email?: string | null; school_cct?: string | null };
+  teacher?: { id?: string; email?: string | null; school_cct?: string | null; [key: string]: unknown };
   maestro?: boolean;
   enforceSemanticQa?: boolean;
 }

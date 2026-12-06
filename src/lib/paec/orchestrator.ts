@@ -29,7 +29,7 @@ import {
   AI_OUTAGE_USER_MESSAGE,
   correctiveRetry,
 } from '@/lib/ai-resilience';
-import { calculateGlobalPaecScore, formatAuditReport, type PaecAuditResult } from '@/lib/paec-quality-gate';
+import { calculateGlobalPaecScore, formatAuditReport } from '@/lib/paec-quality-gate';
 import { generatePaecDocx } from '@/lib/paec-docx-generator';
 import { generatePaecPDF } from '@/lib/paec-pdf-generator';
 import { prepareAndAuditPaecExportWithCatalog } from '@/lib/paec/export-semantic-gate';
@@ -79,7 +79,7 @@ export interface PaecAuditOutput {
   projectName: string;
   currentStep: number;
   status: string;
-  audit: PaecAuditResult;
+  audit: ReturnType<typeof calculateGlobalPaecScore>;
   reportText: string;
   [key: string]: unknown;
 }

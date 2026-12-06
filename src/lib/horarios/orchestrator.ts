@@ -518,7 +518,7 @@ Genera el diagnóstico de balance y recomendaciones de optimización.`;
           aulas,
           cargas: input.cargas,
           celdas: solverResult.celdas,
-          metricas: solverResult.metricas,
+          metricas: solverResult.metricas as unknown as Record<string, unknown>,
           ai_optimization_log: [],
         });
       }

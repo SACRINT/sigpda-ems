@@ -45,7 +45,7 @@ import {
   getCartografiaMomentos,
 } from '@/lib/cartografia-context-builder';
 import { generateCartografiaPDF } from '@/lib/cartografia-pdf-generator';
-import { auditCartografiaProject, type CartografiaAuditResult } from '@/lib/cartografia-quality-gate';
+import { auditCartografiaProject } from '@/lib/cartografia-quality-gate';
 import {
   getZoneContextForSchool,
   type SchoolZoneContextResponse,
@@ -120,7 +120,7 @@ export interface CartografiaRenderPdfOptions {
   teacher?: { id?: string; name?: string | null; email?: string | null };
   enforceQualityGate?: boolean;
   logos?: { gobierno?: string; sep?: string; supervision?: string };
-  onAudit?: (audit: CartografiaAuditResult) => void;
+  onAudit?: (audit: ReturnType<typeof auditCartografiaProject>) => void;
 }
 
 export type CartografiaExportForPmcResult = SchoolZoneContextResponse & {
