@@ -25,6 +25,7 @@ interface Stats {
 }
 interface Teacher {
   id: string; name: string; email: string; school_name: string;
+  cct?: string | null; school_locked?: boolean;
   planning_count: number; paec_count: number; pmc_count: number;
   doc_count: number; last_active: string | null; last_seen_at?: string | null; is_blocked: boolean;
   role: string; is_premium: boolean;
@@ -798,8 +799,35 @@ export default function AdminClient({ locale, adminEmail }: { locale: string; ad
   }
 
   async function changeUserRole(teacherId: string, role: string) {
-    await fetch('/api/admin/users', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ teacherId, role }) });
+    const res = await fetch('/api/admin/users', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ teacherId, role }) });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      showMsg(d.error || 'Error al cambiar rol', false);
+      return;
+    }
     loadTeachers(); showMsg('Rol de usuario actualizado ✓');
+  }
+
+  async function assignUserCct(teacherId: string, currentCct?: string | null) {
+    const entered = window.prompt(
+      'Ingresa el CCT oficial SEP (10 caracteres, ej. 21EBH0200X) para asignar/reasignar este plantel:',
+      currentCct || ''
+    );
+    if (entered === null) return;
+    const clean = entered.trim().toUpperCase();
+    if (!clean) return;
+    const res = await fetch('/api/admin/users', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ teacherId, cct: clean, schoolLocked: true }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showMsg(d.error || 'Error al asignar CCT', false);
+      return;
+    }
+    loadTeachers();
+    showMsg(`CCT ${clean} asignado y verificado ✓`);
   }
 
   async function saveKeyLabel(id: string) {
@@ -2845,7 +2873,16 @@ export default function AdminClient({ locale, adminEmail }: { locale: string; ad
           <>
             <div className="section-header">
               <h1>👥 Gestión de Docentes</h1>
-              <button className="btn-sm btn-ghost" onClick={() => { setUsersLoaded(false); loadTeachers().then(() => setUsersLoaded(true)); }}>↺ Actualizar</button>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <Link
+                  href={`/${locale}/mi-zona`}
+                  className="btn-sm btn-primary"
+                  style={{ textDecoration: 'none' }}
+                >
+                  🗺️ Asignar Zonas a Supervisores
+                </Link>
+                <button className="btn-sm btn-ghost" onClick={() => { setUsersLoaded(false); loadTeachers().then(() => setUsersLoaded(true)); }}>↺ Actualizar</button>
+              </div>
             </div>
             {!usersLoaded ? (
               <div className="empty-state">Cargando docentes...</div>
@@ -2864,7 +2901,21 @@ export default function AdminClient({ locale, adminEmail }: { locale: string; ad
                     <tr key={t.id}>
                       <td style={{ fontWeight: 600 }}>{t.name}</td>
                       <td style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>{t.email}</td>
-                      <td style={{ fontSize: 12 }}>{t.school_name || '—'}</td>
+                      <td style={{ fontSize: 12 }}>
+                        <div>{t.school_name || '—'}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
+                          <code style={{ fontSize: 10, color: '#818cf8' }}>{t.cct || 'Sin CCT'}</code>
+                          <button
+                            type="button"
+                            className="btn-sm btn-ghost"
+                            style={{ padding: '1px 6px', fontSize: 10 }}
+                            onClick={() => assignUserCct(t.id, t.cct)}
+                            title="Asignar o reasignar CCT oficial SEP (registra auditoría ADMIN_CCT_OVERRIDE)"
+                          >
+                            🏫 CCT
+                          </button>
+                        </div>
+                      </td>
                       <td>
                         <select
                           value={t.role || 'docente'}

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import SignOutButton from '@/components/layout/SignOutButton';
 import { signOutAction } from '@/lib/server-actions';
+import { CATALOGO_PUEBLA_FIJO } from '@/lib/catalogo-escuelas';
 
 // ── Descripción visual de roles ───────────────────────────────────────────────
 const ROLES_INFO = [
@@ -330,8 +331,25 @@ export default function ConfigurarPerfilClient({
               </label>
               <input
                 type="text"
+                list="catalogo-cct-puebla-oficial"
                 value={form.cct}
-                onChange={e => !isCctLocked && setForm({ ...form, cct: e.target.value.toUpperCase() })}
+                onChange={e => {
+                  if (isCctLocked) return;
+                  const nextCct = e.target.value.toUpperCase();
+                  const match = CATALOGO_PUEBLA_FIJO.find((item) => item.cct.toUpperCase() === nextCct.trim());
+                  if (match) {
+                    setForm({
+                      ...form,
+                      cct: match.cct,
+                      schoolName: form.schoolName.trim() ? form.schoolName : match.nombre,
+                      municipality: form.municipality.trim() ? form.municipality : match.municipio,
+                      city: form.city.trim() ? form.city : match.localidad,
+                      schoolZone: form.schoolZone.trim() ? form.schoolZone : match.zonaEscolar,
+                    });
+                  } else {
+                    setForm({ ...form, cct: nextCct });
+                  }
+                }}
                 placeholder="Ej: 21EBH0200X"
                 readOnly={isCctLocked}
                 disabled={isCctLocked}
@@ -343,9 +361,20 @@ export default function ConfigurarPerfilClient({
                 onFocus={e => (e.target.style.borderColor = '#6366f1')}
                 onBlur={e => (e.target.style.borderColor = 'rgba(255,255,255,0.15)')}
               />
-              {isCctLocked && (
+              <datalist id="catalogo-cct-puebla-oficial">
+                {CATALOGO_PUEBLA_FIJO.map((item) => (
+                  <option key={item.cct} value={item.cct}>
+                    {item.nombre} ({item.municipio})
+                  </option>
+                ))}
+              </datalist>
+              {isCctLocked ? (
                 <p style={{ fontSize: 11, color: '#fcd34d', marginTop: 6 }}>
                   🔒 CCT verificado y bloqueado. Para reasignar plantel solicita aprobación a un administrador.
+                </p>
+              ) : (
+                <p style={{ fontSize: 11, color: 'rgba(240,244,255,0.45)', marginTop: 6, lineHeight: 1.45 }}>
+                  El autorregistro valida contra el catálogo oficial verificado ({CATALOGO_PUEBLA_FIJO.length} planteles) para prevenir suplantación. Si tu plantel aún no aparece en el catálogo, solicita su alta/asignación de CCT a un Administrador.
                 </p>
               )}
             </div>

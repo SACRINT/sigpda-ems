@@ -51,6 +51,7 @@ export default async function MiZonaPage({
         supervisorName={teacher.name || 'Supervisor'}
         zoneName={teacher.school_name || 'Mi Zona'}
         isAdmin={isUserAdmin}
+        currentUserId={String(teacher.id)}
       />
     </AppLayout>
   );

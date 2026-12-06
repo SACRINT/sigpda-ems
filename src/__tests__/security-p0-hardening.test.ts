@@ -83,8 +83,15 @@ const mockGetZoneContextForSchool = vi.fn(async (cct: string) => ({
   cct,
   zonaNumero: '004',
 }));
+const mockGetZoneSupervisorDashboard = vi.fn(async (supervisorId: string) => ({
+  zona: { nombre: '004', clave: '21FZP0004Z', supervisorName: 'Sup', hasCartografia: false, momento5Completed: false, memoriaCompleted: false },
+  resumen: { totalPlanteles: 0, pmcCompletados: 0, pmcEnProceso: 0, pmcSinIniciar: 0, paecCompletados: 0, paecEnProceso: 0, paecSinIniciar: 0, plantelesAtencionPrioritaria: 0 },
+  planteles: [],
+  supervisorId,
+}));
 vi.mock('@/lib/zone-sync-service', () => ({
   getZoneContextForSchool: (cct: string) => mockGetZoneContextForSchool(cct),
+  getZoneSupervisorDashboard: (supervisorId: string) => mockGetZoneSupervisorDashboard(supervisorId),
 }));
 
 vi.mock('@/lib/logger', () => ({
@@ -114,6 +121,10 @@ import {
   PUT as supervisorEscuelasPut,
   DELETE as supervisorEscuelasDelete,
 } from '@/app/api/supervisor-escuelas/route';
+import { GET as supervisorDashboardGet } from '@/app/api/supervisor-escuelas/dashboard/route';
+import MiZonaClient from '@/app/[locale]/mi-zona/MiZonaClient';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { GET as escuelaPersonalGet } from '@/app/api/escuela-personal/route';
 import { assertRole, DIRECTIVO_ROLES, SUPERVISION_ROLES } from '@/lib/rbac';
 import { requireAdmin } from '@/lib/admin-unified';
@@ -925,6 +936,68 @@ describe('Seguridad P0/P1 — Aceptación Arquitectónica (C-1..C-4, A-1, M-1, M
       const validCatalog = await validateOfficialCctInCatalog('21EBH0200X', fakeDb as never);
       expect(validCatalog.valid).toBe(true);
       expect(validCatalog.source).toBe('catalogo_fijo');
+    });
+
+    it('GET /api/supervisor-escuelas/dashboard rechaza supervisorId ajeno a no-admin (403) y permite a admin', async () => {
+      // Supervisor intentando consultar tablero de otro supervisor -> 403
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@zona04.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: UUID_TEACHER,
+        email: 'sup@zona04.mx',
+        role: 'supervisor',
+        is_blocked: false,
+      });
+      mockSql
+        .mockResolvedValueOnce([]) // isAdmin: admins
+        .mockResolvedValueOnce([{ role: 'supervisor', is_blocked: false }]); // isAdmin: teachers
+
+      const resCrossSup = await supervisorDashboardGet(
+        new NextRequest(`http://localhost/api/supervisor-escuelas/dashboard?supervisorId=${UUID_OTHER}`)
+      );
+      expect(resCrossSup.status).toBe(403);
+
+      // Admin consultando tablero de un supervisor objetivo -> 200
+      mockAuth.mockResolvedValueOnce({ user: { email: 'admin@puebla.gob.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: UUID_TEACHER,
+        email: 'admin@puebla.gob.mx',
+        role: 'administrador',
+        is_blocked: false,
+      });
+      mockSql
+        .mockResolvedValueOnce([{ id: 'adm-1' }]) // isAdmin: admins
+        .mockResolvedValueOnce([{ is_blocked: false }]); // isAdmin: teachers is_blocked check
+
+      const resAdmin = await supervisorDashboardGet(
+        new NextRequest(`http://localhost/api/supervisor-escuelas/dashboard?supervisorId=${UUID_OTHER}`)
+      );
+      expect(resAdmin.status).toBe(200);
+      expect(mockGetZoneSupervisorDashboard).toHaveBeenCalledWith(UUID_OTHER);
+    });
+
+    it('MiZonaClient oculta alta/baja y selector administrativo a supervisores y habilita flujo admin con supervisorId', () => {
+      const supervisorHtml = renderToStaticMarkup(
+        React.createElement(MiZonaClient, {
+          supervisorName: 'Sup. Zona 004',
+          zoneName: 'Zona 004',
+          isAdmin: false,
+          currentUserId: UUID_TEACHER,
+        })
+      );
+      expect(supervisorHtml).not.toContain('Asignación Administrativa de Zonas Escolares');
+      expect(supervisorHtml).not.toContain('Supervisor objetivo');
+      expect(supervisorHtml).not.toContain('Agregar plantel');
+
+      const adminHtml = renderToStaticMarkup(
+        React.createElement(MiZonaClient, {
+          supervisorName: 'Admin SEP',
+          zoneName: 'Dirección Estatal',
+          isAdmin: true,
+          currentUserId: UUID_TEACHER,
+        })
+      );
+      expect(adminHtml).toContain('Asignación Administrativa de Zonas Escolares');
+      expect(adminHtml).toContain('Supervisor objetivo');
     });
   });
 });
