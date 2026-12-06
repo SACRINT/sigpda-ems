@@ -5,12 +5,13 @@
  */
 
 import { NextRequest } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherIdByEmail } from '@/lib/db';
-import { isEnvAdmin } from '@/lib/admin-env';
 import { getZoneAnalytics } from '@/lib/analytics/aggregations';
 import { getActiveSupervisoryAlerts } from '@/lib/analytics/alert-engine';
 import { logger } from '@/lib/logger';
+import {
+  assertZoneScopeAccess,
+  guardActivePrincipal,
+} from '@/lib/security/tenant-authz';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -40,37 +41,26 @@ export async function GET(request: NextRequest) {
   };
 
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return new Response(JSON.stringify({ error: 'No autorizado' }), {
-        status: 401,
+    // B-2 / A-1: Identidad, rol y estado de bloqueo resueltos desde DB (no desde claims obsoletos del JWT)
+    const guard = await guardActivePrincipal();
+    if (!guard.ok) return guard.response;
+    const { principal } = guard;
+
+    const { searchParams } = new URL(request.url);
+    const requestedZoneId = searchParams.get('zoneId');
+    const zoneScope = assertZoneScopeAccess(principal, requestedZoneId || 'current');
+    if (!zoneScope.authorized) {
+      return new Response(JSON.stringify({ error: zoneScope.error }), {
+        status: zoneScope.status,
         headers: { 'Content-Type': 'application/json' },
       });
     }
 
-    const supervisorId =
-      session.user.id || (await getTeacherIdByEmail(session.user.email));
-    if (!supervisorId) {
-      return new Response(JSON.stringify({ error: 'Usuario no encontrado' }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    const isUserAdmin = isEnvAdmin(session.user.email) || Boolean(session.user.is_admin);
-    const isSupervisor = isUserAdmin || session.user.role === 'supervisor';
-
-    if (!isSupervisor) {
-      return new Response(JSON.stringify({ error: 'Acceso reservado a Supervisores y Administradores' }), {
-        status: 403,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
+    const supervisorId = zoneScope.targetSupervisorId;
     const encoder = new TextEncoder();
 
     const stream = new ReadableStream({
       async start(controller) {
-        // 1. Mensaje de conexión inicial
         const initialData = JSON.stringify({
           type: 'connected',
           timestamp: new Date().toISOString(),
@@ -78,7 +68,6 @@ export async function GET(request: NextRequest) {
         });
         controller.enqueue(encoder.encode(`event: connected\ndata: ${initialData}\n\n`));
 
-        // 2. Enviar estado analítico inicial
         try {
           const [zoneMetric, alerts] = await Promise.all([
             getZoneAnalytics(supervisorId),
@@ -95,8 +84,6 @@ export async function GET(request: NextRequest) {
           logger.warn('[SSE-Stream] Advertencia al emitir métricas iniciales:', initErr);
         }
 
-        // 3. Heartbeat cada 15 segundos para mantener viva la conexión.
-        // No consulta la base de datos; el refresco de alertas ocurre al reconectar.
         heartbeatTimer = setInterval(() => {
           try {
             controller.enqueue(encoder.encode(`: heartbeat ${Date.now()}\n\n`));

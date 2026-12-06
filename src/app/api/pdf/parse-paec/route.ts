@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
+import { requireActiveTeacher } from '@/lib/api-auth';
 import { generateWithRotation, resolveUserIsPremium } from '@/lib/ai-provider';
 import { logger } from '@/lib/logger';
 import { ingestDocument } from '@/lib/document-ingestion';
+import { assertUploadWithinLimit, MAX_PDF_UPLOAD_BYTES } from '@/lib/security/safe-excel';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { parseAIResponse } from '@/lib/ai-response-parser';
 import { PaecExtractedDocSchema } from '@/lib/ai-schemas';
 import type { PaecOperationalActivity, PaecParseResult } from '@/types/planning';
@@ -24,20 +25,27 @@ export {
 
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
+    const authResult = await requireActiveTeacher();
+    if (authResult.error) {
+      return authResult.error;
     }
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const { teacher } = authResult;
+
+    const rateLimited = await enforceRateLimit(request, 'parse_heavy', {
+      userIdentifier: String(teacher.id),
+    });
+    if (rateLimited) return rateLimited;
 
     const formData = await request.formData();
     const file = (formData.get('pdf') as File) || (formData.get('file') as File);
 
     if (!file) {
       return NextResponse.json({ error: 'No se subió ningún archivo' }, { status: 400 });
+    }
+
+    const sizeCheck = assertUploadWithinLimit(file, MAX_PDF_UPLOAD_BYTES);
+    if (!sizeCheck.ok) {
+      return NextResponse.json({ error: sizeCheck.error }, { status: sizeCheck.status });
     }
 
     const arrayBuffer = await file.arrayBuffer();

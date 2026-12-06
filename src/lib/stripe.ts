@@ -1,5 +1,9 @@
 import Stripe from 'stripe';
 import https from 'https';
+import {
+  SUBSCRIPTION_PLANS,
+  resolveConfiguredStripePriceId,
+} from '@/lib/subscriptions/plans';
 
 // ─── Lazy Stripe client ──────────────────────────────────────────────────────
 let _stripe: Stripe | null = null;
@@ -20,17 +24,18 @@ export function getStripe(): Stripe {
 }
 
 // ─── Planes y precios ────────────────────────────────────────────────────────
-// IMPORTANTE: Estos Price IDs se configuran en el Dashboard de Stripe.
-// Hasta que los configures, usa los de entorno o los de prueba.
+// Sincronizados desde el catálogo SSoT server-side (`src/lib/subscriptions/plans.ts`).
 
 export const PLANS = [
   {
-    id: 'basico',
+    id: SUBSCRIPTION_PLANS.basico.id,
     name: 'Básico',
     description: '1 materia por mes',
-    subjects: 1,
-    priceMonthlyMXN: 99,
-    stripePriceId: process.env.STRIPE_PRICE_BASICO || 'price_basico_test',
+    subjects: SUBSCRIPTION_PLANS.basico.subjects,
+    priceMonthlyMXN: SUBSCRIPTION_PLANS.basico.priceMxn,
+    stripePriceId:
+      resolveConfiguredStripePriceId(SUBSCRIPTION_PLANS.basico) ||
+      SUBSCRIPTION_PLANS.basico.fallbackTestPriceId,
     features: [
       '1 materia completa (UAC)',
       'Planeación Didáctica Semestral',
@@ -42,12 +47,14 @@ export const PLANS = [
     ],
   },
   {
-    id: 'estandar',
+    id: SUBSCRIPTION_PLANS.estandar.id,
     name: 'Estándar',
     description: '3 materias por mes',
-    subjects: 3,
-    priceMonthlyMXN: 249,
-    stripePriceId: process.env.STRIPE_PRICE_ESTANDAR || 'price_estandar_test',
+    subjects: SUBSCRIPTION_PLANS.estandar.subjects,
+    priceMonthlyMXN: SUBSCRIPTION_PLANS.estandar.priceMxn,
+    stripePriceId:
+      resolveConfiguredStripePriceId(SUBSCRIPTION_PLANS.estandar) ||
+      SUBSCRIPTION_PLANS.estandar.fallbackTestPriceId,
     popular: true,
     features: [
       '3 materias (UACs)',
@@ -61,12 +68,14 @@ export const PLANS = [
     ],
   },
   {
-    id: 'avanzado',
+    id: SUBSCRIPTION_PLANS.avanzado.id,
     name: 'Avanzado',
     description: '5 materias por mes',
-    subjects: 5,
-    priceMonthlyMXN: 399,
-    stripePriceId: process.env.STRIPE_PRICE_AVANZADO || 'price_avanzado_test',
+    subjects: SUBSCRIPTION_PLANS.avanzado.subjects,
+    priceMonthlyMXN: SUBSCRIPTION_PLANS.avanzado.priceMxn,
+    stripePriceId:
+      resolveConfiguredStripePriceId(SUBSCRIPTION_PLANS.avanzado) ||
+      SUBSCRIPTION_PLANS.avanzado.fallbackTestPriceId,
     features: [
       '5 materias (UACs)',
       'Planeación Didáctica Semestral',
@@ -80,12 +89,14 @@ export const PLANS = [
     ],
   },
   {
-    id: 'completo',
+    id: SUBSCRIPTION_PLANS.completo.id,
     name: 'Completo',
     description: '10 materias por mes',
-    subjects: 10,
-    priceMonthlyMXN: 699,
-    stripePriceId: process.env.STRIPE_PRICE_COMPLETO || 'price_completo_test',
+    subjects: SUBSCRIPTION_PLANS.completo.subjects,
+    priceMonthlyMXN: SUBSCRIPTION_PLANS.completo.priceMxn,
+    stripePriceId:
+      resolveConfiguredStripePriceId(SUBSCRIPTION_PLANS.completo) ||
+      SUBSCRIPTION_PLANS.completo.fallbackTestPriceId,
     features: [
       '10 materias (UACs)',
       'Planeación Didáctica Semestral',

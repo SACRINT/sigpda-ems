@@ -45,9 +45,9 @@ export async function isAdmin(email?: string | null, knownRole?: string | null):
       return true;
     }
 
-    // 4. Verificación en tabla teachers por rol
+    // 4. Verificación en tabla teachers por rol (excluye cuentas bloqueadas)
     const teacherRows = await db`
-      SELECT role FROM teachers
+      SELECT role, is_blocked FROM teachers
       WHERE LOWER(email) = ${cleanEmail}
       LIMIT 1
     `.catch((err) => {
@@ -56,6 +56,7 @@ export async function isAdmin(email?: string | null, knownRole?: string | null):
     });
     if (
       teacherRows.length > 0 &&
+      !teacherRows[0]?.is_blocked &&
       (teacherRows[0]?.role === 'administrador' || teacherRows[0]?.role === 'admin')
     ) {
       return true;
@@ -108,10 +109,26 @@ export async function requireAdmin(): Promise<string> {
     throw new Error('UNAUTHORIZED');
   }
 
+  if (session.user.is_blocked) {
+    throw new Error('FORBIDDEN');
+  }
+
   const email = session.user.email;
   const authorized = await isAdmin(email);
 
   if (!authorized) {
+    throw new Error('FORBIDDEN');
+  }
+
+  // Verificar estado real de bloqueo en DB (cubre también admins definidos en env o tabla admins)
+  const cleanEmail = email.toLowerCase().trim();
+  const db = sql();
+  const blockRows = await db`
+    SELECT is_blocked FROM teachers
+    WHERE LOWER(email) = ${cleanEmail}
+    LIMIT 1
+  `;
+  if (Array.isArray(blockRows) && blockRows.length > 0 && Boolean(blockRows[0]?.is_blocked)) {
     throw new Error('FORBIDDEN');
   }
 

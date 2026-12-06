@@ -1,3 +1,5 @@
+import catalogoSepPueblaRaw from '@/lib/data/catalogo-sep-puebla.json';
+
 export interface EscuelaCatalogo {
   cct: string;
   nombre: string;
@@ -5,107 +7,65 @@ export interface EscuelaCatalogo {
   localidad: string;
   zonaEscolar: string;
   subsistema: string;
+  fuenteUrl?: string;
+  confianza?: 'alta' | 'media';
 }
 
-// Catálogo maestro oficial de Bachilleratos del Estado de Puebla
-export const CATALOGO_PUEBLA_FIJO: EscuelaCatalogo[] = [
-  {
-    cct: '21EBH0200X',
-    nombre: 'Héroes de la Patria',
-    municipio: 'Venustiano Carranza',
-    localidad: 'Lázaro Cárdenas',
-    zonaEscolar: 'Zona Escolar 086',
-    subsistema: 'BGE'
-  },
-  {
-    cct: '21EBH0214Z',
-    nombre: 'Mecapalapa',
-    municipio: 'Pantepec',
-    localidad: 'Mecapalapa',
-    zonaEscolar: 'Zona Escolar 004',
-    subsistema: 'BGE'
-  },
-  {
-    cct: '21EBH0789L',
-    nombre: 'David Alfaro Siqueiros',
-    municipio: 'Francisco Z. Mena',
-    localidad: 'Jaltocán',
-    zonaEscolar: 'Zona Escolar 004',
-    subsistema: 'BGE'
-  },
-  {
-    cct: '21EBH0608L',
-    nombre: 'Emiliano Zapata',
-    municipio: 'Venustiano Carranza',
-    localidad: 'Coronel Tito Hernández (María Andrea)',
-    zonaEscolar: 'Zona Escolar 004',
-    subsistema: 'BGE'
-  },
-  {
-    cct: '21EBH0040G',
-    nombre: 'Bachillerato General Lic. Benito Juárez García',
-    municipio: 'Puebla',
-    localidad: 'Heroica Puebla de Zaragoza',
-    zonaEscolar: 'Zona Escolar 001',
-    subsistema: 'BGE'
-  },
-  {
-    cct: '21EBH0189B',
-    nombre: 'Bachillerato General Digital No. 189',
-    municipio: 'Chignahuapan',
-    localidad: 'Chignahuapan',
-    zonaEscolar: 'Zona Escolar 002',
-    subsistema: 'BD'
-  },
-  {
-    cct: '21EBH0015X',
-    nombre: 'Bachillerato General Oficial Manuel Ávila Camacho',
-    municipio: 'Teziutlán',
-    localidad: 'Teziutlán',
-    zonaEscolar: 'Zona Escolar 003',
-    subsistema: 'BGE'
-  },
-  {
-    cct: '21EBH0001X',
-    nombre: 'Bachillerato Matutino del BINE',
-    municipio: 'Puebla',
-    localidad: 'Heroica Puebla de Zaragoza',
-    zonaEscolar: 'Zona Escolar 001',
-    subsistema: 'BGE'
-  },
-  {
-    cct: '21ECT0017T',
-    nombre: 'Centro de Bachillerato Tecnológico No. 17',
-    municipio: 'Huauchinango',
-    localidad: 'Huauchinango',
-    zonaEscolar: 'Zona Escolar 005',
-    subsistema: 'BT'
-  },
-  {
-    cct: '21EBH0245M',
-    nombre: 'Bachillerato General Venustiano Carranza',
-    municipio: 'Venustiano Carranza',
-    localidad: 'Agua Fría',
-    zonaEscolar: 'Zona Escolar 004',
-    subsistema: 'BGE'
-  },
-  {
-    cct: '21EBH0048X',
-    nombre: 'Bachillerato General Gregorio de Gante',
-    municipio: 'Puebla',
-    localidad: 'Heroica Puebla de Zaragoza',
-    zonaEscolar: 'Zona Escolar 001',
-    subsistema: 'BGE'
-  },
-  {
-    cct: '21EBH0123Z',
-    nombre: 'Bachillerato General Ignacio Zaragoza',
-    municipio: 'San Pedro Cholula',
-    localidad: 'Cholula de Rivadavia',
-    zonaEscolar: 'Zona Escolar 002',
-    subsistema: 'BGE'
+interface RawSepCatalogRecord {
+  cct: string;
+  nombre: string;
+  municipio: string;
+  localidad: string;
+  zonaEscolar?: string;
+  subsistema: string;
+  page?: number;
+}
+
+interface RawSepCatalogFile {
+  sourceName: string;
+  sourceUrl: string;
+  entity: string;
+  count: number;
+  records: RawSepCatalogRecord[];
+}
+
+const rawCatalog = catalogoSepPueblaRaw as RawSepCatalogFile;
+
+export const CATALOGO_SEP_PUEBLA_META = {
+  sourceName: rawCatalog.sourceName,
+  sourceUrl: rawCatalog.sourceUrl,
+  entity: rawCatalog.entity,
+  count: rawCatalog.records.length,
+} as const;
+
+// Catálogo maestro oficial de planteles de Educación Media Superior del Estado de Puebla
+// Extraído deterministamente del Catálogo Oficial SEP (gob.mx) sin inferencia generativa.
+export const CATALOGO_PUEBLA_FIJO: EscuelaCatalogo[] = rawCatalog.records.map((record) => ({
+  cct: record.cct,
+  nombre: record.nombre,
+  municipio: record.municipio,
+  localidad: record.localidad,
+  zonaEscolar: record.zonaEscolar ?? '',
+  subsistema: record.subsistema,
+  fuenteUrl: record.page ? `${rawCatalog.sourceUrl}#page=${record.page}` : rawCatalog.sourceUrl,
+  confianza: 'alta',
+}));
+
+const CATALOGO_BY_CCT = new Map<string, EscuelaCatalogo>(
+  CATALOGO_PUEBLA_FIJO.map((escuela) => [escuela.cct.toUpperCase(), escuela])
+);
+
+let normalizedNameIndex: Array<{ e: EscuelaCatalogo; n: string }> | null = null;
+
+function getNormalizedNameIndex(): Array<{ e: EscuelaCatalogo; n: string }> {
+  if (!normalizedNameIndex) {
+    normalizedNameIndex = CATALOGO_PUEBLA_FIJO.map((e) => ({
+      e,
+      n: normalizarNombrePlantel(e.nombre),
+    }));
   }
-];
+  return normalizedNameIndex;
+}
 
 export function normalizarNombrePlantel(valor: string | null | undefined): string {
   return (valor ?? '')
@@ -120,17 +80,21 @@ export function normalizarNombrePlantel(valor: string | null | undefined): strin
 export function buscarPlantelPorCct(cct: string | null | undefined): EscuelaCatalogo | null {
   const limpio = (cct ?? '').trim().toUpperCase();
   if (!limpio) return null;
-  return CATALOGO_PUEBLA_FIJO.find((e) => e.cct.toUpperCase() === limpio) ?? null;
+  return CATALOGO_BY_CCT.get(limpio) ?? null;
 }
 
 export function buscarPlantelPorNombre(nombre: string | null | undefined): EscuelaCatalogo | null {
   const consulta = normalizarNombrePlantel(nombre);
   if (consulta.length < 5) return null;
 
-  const nombres = CATALOGO_PUEBLA_FIJO.map((e) => ({ e, n: normalizarNombrePlantel(e.nombre) }));
+  const nombres = getNormalizedNameIndex();
 
-  const exacto = nombres.find((c) => c.n === consulta);
-  if (exacto) return exacto.e;
+  const exactos = nombres.filter((c) => c.n === consulta);
+  if (exactos.length > 0) {
+    // Priorizar registros con zona escolar confirmada ante homónimos
+    exactos.sort((a, b) => (b.e.zonaEscolar ? 1 : 0) - (a.e.zonaEscolar ? 1 : 0));
+    return exactos[0].e;
+  }
 
   const candidatos = nombres.filter(
     (c) =>
@@ -139,6 +103,11 @@ export function buscarPlantelPorNombre(nombre: string | null | undefined): Escue
   if (candidatos.length === 0) return null;
 
   const puntaje = (n: string) => (consulta.includes(n) ? 0 : 1);
-  candidatos.sort((a, b) => puntaje(a.n) - puntaje(b.n) || a.n.length - b.n.length);
+  candidatos.sort(
+    (a, b) =>
+      puntaje(a.n) - puntaje(b.n) ||
+      (b.e.zonaEscolar ? 1 : 0) - (a.e.zonaEscolar ? 1 : 0) ||
+      a.n.length - b.n.length
+  );
   return candidatos[0].e;
 }

@@ -37,6 +37,10 @@ export async function assertRole(allowed: readonly string[]): Promise<AuthzConte
     throw new AuthzError('NOT_FOUND', 'Docente no encontrado');
   }
 
+  if (teacher.is_blocked || session.user.is_blocked) {
+    throw new AuthzError('FORBIDDEN', 'Cuenta bloqueada');
+  }
+
   const role = typeof teacher.role === 'string' && teacher.role ? teacher.role : 'docente';
   const normalizedAllowed = allowed.map((item) => item.toLowerCase());
 

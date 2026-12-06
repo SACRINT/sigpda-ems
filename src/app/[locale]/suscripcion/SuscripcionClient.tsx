@@ -172,13 +172,13 @@ export default function SuscripcionClient({
     },
   ];
 
-  const handleSubscribe = async (planId: string, planName: string, price: number) => {
+  const handleSubscribe = async (planId: string) => {
     try {
       setLoading(planId);
       const res = await fetch('/api/stripe/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ planId, planName, price }),
+        body: JSON.stringify({ planId }),
       });
       const data = await res.json();
       if (data.url) {
@@ -514,7 +514,7 @@ export default function SuscripcionClient({
               <button
                 className="plan-btn"
                 style={{ '--hover-bg': plan.color } as any}
-                onClick={() => handleSubscribe(plan.id, plan.name, plan.price)}
+                onClick={() => handleSubscribe(plan.id)}
                 disabled={loading === plan.id}
               >
                 {loading === plan.id ? '⏳ Procesando...' : `Suscribirme por $${plan.price}/mes`}

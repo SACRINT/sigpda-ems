@@ -9,7 +9,7 @@
  * - Estructuración de los 5 Momentos Oficiales
  */
 
-import { parsePmcStatistics, type ParsePmcResult } from './pmc-statistics-parser';
+import { parsePmcStatisticsFromWorkbook, type ParsePmcResult } from './pmc-statistics-parser';
 import type {
   CartografiaPlantelItem,
   CartografiaMomento1Conocer,
@@ -44,10 +44,13 @@ export async function parseCartografiaMatriz(
   error?: string;
 }> {
   try {
-    const statsResult: ParsePmcResult = parsePmcStatistics(input as Parameters<typeof parsePmcStatistics>[0], {
-      zonaNumero: options?.zonaNumero || '000',
-      cicloEscolar: options?.cicloEscolar || '2026-2027',
-    });
+    const statsResult: ParsePmcResult = await parsePmcStatisticsFromWorkbook(
+      input as Parameters<typeof parsePmcStatisticsFromWorkbook>[0],
+      {
+        zonaNumero: options?.zonaNumero || '000',
+        cicloEscolar: options?.cicloEscolar || '2026-2027',
+      }
+    );
 
     if (!statsResult.success || statsResult.allPlanteles.length === 0) {
       return {

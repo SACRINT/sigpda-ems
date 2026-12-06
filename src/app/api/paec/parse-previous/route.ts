@@ -20,6 +20,7 @@ import {
   paecOrchestrator,
   PaecOrchestratorError,
 } from '@/lib/paec/orchestrator';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import {
   withTimeoutBudget,
   correctiveRetry,
@@ -41,6 +42,14 @@ export async function POST(request: NextRequest) {
     if (!teacher) {
       return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
     }
+    if (teacher.is_blocked || session.user.is_blocked) {
+      return NextResponse.json({ error: 'Cuenta bloqueada' }, { status: 403 });
+    }
+
+    const rateLimited = await enforceRateLimit(request, 'parse_heavy', {
+      userIdentifier: String(teacher.id),
+    });
+    if (rateLimited) return rateLimited;
 
     const formData = await request.formData();
     const file = (formData.get('file') as File) || (formData.get('pdf') as File);
