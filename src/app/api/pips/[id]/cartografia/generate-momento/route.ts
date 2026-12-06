@@ -68,12 +68,19 @@ export async function POST(req: NextRequest, { params }: RouteCtx) {
 
     if (isFeatureEnabled('CARTOGRAFIA_ORCHESTRATOR_V2')) {
       try {
-        const orchResult = await cartografiaContextProvider.generateMomento({
-          projectId: id,
-          teacherId: teacher.id,
-          teacher,
-          momento: momento as CartografiaMomentoKey,
-        });
+        const orchResult =
+          momento === 'memoria'
+            ? await cartografiaContextProvider.generatePedagogicalMemory({
+                projectId: id,
+                teacherId: teacher.id,
+                teacher,
+              })
+            : await cartografiaContextProvider.generateMomento({
+                projectId: id,
+                teacherId: teacher.id,
+                teacher,
+                momento: momento as CartografiaMomentoKey,
+              });
         await logActivity({
           teacherEmail: teacher.email,
           action: 'generate_cartografia_momento',
