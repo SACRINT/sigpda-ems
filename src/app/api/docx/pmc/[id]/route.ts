@@ -18,6 +18,8 @@ import {
   serveUnifiedExportResponse,
 } from '@/lib/document-render';
 import { logger } from '@/lib/logger';
+import { isFeatureEnabled } from '@/lib/platform/feature-flags';
+import { pmcOrchestrator, PmcOrchestratorError } from '@/lib/pmc/orchestrator';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
@@ -74,35 +76,53 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     if (isMaestro) {
       logger.info(`[PMC DOCX Maestro] Iniciando generación de documento maestro para proyecto ${id}`);
 
-      // Contrato C2: si !diagnostico_generado || !plan_accion -> 422 PROYECTO_INCOMPLETO_BORRADOR
-      const rejection = resolveMaestroRejection(project);
-      if (rejection.rejected) {
-        logger.warn(`[PMC DOCX Maestro] Export rejected: proyecto incompleto borrador para ${id}`);
-        return NextResponse.json(rejection.body, { status: rejection.status });
+      let buffer: Buffer;
+      if (isFeatureEnabled('PMC_ORCHESTRATOR_V2')) {
+        try {
+          buffer = await pmcOrchestrator.renderDOCX(project as unknown as PmcProject, {
+            teacherId: teacher.id,
+            teacher,
+            maestro: true,
+            enforceSemanticQa: false,
+          });
+        } catch (orchErr) {
+          if (orchErr instanceof PmcOrchestratorError) {
+            const details = (orchErr as PmcOrchestratorError & { details?: Record<string, unknown> }).details;
+            return NextResponse.json(details ?? { error: orchErr.message }, { status: orchErr.status });
+          }
+          throw orchErr;
+        }
+      } else {
+        // Contrato C2: si !diagnostico_generado || !plan_accion -> 422 PROYECTO_INCOMPLETO_BORRADOR
+        const rejection = resolveMaestroRejection(project);
+        if (rejection.rejected) {
+          logger.warn(`[PMC DOCX Maestro] Export rejected: proyecto incompleto borrador para ${id}`);
+          return NextResponse.json(rejection.body, { status: rejection.status });
+        }
+
+        // C3: Consultar metas de la base de datos para Capítulo 2
+        let catalogoMetasRows: PmcCatalogoMetaItem[] = [];
+        try {
+          const rows = await db`
+            SELECT id, nombre, categoria, subcategoria, articulos, vigencia, aplicabilidad_nivel, aplicabilidad_justificacion, evidencia, orden_display
+            FROM pmc_catalogo_metas
+            WHERE vigencia = TRUE
+            ORDER BY orden_display ASC
+          `;
+          catalogoMetasRows = rows as unknown as PmcCatalogoMetaItem[];
+        } catch (error) {
+          logger.warn('[PMC DOCX Maestro] Error consultando catalogo de metas:', error);
+          catalogoMetasRows = [];
+        }
+
+        // H-116: Resolver el personal para el documento maestro garantizando aislamiento de CCT
+        const personalRows = await resolvePersonalForMaestro(db, project, teacher);
+
+        buffer = await generatePmcDocxMaestro(project as unknown as PmcProjectMasterData, {
+          catalogoMetas: catalogoMetasRows,
+          personal: personalRows,
+        });
       }
-
-      // C3: Consultar metas de la base de datos para Capítulo 2
-      let catalogoMetasRows: PmcCatalogoMetaItem[] = [];
-      try {
-        const rows = await db`
-          SELECT id, nombre, categoria, subcategoria, articulos, vigencia, aplicabilidad_nivel, aplicabilidad_justificacion, evidencia, orden_display
-          FROM pmc_catalogo_metas
-          WHERE vigencia = TRUE
-          ORDER BY orden_display ASC
-        `;
-        catalogoMetasRows = rows as unknown as PmcCatalogoMetaItem[];
-      } catch (error) {
-        logger.warn('[PMC DOCX Maestro] Error consultando catalogo de metas:', error);
-        catalogoMetasRows = [];
-      }
-
-      // H-116: Resolver el personal para el documento maestro garantizando aislamiento de CCT
-      const personalRows = await resolvePersonalForMaestro(db, project, teacher);
-
-      const buffer = await generatePmcDocxMaestro(project as unknown as PmcProjectMasterData, {
-        catalogoMetas: catalogoMetasRows,
-        personal: personalRows,
-      });
 
       logger.info(
         `[PMC DOCX Maestro] Documento maestro generado exitosamente para ${id} (${buffer.byteLength} bytes)`
@@ -141,7 +161,13 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       encodeFilename: true,
       buildModel: () => buildPmcDocumentModel(project as PmcProject, { enforceAudit: false }),
       guards: PMC_CONTENT_GUARDS,
-      legacyRender: () => generatePmcDocx(project as PmcProject),
+      legacyRender: () =>
+        isFeatureEnabled('PMC_ORCHESTRATOR_V2')
+          ? pmcOrchestrator.renderDOCX(project as PmcProject, {
+              teacherId: teacher.id,
+              enforceSemanticQa: false,
+            })
+          : generatePmcDocx(project as PmcProject),
       extraHeaders: {
         'X-Quality-Score': String(audit.percentage),
         'X-Quality-Status': audit.overallStatus,
