@@ -11,6 +11,16 @@ export const runtime = 'nodejs';
 const MAX_IMPORT_ROWS = 20000;
 const UNSAFE_URI_SCHEME = /^\s*(?:javascript|data|vbscript):/i;
 
+function isMissingRelationError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  const message = (error as { message?: unknown }).message;
+  return (
+    code === '42P01' ||
+    (typeof message === 'string' && /relation\s+"?official_cct_catalog"?\s+does not exist/i.test(message))
+  );
+}
+
 export interface ParsedOfficialCctRecord {
   cct: string;
   nombre: string;
@@ -301,58 +311,48 @@ export async function POST(req: NextRequest) {
 
     const db = sql();
 
-    // Guards idempotentes alineados con `scripts/migrations/2026-12-security-p1-cct-registry.sql`
-    await db`
-      CREATE TABLE IF NOT EXISTS official_cct_catalog (
-        cct TEXT PRIMARY KEY,
-        nombre TEXT NOT NULL,
-        entidad TEXT NOT NULL DEFAULT 'PUEBLA',
-        municipio TEXT NOT NULL DEFAULT '',
-        localidad TEXT NOT NULL DEFAULT '',
-        zona_escolar TEXT NOT NULL DEFAULT '',
-        subsistema TEXT NOT NULL DEFAULT 'EMS',
-        fuente_url TEXT NOT NULL,
-        confianza TEXT NOT NULL DEFAULT 'alta',
-        imported_by TEXT NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `.catch((err) => {
-      logger.warn('[AdminCctImport] Migration guard official_cct_catalog warning', { error: err });
-    });
-
-    await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS cct_verified BOOLEAN NOT NULL DEFAULT FALSE`.catch(
-      (err) => {
-        logger.warn('[AdminCctImport] Migration guard cct_verified warning', { error: err });
+    // Asume que la migración `scripts/migrations/2026-12-security-p1-cct-registry.sql` ya fue aplicada
+    // (sin DDL en tiempo de request; fallo controlado 503 si la tabla aún no existe).
+    try {
+      for (const rec of valid) {
+        await db`
+          INSERT INTO official_cct_catalog (
+            cct, nombre, entidad, municipio, localidad, zona_escolar,
+            subsistema, fuente_url, confianza, imported_by, updated_at
+          )
+          VALUES (
+            ${rec.cct}, ${rec.nombre}, ${rec.entidad}, ${rec.municipio}, ${rec.localidad},
+            ${rec.zonaEscolar}, ${rec.subsistema}, ${rec.fuenteUrl}, ${rec.confianza},
+            ${adminEmail}, NOW()
+          )
+          ON CONFLICT (cct) DO UPDATE SET
+            nombre = EXCLUDED.nombre,
+            entidad = EXCLUDED.entidad,
+            municipio = EXCLUDED.municipio,
+            localidad = EXCLUDED.localidad,
+            zona_escolar = CASE
+              WHEN EXCLUDED.zona_escolar <> '' THEN EXCLUDED.zona_escolar
+              ELSE official_cct_catalog.zona_escolar
+            END,
+            subsistema = EXCLUDED.subsistema,
+            fuente_url = EXCLUDED.fuente_url,
+            confianza = EXCLUDED.confianza,
+            imported_by = EXCLUDED.imported_by,
+            updated_at = NOW()
+        `;
       }
-    );
-
-    for (const rec of valid) {
-      await db`
-        INSERT INTO official_cct_catalog (
-          cct, nombre, entidad, municipio, localidad, zona_escolar,
-          subsistema, fuente_url, confianza, imported_by, updated_at
-        )
-        VALUES (
-          ${rec.cct}, ${rec.nombre}, ${rec.entidad}, ${rec.municipio}, ${rec.localidad},
-          ${rec.zonaEscolar}, ${rec.subsistema}, ${rec.fuenteUrl}, ${rec.confianza},
-          ${adminEmail}, NOW()
-        )
-        ON CONFLICT (cct) DO UPDATE SET
-          nombre = EXCLUDED.nombre,
-          entidad = EXCLUDED.entidad,
-          municipio = EXCLUDED.municipio,
-          localidad = EXCLUDED.localidad,
-          zona_escolar = CASE
-            WHEN EXCLUDED.zona_escolar <> '' THEN EXCLUDED.zona_escolar
-            ELSE official_cct_catalog.zona_escolar
-          END,
-          subsistema = EXCLUDED.subsistema,
-          fuente_url = EXCLUDED.fuente_url,
-          confianza = EXCLUDED.confianza,
-          imported_by = EXCLUDED.imported_by,
-          updated_at = NOW()
-      `;
+    } catch (upsertErr: unknown) {
+      if (isMissingRelationError(upsertErr)) {
+        return NextResponse.json(
+          {
+            error:
+              'La tabla official_cct_catalog aún no está migrada. Aplica scripts/migrations/2026-12-security-p1-cct-registry.sql antes de importar.',
+            code: 'MIGRATION_REQUIRED',
+          },
+          { status: 503 }
+        );
+      }
+      throw upsertErr;
     }
 
     const validCcts = valid.map((r) => r.cct);

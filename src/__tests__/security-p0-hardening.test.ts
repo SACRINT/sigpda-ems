@@ -1110,8 +1110,6 @@ describe('Seguridad P0/P1 — Aceptación Arquitectónica (C-1..C-4, A-1, M-1, M
       mockAuth.mockResolvedValueOnce({ user: { email: 'admin@sigpda.mx' } });
       mockSql
         .mockResolvedValueOnce([{ is_blocked: false }]) // requireAdmin
-        .mockResolvedValueOnce([]) // CREATE TABLE official_cct_catalog
-        .mockResolvedValueOnce([]) // ALTER TABLE teachers
         .mockResolvedValueOnce([]) // INSERT INTO official_cct_catalog
         .mockResolvedValueOnce([{ id: UUID_TARGET }]) // UPDATE teachers auto-promote
         .mockResolvedValueOnce([]); // INSERT activity_log
@@ -1138,11 +1136,36 @@ describe('Seguridad P0/P1 — Aceptación Arquitectónica (C-1..C-4, A-1, M-1, M
       expect(postJson.rejectedCount).toBe(1);
       expect(postJson.promotedTeachersCount).toBe(1);
 
+      // Sin DDL en tiempo de request (CREATE TABLE / ALTER TABLE viven solo en scripts/migrations/)
+      const ddlCall = mockSql.mock.calls.find((c) =>
+        /\b(?:CREATE\s+TABLE|ALTER\s+TABLE)\b/i.test(sqlTextFromCall(c))
+      );
+      expect(ddlCall).toBeUndefined();
+
       const auditCall = mockSql.mock.calls.find((c) =>
         sqlTextFromCall(c).includes('INSERT INTO activity_log')
       );
       expect(auditCall).toBeDefined();
       expect(auditCall).toContain('ADMIN_CCT_CATALOG_IMPORT');
+
+      // Si la migración aún no se aplicó (42P01), degrada de forma controlada con 503 MIGRATION_REQUIRED
+      mockSql.mockClear();
+      mockAuth.mockResolvedValueOnce({ user: { email: 'admin@sigpda.mx' } });
+      mockSql
+        .mockResolvedValueOnce([{ is_blocked: false }]) // requireAdmin
+        .mockRejectedValueOnce(Object.assign(new Error('relation "official_cct_catalog" does not exist'), { code: '42P01' }));
+
+      const missingMigRes = await adminCctsImportPost(
+        new NextRequest('http://localhost/api/admin/ccts/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            records: [{ cct: '21EBH9999X', nombre: 'Plantel Nuevo', fuente_url: 'https://www.gob.mx/sep' }],
+          }),
+        })
+      );
+      expect(missingMigRes.status).toBe(503);
+      expect((await missingMigRes.json()).code).toBe('MIGRATION_REQUIRED');
     });
 
     it('GET /api/supervisor-escuelas/dashboard rechaza supervisorId ajeno a no-admin (403) y permite a admin', async () => {

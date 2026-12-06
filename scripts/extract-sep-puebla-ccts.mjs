@@ -248,7 +248,7 @@ async function main() {
       {
         outPath: OUT_PATH,
         totalPueblaVerified: records.length,
-        uniqueMunicipios: cleanMunicipios.size,
+        uniqueMunicipios: new Set(records.map((r) => r.municipio.toUpperCase().trim())).size,
         allMatchRegex: records.every((r) => CCT_REGEX.test(r.cct)),
         emptyNames: records.filter((r) => !r.nombre).length,
         emptyMunicipios: records.filter((r) => !r.municipio).length,
