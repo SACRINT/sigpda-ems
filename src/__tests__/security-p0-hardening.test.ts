@@ -66,10 +66,10 @@ const mockGetZoneAnalytics = vi.fn(async (zoneId: string) => ({
   totalSchools: 3,
   schools: [],
 }));
-const mockGetZoneTrendData = vi.fn(async () => []);
+const mockGetZoneTrendData = vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []);
 vi.mock('@/lib/analytics/aggregations', () => ({
   getZoneAnalytics: (zoneId: string) => mockGetZoneAnalytics(zoneId),
-  getZoneTrendData: (zoneId: string) => mockGetZoneTrendData(zoneId),
+  getZoneTrendData: (zoneId: string, days?: number) => mockGetZoneTrendData(zoneId, days),
 }));
 
 vi.mock('@/lib/analytics/alert-engine', () => ({
