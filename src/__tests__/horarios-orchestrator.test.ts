@@ -50,6 +50,11 @@ import {
   HorariosOrchestratorError,
 } from '@/lib/horarios/orchestrator';
 import {
+  buildHorarioExcelUint8Array,
+  exportarHorarioExcel,
+  type DatosExportacionHorario,
+} from '@/lib/horarios/exportador';
+import {
   setFeatureFlag,
   resetFeatureFlags,
   isFeatureEnabled,
@@ -143,30 +148,85 @@ describe('HorariosOrchestrator (Fase F — Piloto Nivel 1 & Strangler Fig)', () 
     expect(metricsOn.flags).toEqual({ HORARIOS_ORCHESTRATOR_V2: true });
   });
 
-  it('4. Política B-001 (Zero Silent Stubs): Métodos no migrados lanzan 501 NOT_IMPLEMENTED ruidosamente', async () => {
+  it('4. Contrato N1 completo en HorariosOrchestrator: generateFullSchedule(), exportScheduleExcel(), exportSchedulePdf() y validateTeacherAvailability() sin 501', async () => {
+    // 4a. Validación defensiva (400) cuando faltan parámetros obligatorios
     await expect(horariosOrchestrator.generateFullSchedule()).rejects.toBeInstanceOf(HorariosOrchestratorError);
-    await expect(horariosOrchestrator.generateFullSchedule()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
-    });
+    await expect(horariosOrchestrator.generateFullSchedule()).rejects.toMatchObject({ status: 400 });
+    await expect(horariosOrchestrator.exportScheduleExcel()).rejects.toMatchObject({ status: 400 });
+    await expect(horariosOrchestrator.exportSchedulePdf()).rejects.toMatchObject({ status: 400 });
+    await expect(horariosOrchestrator.validateTeacherAvailability()).rejects.toMatchObject({ status: 400 });
 
-    await expect(horariosOrchestrator.exportScheduleExcel()).rejects.toBeInstanceOf(HorariosOrchestratorError);
-    await expect(horariosOrchestrator.exportScheduleExcel()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
-    });
+    // 4b. generateFullSchedule() invoca el solver CSP y retorna celdas + métricas + availabilityCheck
+    vi.mocked(resolverHorario).mockReturnValueOnce({
+      exito: true,
+      celdas: [
+        { diaSemana: 1, periodo: 1, grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1', aulaId: 'aula-1' },
+        { diaSemana: 1, periodo: 2, grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1', aulaId: 'aula-1' },
+      ],
+      conflictos: [],
+      metricas: {
+        totalClasesProgramadas: 2,
+        totalClasesRequeridas: 2,
+        huecosDocentes: 0,
+        huecosGrupos: 0,
+        diasAisladosDocentes: 0,
+        materiasSinDispersion: 1,
+        bloquesDoblesExitosos: 1,
+        softScore: 99,
+        tiempoEjecucionMs: 12,
+      },
+    } as never);
 
-    await expect(horariosOrchestrator.exportSchedulePdf()).rejects.toBeInstanceOf(HorariosOrchestratorError);
-    await expect(horariosOrchestrator.exportSchedulePdf()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
+    const genRes = await horariosOrchestrator.generateFullSchedule({
+      diasLectivos: 5,
+      horasPorDia: 6,
+      grupos: mockSchedule.grupos,
+      docentes: mockSchedule.docentes,
+      aulas: mockSchedule.aulas,
+      cargas: mockSchedule.cargas,
     });
+    expect(genRes.ok).toBe(true);
+    expect((genRes.celdas as unknown[]).length).toBe(2);
+    expect((genRes.availabilityCheck as { valid: boolean }).valid).toBe(true);
 
-    await expect(horariosOrchestrator.validateTeacherAvailability()).rejects.toBeInstanceOf(HorariosOrchestratorError);
-    await expect(horariosOrchestrator.validateTeacherAvailability()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
+    // 4c. exportScheduleExcel() genera Buffer XLSX real (cabecera ZIP PK) desde horario por ID
+    const xlsxBuf = await horariosOrchestrator.exportScheduleExcel('sch-test-001', {
+      teacherId: mockTeacher.id,
+      tipoVista: 'GRUPO',
     });
+    expect(Buffer.isBuffer(xlsxBuf)).toBe(true);
+    expect(xlsxBuf.subarray(0, 2).toString()).toBe('PK');
+    expect(xlsxBuf.byteLength).toBeGreaterThan(2000);
+
+    // 4d. exportSchedulePdf() / renderSchedulePdf() genera Buffer PDF real (%PDF)
+    const pdfBuf = await horariosOrchestrator.exportSchedulePdf('sch-test-001', {
+      teacherId: mockTeacher.id,
+      tipoVista: 'DOCENTE',
+    });
+    expect(Buffer.isBuffer(pdfBuf)).toBe(true);
+    expect(pdfBuf.subarray(0, 4).toString()).toBe('%PDF');
+    expect(pdfBuf.byteLength).toBeGreaterThan(1500);
+
+    // 4e. validateTeacherAvailability() detecta empalmes docentes, día indisponible y exceso diario
+    const valRes = await horariosOrchestrator.validateTeacherAvailability({
+      diasLectivos: 5,
+      horasPorDia: 6,
+      docentes: [
+        { id: 'd1', nombre: 'Prof. Juan Pérez', horasMaxDia: 2, diasIndisponibles: [3] },
+      ],
+      cargas: [
+        { grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1', horasSemanales: 4 },
+      ],
+      celdas: [
+        { diaSemana: 1, periodo: 1, grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1' },
+        { diaSemana: 1, periodo: 1, grupoId: 'g2', docenteId: 'd1', asignaturaId: 'asig2' }, // DOUBLE_BOOKED_TEACHER
+        { diaSemana: 3, periodo: 2, grupoId: 'g1', docenteId: 'd1', asignaturaId: 'asig1' }, // UNAVAILABLE_DAY
+      ],
+    });
+    expect(valRes.valid).toBe(false);
+    expect(valRes.conflicts.some((c) => c.code === 'DOUBLE_BOOKED_TEACHER')).toBe(true);
+    expect(valRes.conflicts.some((c) => c.code === 'UNAVAILABLE_DAY')).toBe(true);
+    expect(valRes.teacherSummary[0].hasConflict).toBe(true);
   });
 
   it('5. optimizeSchedule ejecuta optimización pedagógica con IA y actualiza el horario', async () => {
@@ -305,5 +365,74 @@ describe('HorariosOrchestrator (Fase F — Piloto Nivel 1 & Strangler Fig)', () 
 
     // Hash criptográfico de referencia sellado en Fases B..E
     expect(hash).toBe('d030d785788c2b41a13abb83fa0e24b46f1ebd4cc82cfaf6b1cb8c852cf5a653');
+  });
+
+  it('11. Regresión navegador (sin globalThis.Buffer): exportarHorarioExcel y buildHorarioExcelUint8Array generan .xlsx sin ReferenceError', async () => {
+    const { createRequire } = await import('node:module');
+    const localRequire = createRequire(import.meta.url);
+    const BrowserExcelJS = localRequire('exceljs/dist/exceljs.min.js') as typeof import('exceljs');
+
+    const sampleExport: DatosExportacionHorario = {
+      nombreEscuela: 'Bachillerato General Héroes de la Patria',
+      cct: '21EBH0200X',
+      zonaEscolar: '086',
+      cicloEscolar: '2026-2027',
+      tipoVista: 'GRUPO',
+      tituloTabla: 'Horario 1-A',
+      dias: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+      periodos: ['Hora 1', 'Hora 2'],
+      filas: [
+        {
+          encabezado: 'GRUPO 1-A',
+          celdas: {
+            '1_1': { materia: 'Pensamiento Matemático I', docente: 'Juan Pérez', aula: 'Salón 1' },
+          },
+        },
+      ],
+    };
+
+    const originalBuffer = globalThis.Buffer;
+    const originalDocument = globalThis.document;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+
+    const clickSpy = vi.fn();
+    let capturedBlob: Blob | null = null;
+
+    try {
+      (globalThis as unknown as { Buffer: undefined }).Buffer = undefined;
+
+      // 1. Uint8Array puro con el bundle browser oficial de exceljs sin Buffer global
+      const bytes = await buildHorarioExcelUint8Array(sampleExport, {
+        createWorkbook: () => new BrowserExcelJS.Workbook(),
+      });
+      expect(bytes).toBeInstanceOf(Uint8Array);
+      expect(bytes[0]).toBe(0x50); // 'P'
+      expect(bytes[1]).toBe(0x4b); // 'K'
+      expect(bytes.byteLength).toBeGreaterThan(2000);
+
+      // 2. Ruta cliente exportarHorarioExcel sin Buffer global
+      URL.createObjectURL = vi.fn((blob: Blob) => {
+        capturedBlob = blob;
+        return 'blob:mock-horario-xlsx';
+      }) as typeof URL.createObjectURL;
+      URL.revokeObjectURL = vi.fn();
+      (globalThis as unknown as { document: unknown }).document = {
+        createElement: () => ({ href: '', download: '', click: clickSpy }),
+      };
+
+      await exportarHorarioExcel(sampleExport, {
+        createWorkbook: () => new BrowserExcelJS.Workbook(),
+      });
+
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      expect((capturedBlob as unknown as Blob).size).toBeGreaterThan(2000);
+    } finally {
+      (globalThis as unknown as { Buffer: typeof Buffer }).Buffer = originalBuffer;
+      (globalThis as unknown as { document: typeof document }).document = originalDocument;
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
   });
 });

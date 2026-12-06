@@ -41,7 +41,29 @@ import {
   cleanPmcPlaceholders,
   type PmcExtractionCoverage,
 } from '@/lib/pmc/plan-element-normalizer';
+import { sql } from '@/lib/db';
 import { extractPmcPreviousWithPartitioning } from './pmc-partitioner';
+import {
+  executePmcStepGeneration,
+  resolvePmcStepType,
+  type PmcStepType,
+} from './step-generator';
+import {
+  buildPaecDiagnosticParts,
+  countPlantelFields,
+  getPaecIngestionSummary,
+  mergePaecIntoDiagnostic,
+  type PaecIngestionSummary,
+} from './paec-diagnostic-fusion';
+import { generatePmcDocx, type PmcProject as PmcDocxProject } from '@/lib/pmc-docx-generator';
+import {
+  generatePmcDocxMaestro,
+  resolveMaestroRejection,
+  resolvePersonalForMaestro,
+  type PmcProjectMasterData,
+  type PmcCatalogoMetaItem,
+} from '@/lib/pmc-docx-maestro-builder';
+import { auditPmcProject, type PmcProjectLike } from '@/lib/qa/paec-pmc-semantic-qa';
 
 export type PmcDocumentType = 'f11' | '911' | 'previous';
 
@@ -86,6 +108,52 @@ export {
   correctiveRetry,
 };
 
+export interface PmcGenerateOptions {
+  teacherId: string;
+  teacherEmail?: string;
+  isAdmin?: boolean;
+  isPremium?: boolean;
+  project?: Record<string, unknown>;
+}
+
+export interface PmcGenerateResult {
+  success: boolean;
+  projectId: string;
+  step: PmcStepType;
+  data?: unknown;
+  diagnostico_generado?: unknown;
+  plan_accion?: unknown;
+  quality_audit?: unknown;
+  warning?: string;
+  project?: unknown;
+}
+
+export interface PmcImportPaecOptions {
+  teacherId?: string;
+  pmcProjectId?: string;
+  existingDiagnostic?: string;
+}
+
+export interface PmcImportPaecResult {
+  success: true;
+  paecId: string;
+  projectName: string;
+  school: Record<string, unknown>;
+  community: Record<string, unknown>;
+  diagnosticParts: string[];
+  mergedDiagnostic: string;
+  summary: PaecIngestionSummary;
+  persistedToPmcId?: string;
+  [key: string]: unknown;
+}
+
+export interface PmcRenderDocxOptions {
+  teacherId?: string;
+  teacher?: { id?: string; email?: string | null; school_cct?: string | null; [key: string]: unknown };
+  maestro?: boolean;
+  enforceSemanticQa?: boolean;
+}
+
 export interface IPmcOrchestrator extends IProgramSystem {
   ingestDocument(
     type: PmcDocumentType,
@@ -93,9 +161,19 @@ export interface IPmcOrchestrator extends IProgramSystem {
     options: PmcIngestOptions
   ): Promise<PmcExtractionSuccess>;
 
-  generate(projectId: string, step?: number): Promise<{ success: boolean; projectId: string }>;
-  importPaec(paecId: string): Promise<Record<string, unknown>>;
-  renderDOCX(projectId: string): Promise<Buffer>;
+  generate(
+    projectId: string,
+    step?: PmcStepType | number,
+    options?: PmcGenerateOptions
+  ): Promise<PmcGenerateResult>;
+  importPaec(
+    paecId: string,
+    options?: PmcImportPaecOptions
+  ): Promise<PmcImportPaecResult>;
+  renderDOCX(
+    projectIdOrProject: string | PmcDocxProject,
+    options?: PmcRenderDocxOptions
+  ): Promise<Buffer>;
 }
 
 export class PmcOrchestrator implements IPmcOrchestrator {
@@ -571,7 +649,6 @@ export class PmcOrchestrator implements IPmcOrchestrator {
           })
         );
 
-        const actividadesExtraidas = normalizedElementosPlan.filter((e) => e.tipo === 'actividad').length;
         const totalExtraidos = normalizedElementosPlan.length;
         const coverage = calculatePmcCoverage(
           parsed.data.totales_detectados,
@@ -621,23 +698,319 @@ export class PmcOrchestrator implements IPmcOrchestrator {
 
   /**
    * Generación de fases o pasos del PMC (Contrato N1).
+   * Delega en executePmcStepGeneration preservando guardas normativas, áreas obligatorias 5.1 y BD.
    */
-  public async generate(): Promise<{ success: boolean; projectId: string }> {
-    throw new PmcOrchestratorError('Método generate() no implementado en la fase actual del orquestador PMC.', 501);
+  public async generate(
+    projectId: string,
+    step?: PmcStepType | number,
+    options?: PmcGenerateOptions
+  ): Promise<PmcGenerateResult> {
+    if (!projectId || typeof projectId !== 'string' || !projectId.trim()) {
+      throw new PmcOrchestratorError('El parámetro projectId es obligatorio para generar una fase del PMC.', 400);
+    }
+
+    const resolvedStep = resolvePmcStepType(step);
+    if (!resolvedStep) {
+      throw new PmcOrchestratorError(
+        "El paso debe ser 'normativa' (1), 'diagnostico' (2) o 'plan_accion' (3).",
+        400
+      );
+    }
+
+    if (!options?.teacherId || !options.teacherId.trim()) {
+      throw new PmcOrchestratorError(
+        'Se requiere teacherId para autorizar y ejecutar la generación del PMC.',
+        400
+      );
+    }
+
+    try {
+      const result = await withTimeoutBudget(
+        executePmcStepGeneration({
+          projectId: projectId.trim(),
+          step: resolvedStep,
+          teacherId: options.teacherId.trim(),
+          teacherEmail: options.teacherEmail,
+          isAdmin: options.isAdmin,
+          isPremium: options.isPremium,
+          project: options.project,
+        }),
+        115000
+      );
+
+      if (!result.ok) {
+        const msg = typeof result.body?.error === 'string'
+          ? result.body.error
+          : 'No se pudo completar la generación del paso PMC.';
+        const err = new PmcOrchestratorError(msg, result.status);
+        (err as PmcOrchestratorError & { details?: Record<string, unknown> }).details = result.body;
+        throw err;
+      }
+
+      return {
+        ...(result.payload as Omit<PmcGenerateResult, 'projectId' | 'step' | 'success'>),
+        success: true,
+        projectId: projectId.trim(),
+        step: resolvedStep,
+      };
+    } catch (err: unknown) {
+      if (err instanceof PmcOrchestratorError) throw err;
+      if (isUpstreamAIError(err)) {
+        throw new PmcOrchestratorError(AI_OUTAGE_USER_MESSAGE, 503);
+      }
+      const message = err instanceof Error ? err.message : 'Error al generar fase del PMC';
+      throw new PmcOrchestratorError(message, 500);
+    }
   }
 
   /**
    * Importación de contexto territorial y proyectos PAEC hacia PMC (Contrato N1).
+   * Fusiona campos comunitarios y del plantel vía paec-diagnostic-fusion.ts y opcionalmente persiste en PMC.
    */
-  public async importPaec(): Promise<Record<string, unknown>> {
-    throw new PmcOrchestratorError('Método importPaec() no implementado en la fase actual del orquestador PMC.', 501);
+  public async importPaec(
+    paecId: string,
+    options?: PmcImportPaecOptions
+  ): Promise<PmcImportPaecResult> {
+    if (!paecId || typeof paecId !== 'string' || !paecId.trim()) {
+      throw new PmcOrchestratorError('El parámetro paecId es obligatorio para importar contexto PAEC.', 400);
+    }
+
+    const cleanPaecId = paecId.trim();
+    const db = sql();
+    const rows = options?.teacherId
+      ? await db`
+          SELECT id, teacher_id, project_name, problem_statement, school_context, community_context
+          FROM paec_projects
+          WHERE id = ${cleanPaecId}
+            AND teacher_id = ${options.teacherId}
+          LIMIT 1
+        `
+      : await db`
+          SELECT id, teacher_id, project_name, problem_statement, school_context, community_context
+          FROM paec_projects
+          WHERE id = ${cleanPaecId}
+          LIMIT 1
+        `;
+
+    const paecRow = rows?.[0] as Record<string, unknown> | undefined;
+    if (!paecRow) {
+      throw new PmcOrchestratorError(`Proyecto PAEC ${cleanPaecId} no encontrado.`, 404);
+    }
+
+    const parseObj = (val: unknown): Record<string, unknown> => {
+      if (!val) return {};
+      if (typeof val === 'object') return val as Record<string, unknown>;
+      try {
+        return JSON.parse(String(val)) as Record<string, unknown>;
+      } catch {
+        return {};
+      }
+    };
+
+    const school = parseObj(paecRow.school_context);
+    const community = parseObj(paecRow.community_context);
+    const projectName = String(paecRow.project_name || 'PAEC');
+    const problemStatement =
+      typeof paecRow.problem_statement === 'string' ? paecRow.problem_statement : null;
+
+    const diagnosticParts = buildPaecDiagnosticParts(
+      {
+        context: typeof community.context === 'string' ? community.context : null,
+        location: typeof community.location === 'string' ? community.location : null,
+        problematics: typeof community.problematics === 'string' ? community.problematics : null,
+        economicActivities:
+          typeof community.economicActivities === 'string' ? community.economicActivities : null,
+      },
+      { projectName, problemStatement }
+    );
+
+    const plantelCount = countPlantelFields({
+      schoolName: typeof school.schoolName === 'string' ? school.schoolName : null,
+      cct: typeof school.cct === 'string' ? school.cct : null,
+      directorName: typeof school.directorName === 'string' ? school.directorName : null,
+      supervisorName: typeof school.supervisorName === 'string' ? school.supervisorName : null,
+      schoolZone: typeof school.schoolZone === 'string' ? school.schoolZone : null,
+      municipality: typeof school.municipality === 'string' ? school.municipality : null,
+      locality: typeof school.locality === 'string' ? school.locality : null,
+    });
+
+    const summary = getPaecIngestionSummary(diagnosticParts.length, plantelCount);
+    const paecCombinedText = diagnosticParts.join('\n');
+
+    let baseDiagnostic = options?.existingDiagnostic ?? '';
+    let persistedToPmcId: string | undefined;
+
+    if (options?.pmcProjectId && options?.teacherId) {
+      const pmcRows = await db`
+        SELECT id, diagnostico_comunidad
+        FROM pmc_projects
+        WHERE id = ${options.pmcProjectId}
+          AND teacher_id = ${options.teacherId}
+        LIMIT 1
+      `;
+      const pmcRow = pmcRows?.[0] as { id: string; diagnostico_comunidad?: string | null } | undefined;
+      if (!pmcRow) {
+        throw new PmcOrchestratorError(
+          `Proyecto PMC destino ${options.pmcProjectId} no encontrado.`,
+          404
+        );
+      }
+      if (!baseDiagnostic && typeof pmcRow.diagnostico_comunidad === 'string') {
+        baseDiagnostic = pmcRow.diagnostico_comunidad;
+      }
+      const merged = paecCombinedText
+        ? mergePaecIntoDiagnostic(baseDiagnostic, paecCombinedText)
+        : baseDiagnostic;
+
+      if (paecCombinedText) {
+        await db`
+          UPDATE pmc_projects
+          SET diagnostico_comunidad = ${merged},
+              updated_at = NOW()
+          WHERE id = ${options.pmcProjectId}
+            AND teacher_id = ${options.teacherId}
+        `;
+      }
+      persistedToPmcId = pmcRow.id;
+
+      return {
+        success: true,
+        paecId: cleanPaecId,
+        projectName,
+        school,
+        community,
+        diagnosticParts,
+        mergedDiagnostic: merged,
+        summary,
+        persistedToPmcId,
+      };
+    }
+
+    const mergedDiagnostic = paecCombinedText
+      ? mergePaecIntoDiagnostic(baseDiagnostic, paecCombinedText)
+      : baseDiagnostic;
+
+    return {
+      success: true,
+      paecId: cleanPaecId,
+      projectName,
+      school,
+      community,
+      diagnosticParts,
+      mergedDiagnostic,
+      summary,
+    };
   }
 
   /**
    * Genera el archivo DOCX institucional del PMC (Contrato N1).
+   * Soporta ID en BD (con aislamiento por teacherId) o instancia directa PmcProject,
+   * tanto en formato oficial estándar como Documento Maestro 5.2.
    */
-  public async renderDOCX(): Promise<Buffer> {
-    throw new PmcOrchestratorError('Método renderDOCX() no implementado en la fase actual del orquestador PMC.', 501);
+  public async renderDOCX(
+    projectIdOrProject: string | PmcDocxProject,
+    options?: PmcRenderDocxOptions
+  ): Promise<Buffer> {
+    if (!projectIdOrProject) {
+      throw new PmcOrchestratorError(
+        'Se requiere un projectId o un proyecto PMC válido para renderizar el DOCX.',
+        400
+      );
+    }
+
+    let project: Record<string, unknown> | undefined;
+    if (typeof projectIdOrProject === 'string') {
+      const cleanId = projectIdOrProject.trim();
+      if (!cleanId) {
+        throw new PmcOrchestratorError('El parámetro projectId no puede estar vacío.', 400);
+      }
+      const db = sql();
+      const rows = options?.teacherId
+        ? await db`
+            SELECT *
+            FROM pmc_projects
+            WHERE id = ${cleanId}
+              AND teacher_id = ${options.teacherId}
+            LIMIT 1
+          `
+        : await db`
+            SELECT *
+            FROM pmc_projects
+            WHERE id = ${cleanId}
+            LIMIT 1
+          `;
+      project = rows?.[0] as Record<string, unknown> | undefined;
+      if (!project) {
+        throw new PmcOrchestratorError(`Proyecto PMC ${cleanId} no encontrado.`, 404);
+      }
+    } else if (typeof projectIdOrProject === 'object') {
+      project = projectIdOrProject as unknown as Record<string, unknown>;
+    }
+
+    if (!project) {
+      throw new PmcOrchestratorError('Estructura de proyecto PMC inválida.', 400);
+    }
+
+    if (options?.enforceSemanticQa !== false) {
+      const semanticQa = auditPmcProject(project as unknown as PmcProjectLike, { strict: false });
+      if (!semanticQa.passed) {
+        const err = new PmcOrchestratorError(
+          'El PMC presenta errores críticos que bloquean la descarga oficial.',
+          422
+        );
+        (err as PmcOrchestratorError & { details?: Record<string, unknown> }).details = {
+          code: 'PMC_SEMANTIC_QA_FAILED',
+          fails: semanticQa.fails,
+          warns: semanticQa.warns,
+        };
+        throw err;
+      }
+    }
+
+    if (options?.maestro) {
+      const rejection = resolveMaestroRejection(project);
+      if (rejection.rejected) {
+        const err = new PmcOrchestratorError(
+          String((rejection.body as { error?: string }).error || 'Proyecto PMC incompleto para versión Maestro.'),
+          rejection.status
+        );
+        (err as PmcOrchestratorError & { details?: Record<string, unknown> }).details =
+          rejection.body as unknown as Record<string, unknown>;
+        throw err;
+      }
+
+      const db = sql();
+      let catalogoMetasRows: PmcCatalogoMetaItem[] = [];
+      try {
+        const rows = await db`
+          SELECT id, nombre, categoria, subcategoria, articulos, vigencia, aplicabilidad_nivel, aplicabilidad_justificacion, evidencia, orden_display
+          FROM pmc_catalogo_metas
+          WHERE vigencia = TRUE
+          ORDER BY orden_display ASC
+        `;
+        catalogoMetasRows = rows as unknown as PmcCatalogoMetaItem[];
+      } catch (error) {
+        logger.warn('[pmc-orchestrator:renderDOCX] Error consultando catálogo de metas:', error);
+        catalogoMetasRows = [];
+      }
+
+      const teacherForMaestro = options.teacher ?? {
+        id: options.teacherId || String(project.teacher_id || ''),
+      };
+      const personalRows = await resolvePersonalForMaestro(db, project, teacherForMaestro);
+      return generatePmcDocxMaestro(project as unknown as PmcProjectMasterData, {
+        catalogoMetas: catalogoMetasRows,
+        personal: personalRows,
+      });
+    }
+
+    try {
+      return await generatePmcDocx(project as unknown as PmcDocxProject);
+    } catch (err) {
+      if (err instanceof PmcOrchestratorError) throw err;
+      const msg = err instanceof Error ? err.message : 'Error al renderizar DOCX del PMC';
+      throw new PmcOrchestratorError(msg, 500);
+    }
   }
 
   /**

@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { getTeacherByEmail, getPaecProjectById, mapRawPaecProject } from '@/lib/db';
 import { calculateGlobalPaecScore, formatAuditReport } from '@/lib/paec-quality-gate';
-import type { PaecProject } from '@/types/paec';
+import { isFeatureEnabled } from '@/lib/platform/feature-flags';
+import { paecOrchestrator, PaecOrchestratorError } from '@/lib/paec/orchestrator';
 
 import { logger } from '@/lib/logger';
 export const runtime = 'nodejs';
@@ -23,6 +24,19 @@ export async function GET(
     }
 
     const { id } = await params;
+
+    if (isFeatureEnabled('PAEC_ORCHESTRATOR_V2')) {
+      try {
+        const result = await paecOrchestrator.auditProject(id, { teacherId: teacher.id });
+        return NextResponse.json(result);
+      } catch (orchErr) {
+        if (orchErr instanceof PaecOrchestratorError) {
+          return NextResponse.json({ error: orchErr.message }, { status: orchErr.status });
+        }
+        throw orchErr;
+      }
+    }
+
     const rawProject = await getPaecProjectById(id, teacher.id);
     if (!rawProject) {
       return NextResponse.json({ error: 'Proyecto no encontrado' }, { status: 404 });

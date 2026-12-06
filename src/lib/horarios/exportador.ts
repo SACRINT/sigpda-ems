@@ -86,7 +86,7 @@ export function getHashColor(texto: string): string {
 // =========================================================================
 // 1. EXPORTACIÓN A PDF OFICIAL FORMAL (Landscape Carta / Letter Anti-Colisión)
 // =========================================================================
-export function exportarHorarioPDF(datos: DatosExportacionHorario) {
+export function buildHorarioPdfDocument(datos: DatosExportacionHorario): jsPDF {
   // Tamaño Carta Horizontal: 279.4 mm x 215.9 mm (Estándar México)
   const doc = new jsPDF({
     orientation: "landscape",
@@ -349,6 +349,24 @@ export function exportarHorarioPDF(datos: DatosExportacionHorario) {
     );
   });
 
+  return doc;
+}
+
+export function buildHorarioPdfUint8Array(datos: DatosExportacionHorario): Uint8Array {
+  const doc = buildHorarioPdfDocument(datos);
+  return new Uint8Array(doc.output("arraybuffer"));
+}
+
+export function buildHorarioPdfBuffer(datos: DatosExportacionHorario): Buffer {
+  const bytes = buildHorarioPdfUint8Array(datos);
+  if (typeof Buffer !== "undefined" && typeof Buffer.from === "function") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+  return bytes as unknown as Buffer;
+}
+
+export function exportarHorarioPDF(datos: DatosExportacionHorario) {
+  const doc = buildHorarioPdfDocument(datos);
   const fileName = `Horario_Oficial_${datos.cct}_${datos.tipoVista}.pdf`;
   doc.save(fileName);
 }
@@ -672,14 +690,33 @@ export async function exportarHorarioDOCX(datos: DatosExportacionHorario) {
 // =========================================================================
 // 3. EXPORTACIÓN A EXCEL (.XLSX) — ExcelJS con formato condicional y membrete dinámico
 // =========================================================================
-export async function exportarHorarioExcel(datos: DatosExportacionHorario) {
-  const wb = new ExcelJS.Workbook();
+export interface BuildHorarioExcelOptions {
+  /** Permite inyectar la fábrica de Workbook (p. ej. bundle browser de exceljs en pruebas). */
+  createWorkbook?: () => ExcelJS.Workbook;
+}
+
+/**
+ * Construye los bytes .xlsx como Uint8Array puro (100% compatible con navegador sin global Buffer).
+ */
+export async function buildHorarioExcelUint8Array(
+  datos: DatosExportacionHorario,
+  options?: BuildHorarioExcelOptions
+): Promise<Uint8Array> {
+  const wb = options?.createWorkbook ? options.createWorkbook() : new ExcelJS.Workbook();
   wb.creator = getRuntimePlatformName();
   wb.created = new Date();
   const zonaTexto = datos.zonaEscolar ? (datos.zonaEscolar.toLowerCase().includes("zona") ? datos.zonaEscolar.toUpperCase() : `ZONA ${datos.zonaEscolar}`) : "ZONA NO REGISTRADA";
+  const usedSheetNames = new Set<string>();
 
   for (const fila of datos.filas) {
-    const sheetName = fila.encabezado.replace(/[\\/?*:[\]]/g, "_").slice(0, 30);
+    const rawBase = fila.encabezado.replace(/[\\/?*:[\]]/g, "_").trim() || "Horario";
+    let sheetName = rawBase.slice(0, 30);
+    let suffix = 2;
+    while (usedSheetNames.has(sheetName.toLowerCase())) {
+      const tag = `_${suffix++}`;
+      sheetName = `${rawBase.slice(0, Math.max(1, 30 - tag.length))}${tag}`;
+    }
+    usedSheetNames.add(sheetName.toLowerCase());
     const ws = wb.addWorksheet(sheetName, {
       views: [{ state: "frozen", ySplit: 6 }]
     });
@@ -797,8 +834,43 @@ export async function exportarHorarioExcel(datos: DatosExportacionHorario) {
     ];
   }
 
-  const buffer = await wb.xlsx.writeBuffer();
-  const blob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const rawBuffer: unknown = await wb.xlsx.writeBuffer();
+  if (rawBuffer instanceof Uint8Array) {
+    return new Uint8Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.byteLength);
+  }
+  return new Uint8Array(rawBuffer as ArrayBuffer);
+}
+
+/**
+ * Constructor server-side que envuelve buildHorarioExcelUint8Array en Buffer de Node.js.
+ * Usar exclusivamente en servidor (HorariosOrchestrator / Route Handlers).
+ */
+export async function buildHorarioExcelBuffer(
+  datos: DatosExportacionHorario,
+  options?: BuildHorarioExcelOptions
+): Promise<Buffer> {
+  const bytes = await buildHorarioExcelUint8Array(datos, options);
+  if (typeof Buffer !== "undefined" && typeof Buffer.from === "function") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+  return bytes as unknown as Buffer;
+}
+
+/**
+ * Exportación cliente en navegador (.xlsx) usando ArrayBuffer/Uint8Array puro sin dependencia de Buffer.
+ */
+export async function exportarHorarioExcel(
+  datos: DatosExportacionHorario,
+  options?: BuildHorarioExcelOptions
+) {
+  const bytes = await buildHorarioExcelUint8Array(datos, options);
+  const arrayBuf = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength
+  ) as ArrayBuffer;
+  const blob = new Blob([arrayBuf], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

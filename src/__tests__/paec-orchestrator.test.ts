@@ -111,18 +111,128 @@ describe('PaecOrchestrator (Fase D — Piloto Nivel 1 & Strangler Fig)', () => {
     expect((metrics.flags as Record<string, boolean>).PAEC_ORCHESTRATOR_V2).toBe(false);
   });
 
-  it('4. Política B-001 (Zero Silent Stubs): métodos no migrados lanzan explícitamente 501 NOT_IMPLEMENTED', async () => {
-    await expect(paecOrchestrator.generateProject()).rejects.toThrow(PaecOrchestratorError);
-    await expect(paecOrchestrator.generateProject()).rejects.toMatchObject({ status: 501 });
+  it('4. Contrato N1 completo en PaecOrchestrator: generateProject(), auditProject(), renderDOCX() y renderPDF() sin 501', async () => {
+    // 4a. Validación defensiva (400) cuando faltan parámetros obligatorios
+    await expect(paecOrchestrator.generateProject()).rejects.toBeInstanceOf(PaecOrchestratorError);
+    await expect(paecOrchestrator.generateProject()).rejects.toMatchObject({
+      name: 'PaecOrchestratorError',
+      status: 400,
+    });
+    await expect(
+      paecOrchestrator.generateProject({ projectId: 'paec-1', teacherId: mockTeacher.id, step: 99 })
+    ).rejects.toMatchObject({ name: 'PaecOrchestratorError', status: 400 });
+    await expect(paecOrchestrator.auditProject()).rejects.toMatchObject({
+      name: 'PaecOrchestratorError',
+      status: 400,
+    });
+    await expect(paecOrchestrator.renderDOCX()).rejects.toMatchObject({
+      name: 'PaecOrchestratorError',
+      status: 400,
+    });
+    await expect(paecOrchestrator.renderPDF()).rejects.toMatchObject({
+      name: 'PaecOrchestratorError',
+      status: 400,
+    });
 
-    await expect(paecOrchestrator.auditProject()).rejects.toThrow(PaecOrchestratorError);
-    await expect(paecOrchestrator.auditProject()).rejects.toMatchObject({ status: 501 });
+    // Proyecto PAEC representativo en memoria para validar auditoría y renderizado real
+    const samplePaec = {
+      id: 'paec-n1-sample',
+      teacherId: mockTeacher.id,
+      projectName: 'Cuidado Comunitario del Agua y Huertos Escolares',
+      problemStatement: 'Escasez de agua potable y baja cultura ambiental en la comunidad.',
+      cycleType: 'A' as const,
+      schoolType: 'general' as const,
+      currentStep: 9,
+      status: 'completed' as const,
+      schoolContext: {
+        schoolName: 'Bachillerato General Héroes de la Patria',
+        cct: '21EBH0200X',
+        schoolZone: '004',
+        municipality: 'Venustiano Carranza',
+        locality: 'Venustiano Carranza',
+        directorName: 'Mtro. Carlos Mendoza',
+      },
+      communityContext: {
+        location: 'Venustiano Carranza, Puebla',
+        context: 'Comunidad semiurbana de la Sierra Norte de Puebla.',
+        problematics: 'Deficiencia en captación pluvial y gestión de residuos.',
+      },
+      fase1Diagnostico: {
+        diagnosticoComunitario: 'Diagnóstico participativo con familias y estudiantes.',
+        foda: {
+          fortalezas: 'Compromiso docente',
+          oportunidades: 'Apoyo municipal',
+          debilidades: 'Infraestructura hídrica limitada',
+          amenazas: 'Sequías estacionales',
+        },
+      },
+      fase2Justificacion: {
+        justificacion: 'Pertinencia socioambiental vinculada al MCCEMS.',
+        objetivoGeneral: 'Implementar estrategias escolares de captación pluvial.',
+        objetivosEspecificos: ['Sensibilizar a la comunidad', 'Instalar prototipo escolar'],
+      },
+      fase2Mapeo: [
+        {
+          semester: 1,
+          uacName: 'Lengua y Comunicación I',
+          component: 'fundamental',
+          topic: 'Texto argumentativo',
+          linking: 'Campaña comunitaria sobre uso responsable del agua.',
+        },
+      ],
+      fase2Cronograma: [{ phase: 'Diagnóstico', weeks: 'Semanas 1-4', activities: 'Encuestas comunitarias' }],
+      fase2DetalleCurricular: [],
+      fase2PlanOperativo: [],
+      fase2Anexos: { instrumentosEvaluacion: ['Rúbrica holística'], evidenciasEsperadas: ['Bitácora hídrica'] },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
 
-    await expect(paecOrchestrator.renderDOCX()).rejects.toThrow(PaecOrchestratorError);
-    await expect(paecOrchestrator.renderDOCX()).rejects.toMatchObject({ status: 501 });
+    // 4b. generateProject() ejecuta el guard real de insumos (needsInput en Paso 1) y reglas de prerequisito (Paso 5 -> 400, jamás 501)
+    const needsInputRes = await paecOrchestrator.generateProject({
+      projectId: 'paec-n1-sample',
+      teacherId: mockTeacher.id,
+      step: 1,
+      project: { id: 'paec-n1-sample', cycle_type: 'A', project_name: '', problem_statement: '', school_context: {}, community_context: {} },
+    });
+    expect(needsInputRes.success).toBe(true);
+    expect(needsInputRes.needsInput).toBe(true);
+    expect(needsInputRes.step).toBe(1);
 
-    await expect(paecOrchestrator.renderPDF()).rejects.toThrow(PaecOrchestratorError);
-    await expect(paecOrchestrator.renderPDF()).rejects.toMatchObject({ status: 501 });
+    await expect(
+      paecOrchestrator.generateProject({
+        projectId: 'paec-n1-sample',
+        teacherId: mockTeacher.id,
+        step: 5,
+        project: { id: 'paec-n1-sample', cycle_type: 'A', fase2_mapeo: [] },
+      })
+    ).rejects.toMatchObject({ name: 'PaecOrchestratorError', status: 400 });
+
+    // 4c. auditProject() ejecuta calculateGlobalPaecScore + formatAuditReport
+    const auditRes = await paecOrchestrator.auditProject(samplePaec as never);
+    expect(auditRes.success).toBe(true);
+    expect(auditRes.projectId).toBe('paec-n1-sample');
+    expect(typeof auditRes.audit.score).toBe('number');
+    expect(auditRes.reportText.length).toBeGreaterThan(20);
+
+    // 4d. renderDOCX() produce Buffer OOXML real (cabecera ZIP PK)
+    const docxBuf = await paecOrchestrator.renderDOCX(samplePaec as never, {
+      teacherName: mockTeacher.name,
+      enforceExportGate: false,
+    });
+    expect(Buffer.isBuffer(docxBuf)).toBe(true);
+    expect(docxBuf.subarray(0, 2).toString()).toBe('PK');
+    expect(docxBuf.byteLength).toBeGreaterThan(2000);
+
+    // 4e. renderPDF() produce Buffer PDF real (cabecera %PDF)
+    const pdfBuf = await paecOrchestrator.renderPDF(samplePaec as never, {
+      teacherName: mockTeacher.name,
+      enforceExportGate: false,
+      logos: {},
+    });
+    expect(Buffer.isBuffer(pdfBuf)).toBe(true);
+    expect(pdfBuf.subarray(0, 4).toString()).toBe('%PDF');
+    expect(pdfBuf.byteLength).toBeGreaterThan(2000);
   });
 
   it('5. ingestPrevious valida longitud mínima y extrae proyecto PAEC con IA', async () => {
