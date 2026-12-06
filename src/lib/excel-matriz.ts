@@ -1,6 +1,10 @@
-import * as XLSX from 'xlsx';
 import { normalizeUnicode } from '@/lib/utils/normalize';
 import { resolveWeeklyHours } from '@/lib/guide-engine/content-budget';
+import {
+  buildExcelBufferSafe,
+  downloadExcelInBrowser,
+  readExcelSheetsSafe,
+} from '@/lib/security/safe-excel';
 
 const DEFAULT_WEEKLY_HOURS = resolveWeeklyHours();
 
@@ -245,18 +249,15 @@ export async function parsearExcelMatriz(
   personalDocente: any[]
 ): Promise<ResultadoParseoMatriz> {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
+  const workbook = await readExcelSheetsSafe(buffer, { filename: file.name });
 
   const cargasResultado: CargaImportada[] = [];
   const gruposDetectadosSet = new Set<string>();
 
   // Recorrer todas las hojas de cálculo del libro
-  for (const sheetName of workbook.SheetNames) {
-    const sheet = workbook.Sheets[sheetName];
-    if (!sheet) continue;
-
-    // Convertir hoja a matriz 2D
-    const data: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+  for (const sheet of workbook.sheets) {
+    // Matriz 2D ya extraída de forma segura vía exceljs
+    const data: unknown[][] = sheet.rows;
     if (!data || data.length === 0) continue;
 
     // Buscar filas de encabezado con columnas de grupos (ej. "1° A", "1A", "2A", "3A", etc.)
@@ -357,14 +358,13 @@ export async function parsearExcelMatriz(
   }
 
   // Si no encontró por estructura de tabla por columnas, intentar formato plano de lista
-  if (cargasResultado.length === 0) {
-    const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-    const rows: any[] = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
+  if (cargasResultado.length === 0 && workbook.sheets[0]) {
+    const rows: Record<string, unknown>[] = workbook.sheets[0].records;
 
     for (const row of rows) {
-      const gNombreRaw = row['Grupo'] || row['GRUPO'] || row['grupo'] || '';
-      const uacRaw = row['Materia'] || row['MATERIA'] || row['Asignatura'] || row['UAC'] || '';
-      const docRaw = row['Docente'] || row['DOCENTE'] || row['Maestro'] || row['Profesor'] || '';
+      const gNombreRaw = String(row['Grupo'] || row['GRUPO'] || row['grupo'] || '');
+      const uacRaw = String(row['Materia'] || row['MATERIA'] || row['Asignatura'] || row['UAC'] || '');
+      const docRaw = String(row['Docente'] || row['DOCENTE'] || row['Maestro'] || row['Profesor'] || '');
 
       if (!gNombreRaw || !uacRaw) continue;
 
@@ -467,22 +467,20 @@ export async function parsearLibroIntegralExcel(
   personalExistente: any[] = []
 ): Promise<ResultadoLibroIntegral> {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
+  const workbook = await readExcelSheetsSafe(buffer, { filename: file.name });
 
   let docentesImportados: DocenteImportado[] = [];
   let tienePersonal = false;
 
   // 1. Buscar y parsear Hoja de Personal
-  const sheetPersonalName = workbook.SheetNames.find(name => {
-    const n = limpiarTexto(name);
-    return n.includes('PERSONAL') || n.includes('DOCENTE') || n.includes('PLANTILLA') || n.includes('PROFESOR');
-  });
-
-  // Si encontramos una hoja explícita de personal o la primera hoja contiene columnas de personal
-  const sheetPersonalTarget = sheetPersonalName ? workbook.Sheets[sheetPersonalName] : (workbook.SheetNames.length === 1 ? workbook.Sheets[workbook.SheetNames[0]] : null);
+  const sheetPersonalTarget =
+    workbook.sheets.find((sheet) => {
+      const n = limpiarTexto(sheet.name);
+      return n.includes('PERSONAL') || n.includes('DOCENTE') || n.includes('PLANTILLA') || n.includes('PROFESOR');
+    }) ?? (workbook.sheets.length === 1 ? workbook.sheets[0] : null);
 
   if (sheetPersonalTarget) {
-    const rawRows: any[] = XLSX.utils.sheet_to_json(sheetPersonalTarget, { defval: '' });
+    const rawRows: Record<string, unknown>[] = sheetPersonalTarget.records;
     for (const row of rawRows) {
       const nombreDirecto = buscarValorColumnaFila(row, ['nombre(s)', 'nombres', 'nombre', 'first name']);
       const paternoDirecto = buscarValorColumnaFila(row, ['apellido paterno', 'primer apellido', 'paterno', 'last name', 'apellido 1']);
@@ -572,18 +570,16 @@ export async function parsearLibroIntegralExcel(
  * Genera y descarga un Libro de Excel Integral (Personal + Matriz por Grupos + Instrucciones)
  * personalizado con los grupos, materias y docentes del plantel
  */
-export function descargarPlantillaIntegralHorarios(
+export async function descargarPlantillaIntegralHorarios(
   grupos: any[],
   periodoActivo: 'A' | 'B',
   getUACsGrupoFn: (grupo: any) => any[],
   docentesDisponibles: any[] = []
 ) {
-  const wb = XLSX.utils.book_new();
-
   // -------------------------------------------------------------
   // HOJA 1: PLANTILLA DE PERSONAL (Docentes, Directivos, Administrativos)
   // -------------------------------------------------------------
-  const filasPersonal: any[][] = [
+  const filasPersonal: unknown[][] = [
     ['Nombre(s)', 'Apellido Paterno', 'Apellido Materno', 'Cargo / Rol', 'Horas Base', 'Correo Electrónico'],
   ];
 
@@ -600,22 +596,11 @@ export function descargarPlantillaIntegralHorarios(
     });
   }
 
-  const wsPersonal = XLSX.utils.aoa_to_sheet(filasPersonal);
-  wsPersonal['!cols'] = [
-    { wch: 22 }, // Nombre
-    { wch: 18 }, // Paterno
-    { wch: 18 }, // Materno
-    { wch: 16 }, // Cargo
-    { wch: 14 }, // Horas
-    { wch: 30 }, // Correo
-  ];
-  XLSX.utils.book_append_sheet(wb, wsPersonal, '1_Plantilla_Personal');
-
   // -------------------------------------------------------------
   // HOJA 2: MATRIZ DE HORARIOS (Configurada según los grupos del Paso 1)
   // -------------------------------------------------------------
   const semestres = periodoActivo === 'A' ? [1, 3, 5] : [2, 4, 6];
-  const filasMatriz: any[][] = [];
+  const filasMatriz: unknown[][] = [];
 
   filasMatriz.push([`MATRIZ DE ASIGNACIÓN DOCENTE POR GRUPO - PERÍODO ${periodoActivo === 'A' ? 'A (1º, 3º, 5º)' : 'B (2º, 4º, 6º)'}`]);
   filasMatriz.push(['Instrucciones: En cada columna de grupo, escriba el nombre o apellidos del docente que impartirá la materia.']);
@@ -657,7 +642,7 @@ export function descargarPlantillaIntegralHorarios(
         nombreUacMostrar = `Formación Fundamental Extendida (Optativa FFE 4)`;
       }
 
-      const filaMateria: any[] = [
+      const filaMateria: unknown[] = [
         nombreUacMostrar,
         `${uac.horasSemanales || DEFAULT_WEEKLY_HOURS}h`,
       ];
@@ -670,22 +655,10 @@ export function descargarPlantillaIntegralHorarios(
     filasMatriz.push([]);
   }
 
-  const wsMatriz = XLSX.utils.aoa_to_sheet(filasMatriz);
-  wsMatriz['!cols'] = [
-    { wch: 45 },
-    { wch: 8 },
-    { wch: 25 },
-    { wch: 25 },
-    { wch: 25 },
-    { wch: 25 },
-    { wch: 25 },
-  ];
-  XLSX.utils.book_append_sheet(wb, wsMatriz, '2_Matriz_Horarios');
-
   // -------------------------------------------------------------
   // HOJA 3: INSTRUCCIONES RÁPIDAS
   // -------------------------------------------------------------
-  const filasInstrucciones: any[][] = [
+  const filasInstrucciones: unknown[][] = [
     ['GUÍA DE USO DE LA PLANTILLA INTEGRAL DE HORARIOS'],
     [],
     ['1. HOJA "1_Plantilla_Personal":'],
@@ -701,12 +674,25 @@ export function descargarPlantillaIntegralHorarios(
     ['   - ¡La plataforma importará el personal y llenará la matriz en un solo paso!'],
   ];
 
-  const wsInstrucciones = XLSX.utils.aoa_to_sheet(filasInstrucciones);
-  wsInstrucciones['!cols'] = [{ wch: 85 }];
-  XLSX.utils.book_append_sheet(wb, wsInstrucciones, 'Instrucciones');
+  const buffer = await buildExcelBufferSafe([
+    {
+      name: '1_Plantilla_Personal',
+      rows: filasPersonal,
+      colWidths: [22, 18, 18, 16, 14, 30],
+    },
+    {
+      name: '2_Matriz_Horarios',
+      rows: filasMatriz,
+      colWidths: [45, 8, 25, 25, 25, 25, 25],
+    },
+    {
+      name: 'Instrucciones',
+      rows: filasInstrucciones,
+      colWidths: [85],
+    },
+  ]);
 
-  // Descargar archivo
-  XLSX.writeFile(wb, `Plantilla_Integral_Horarios_${periodoActivo}.xlsx`);
+  downloadExcelInBrowser(buffer, `Plantilla_Integral_Horarios_${periodoActivo}.xlsx`);
 }
 
 /**

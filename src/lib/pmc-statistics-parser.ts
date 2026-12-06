@@ -7,13 +7,16 @@
  * Calcula promedios de zona, brechas diagnósticas e inyecta la línea base real al PMC.
  */
 
-import * as XLSX from 'xlsx';
 import type {
   PmcStatisticalContext,
   PmcStatisticalPlantel,
   PmcStatisticalZona,
 } from '@/types/pmc';
 import { logger } from '@/lib/logger';
+import {
+  readExcelSheetsSafe,
+  UnsafeExcelError,
+} from '@/lib/security/safe-excel';
 
 export interface ParsePmcOptions {
   targetCct?: string;
@@ -42,33 +45,61 @@ function normalizeHeader(str: string): string {
 }
 
 /**
- * Parsea un buffer de Excel o una matriz de filas JSON.
+ * Parsea de forma asíncrona y segura un buffer `.xlsx`/`.csv` (vía `exceljs`, sin `xlsx`)
+ * o una matriz de filas JSON ya extraída.
+ */
+export async function parsePmcStatisticsFromWorkbook(
+  input: Buffer | Uint8Array | ArrayBuffer | unknown[],
+  options?: ParsePmcOptions & { filename?: string }
+): Promise<ParsePmcResult> {
+  if (Array.isArray(input)) {
+    return parsePmcStatistics(input as unknown[][], options);
+  }
+
+  try {
+    const workbook = await readExcelSheetsSafe(input, {
+      filename: options?.filename,
+    });
+
+    if (workbook.sheets.length === 0) {
+      return { success: false, allPlanteles: [], error: 'El archivo Excel no contiene hojas válidas.' };
+    }
+
+    const targetSheet =
+      workbook.sheets.find((sheet) => {
+        const n = normalizeHeader(sheet.name);
+        return (
+          n.includes('puntodepartida') ||
+          n.includes('911') ||
+          n.includes('f11') ||
+          n.includes('metas')
+        );
+      }) || workbook.sheets[0];
+
+    return parsePmcStatistics(targetSheet.rows, options);
+  } catch (err) {
+    if (err instanceof UnsafeExcelError) {
+      return { success: false, allPlanteles: [], error: err.message };
+    }
+    logger.error('[pmc-statistics-parser] Error leyendo libro Excel:', err);
+    return {
+      success: false,
+      allPlanteles: [],
+      error: err instanceof Error ? err.message : 'Error al procesar el archivo Excel.',
+    };
+  }
+}
+
+/**
+ * Parsea de forma síncrona una matriz 2D de filas ya extraídas de 911/F11.
+ * Para buffers `.xlsx`/`.csv`, usar `parsePmcStatisticsFromWorkbook` (powered by `exceljs`).
  */
 export function parsePmcStatistics(
-  input: Buffer | Uint8Array | ArrayBuffer | unknown[],
+  input: unknown[][],
   options?: ParsePmcOptions
 ): ParsePmcResult {
   try {
-    let rows: unknown[][] = [];
-
-    if (Array.isArray(input)) {
-      rows = input as unknown[][];
-    } else {
-      const isBuffer = typeof Buffer !== 'undefined' && typeof Buffer.isBuffer === 'function' && Buffer.isBuffer(input);
-      const workbook = XLSX.read(input, { type: isBuffer ? 'buffer' : 'array' });
-      // Buscar hoja 'Punto de partida', '911', 'F11' o la primera hoja
-      const sheetName = workbook.SheetNames.find((name) => {
-        const n = normalizeHeader(name);
-        return n.includes('puntodepartida') || n.includes('911') || n.includes('f11') || n.includes('metas');
-      }) || workbook.SheetNames[0];
-
-      if (!sheetName) {
-        return { success: false, allPlanteles: [], error: 'El archivo Excel no contiene hojas válidas.' };
-      }
-
-      const sheet = workbook.Sheets[sheetName];
-      rows = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as unknown[][];
-    }
+    const rows: unknown[][] = Array.isArray(input) ? input : [];
 
     if (!rows || rows.length === 0) {
       return { success: false, allPlanteles: [], error: 'La hoja de datos está vacía.' };

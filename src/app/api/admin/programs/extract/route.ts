@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin, adminUnauthorized, adminForbidden } from '@/lib/admin-auth';
 import { parsePdfBuffer } from '@/lib/pdf-parser';
+import { assertUploadWithinLimit, MAX_PDF_UPLOAD_BYTES } from '@/lib/security/safe-excel';
 
 import { logger } from '@/lib/logger';
 export const runtime = 'nodejs';
@@ -22,6 +23,11 @@ export async function POST(request: NextRequest) {
 
     if (!file.name.toLowerCase().endsWith('.pdf')) {
       return NextResponse.json({ error: 'El archivo debe ser un documento PDF' }, { status: 400 });
+    }
+
+    const sizeCheck = assertUploadWithinLimit(file, MAX_PDF_UPLOAD_BYTES);
+    if (!sizeCheck.ok) {
+      return NextResponse.json({ error: sizeCheck.error }, { status: sizeCheck.status });
     }
 
     const arrayBuffer = await file.arrayBuffer();

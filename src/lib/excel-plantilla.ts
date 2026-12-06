@@ -1,5 +1,9 @@
-import * as XLSX from 'xlsx';
 import { normalizeUnicode, normalizarCargo } from '@/lib/utils/normalize';
+import {
+  buildExcelBufferSafe,
+  downloadExcelInBrowser,
+  readExcelSheetsSafe,
+} from '@/lib/security/safe-excel';
 
 export interface DocenteImportado {
   nombre: string;
@@ -53,12 +57,11 @@ function separarNombreCompleto(nombreCompleto: string) {
 
 export async function parsearExcelPersonal(file: File): Promise<DocenteImportado[]> {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) return [];
+  const workbook = await readExcelSheetsSafe(buffer, { filename: file.name });
+  const firstSheet = workbook.sheets[0];
+  if (!firstSheet) return [];
 
-  const worksheet = workbook.Sheets[firstSheetName];
-  const rawRows: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+  const rawRows: Record<string, unknown>[] = firstSheet.records;
 
   const resultados: DocenteImportado[] = [];
 
@@ -127,7 +130,7 @@ export async function parsearExcelPersonal(file: File): Promise<DocenteImportado
   return resultados;
 }
 
-export function descargarPlantillaExcelDocentes() {
+export async function descargarPlantillaExcelDocentes() {
   const encabezados = [
     ['Nombre(s)', 'Apellido Paterno', 'Apellido Materno', 'Cargo / Rol', 'Horas Base', 'Correo Electrónico'],
     ['Juan Carlos', 'Pérez', 'González', 'Docente', 20, 'juan.perez@escuela.edu.mx'],
@@ -137,19 +140,13 @@ export function descargarPlantillaExcelDocentes() {
     ['Fernando', 'Gómez', 'Ramírez', 'Administrativo', 0, 'admin@escuela.edu.mx'],
   ];
 
-  const ws = XLSX.utils.aoa_to_sheet(encabezados);
+  const buffer = await buildExcelBufferSafe([
+    {
+      name: 'Plantilla Personal',
+      rows: encabezados,
+      colWidths: [22, 18, 18, 16, 14, 30],
+    },
+  ]);
 
-  // Ancho de columnas optimizado
-  ws['!cols'] = [
-    { wch: 22 },
-    { wch: 18 },
-    { wch: 18 },
-    { wch: 16 },
-    { wch: 14 },
-    { wch: 30 },
-  ];
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Plantilla Personal');
-  XLSX.writeFile(wb, 'Plantilla_Personal_Docente.xlsx');
+  downloadExcelInBrowser(buffer, 'Plantilla_Personal_Docente.xlsx');
 }

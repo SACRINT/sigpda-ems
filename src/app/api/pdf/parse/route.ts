@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
+import { requireActiveTeacher } from '@/lib/api-auth';
 import { parsePdfBuffer } from '@/lib/pdf-parser';
+import { assertUploadWithinLimit, MAX_PDF_UPLOAD_BYTES } from '@/lib/security/safe-excel';
 
 import { logger } from '@/lib/logger';
 export const runtime = 'nodejs';
@@ -9,15 +9,10 @@ export const maxDuration = 60; // Claude PDF extraction can take up to 40-50s fo
 
 export async function POST(request: NextRequest) {
   try {
-    // Auth check
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
+    // Auth check (verifica is_blocked en DB)
+    const authResult = await requireActiveTeacher();
+    if (authResult.error) {
+      return authResult.error;
     }
 
     // Get file from form data
@@ -41,8 +36,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (file.size > 25 * 1024 * 1024) {
-      return NextResponse.json({ error: 'El archivo no puede superar 25 MB' }, { status: 400 });
+    const sizeCheck = assertUploadWithinLimit(file, MAX_PDF_UPLOAD_BYTES);
+    if (!sizeCheck.ok) {
+      return NextResponse.json({ error: sizeCheck.error }, { status: sizeCheck.status });
     }
 
     // Convert to buffer and parse using DocumentIngestionEngine + Gemini Flash Lite

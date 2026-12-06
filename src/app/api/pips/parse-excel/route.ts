@@ -6,6 +6,10 @@ import {
   cartografiaContextProvider,
   CartografiaContextProviderError,
 } from '@/lib/cartografia/context-provider';
+import {
+  assertUploadWithinLimit,
+  MAX_EXCEL_UPLOAD_BYTES,
+} from '@/lib/security/safe-excel';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
@@ -26,17 +30,32 @@ export async function POST(request: NextRequest) {
     }
 
     const lowerName = file.name.toLowerCase();
-    const isSupported = lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls') || lowerName.endsWith('.csv');
-
-    if (!isSupported) {
+    if (lowerName.endsWith('.xlsm') || lowerName.endsWith('.xlsb') || lowerName.endsWith('.xltm')) {
       return NextResponse.json(
-        { error: 'Formato no compatible. Por favor sube un archivo Excel (.xlsx, .xls) o CSV.' },
+        { error: 'Por seguridad no se admiten libros con macros (.xlsm/.xlsb). Guarda el archivo como .xlsx o .csv.' },
         { status: 400 }
       );
     }
 
-    if (file.size > 20 * 1024 * 1024) {
-      return NextResponse.json({ error: 'El archivo no puede exceder 20 MB' }, { status: 400 });
+    if (lowerName.endsWith('.xls')) {
+      return NextResponse.json(
+        { error: 'El formato binario legado .xls fue deshabilitado por seguridad. Guarda el archivo como .xlsx o .csv.' },
+        { status: 400 }
+      );
+    }
+
+    const isSupported = lowerName.endsWith('.xlsx') || lowerName.endsWith('.csv');
+
+    if (!isSupported) {
+      return NextResponse.json(
+        { error: 'Formato no compatible. Por favor sube un archivo Excel (.xlsx) o CSV.' },
+        { status: 400 }
+      );
+    }
+
+    const sizeCheck = assertUploadWithinLimit(file, MAX_EXCEL_UPLOAD_BYTES);
+    if (!sizeCheck.ok) {
+      return NextResponse.json({ error: sizeCheck.error }, { status: sizeCheck.status });
     }
 
     const arrayBuffer = await file.arrayBuffer();

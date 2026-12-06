@@ -3,7 +3,7 @@
 import React, { useState, useRef, useCallback } from 'react';
 import type { CartografiaPlantelItem, CartografiaMomento1Conocer, CartografiaMomento2Organizar } from '@/types/cartografia';
 import type { PipsPlantele } from '@/types/pips';
-import { parsePmcStatistics } from '@/lib/pmc-statistics-parser';
+import { parsePmcStatisticsFromWorkbook } from '@/lib/pmc-statistics-parser';
 import { formatZoneMetric, buildZoneDiagnosticText } from '@/lib/zone-metric-format';
 
 interface ExcelUploadZoneProps {
@@ -96,11 +96,12 @@ export default function ExcelUploadZone({
       }
 
       if (!usedApi) {
-        // Parser directo en cliente con pmc-statistics-parser
+        // Parser directo en cliente con pmc-statistics-parser (exceljs seguro)
         const arrayBuffer = await file.arrayBuffer();
-        const clientResult = parsePmcStatistics(arrayBuffer, {
+        const clientResult = await parsePmcStatisticsFromWorkbook(arrayBuffer, {
           zonaNumero,
           cicloEscolar,
+          filename: file.name,
         });
 
         if (!clientResult.success || clientResult.allPlanteles.length === 0) {
