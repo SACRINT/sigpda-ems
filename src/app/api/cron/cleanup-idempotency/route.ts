@@ -1,16 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { cleanupExpiredKeys } from '@/lib/idempotency';
 import { pruneExpiredUsageQuotaDataDb } from '@/lib/db/usage-quotas';
+import { guardCronRequest } from '@/lib/security/cron-auth';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization');
-    if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
+    const unauthorized = guardCronRequest(request);
+    if (unauthorized) return unauthorized;
 
     const [deleted, quotaPruned] = await Promise.all([
       cleanupExpiredKeys(),
