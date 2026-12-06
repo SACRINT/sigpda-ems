@@ -29,7 +29,10 @@ export async function GET(
     // C-3: Aislamiento multi-tenant estricto basado en DB (rol, is_blocked y scope CCT/zona)
     const scope = await assertSchoolScopeAccess(principal, cleanCct);
     if (!scope.authorized) {
-      return NextResponse.json({ error: scope.error }, { status: scope.status });
+      return NextResponse.json(
+        { error: scope.error, ...(scope.code ? { code: scope.code } : {}) },
+        { status: scope.status }
+      );
     }
 
     const db = sql();

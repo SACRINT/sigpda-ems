@@ -126,10 +126,15 @@ import MiZonaClient from '@/app/[locale]/mi-zona/MiZonaClient';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { GET as escuelaPersonalGet } from '@/app/api/escuela-personal/route';
+import {
+  GET as adminCctsImportGet,
+  POST as adminCctsImportPost,
+} from '@/app/api/admin/ccts/import/route';
 import { assertRole, DIRECTIVO_ROLES, SUPERVISION_ROLES } from '@/lib/rbac';
 import { requireAdmin } from '@/lib/admin-unified';
 import { resetRateLimitStoreForTests } from '@/lib/security/rate-limiter';
-import { validateOfficialCctInCatalog } from '@/lib/security/tenant-authz';
+import { OFFICIAL_CCT_REGEX, validateOfficialCctInCatalog } from '@/lib/security/tenant-authz';
+import { buscarPlantelPorCct, CATALOGO_PUEBLA_FIJO } from '@/lib/catalogo-escuelas';
 
 const UUID_TEACHER = '11111111-1111-4111-8111-111111111111';
 const UUID_TARGET = '22222222-2222-4222-8222-222222222222';
@@ -159,14 +164,17 @@ describe('Seguridad P0/P1 — Aceptación Arquitectónica (C-1..C-4, A-1, M-1, M
 
   // ── C-1 & M-1: teacher-profile ─────────────────────────────────────────────
   describe('C-1 & M-1 · /api/teacher-profile (role inmutable + CCT verificado + school_locked)', () => {
-    it('regresión estática: el UPDATE de teacher-profile NO contiene la columna role', () => {
+    it('regresión estática: el UPDATE de teacher-profile NO contiene la columna role y controla school_locked/cct_verified server-side', () => {
       const routePath = path.resolve(process.cwd(), 'src/app/api/teacher-profile/route.ts');
       const source = fs.readFileSync(routePath, 'utf8');
       const updateMatch = source.match(/UPDATE\s+teachers\s+SET[\s\S]*?WHERE/i);
       expect(updateMatch).not.toBeNull();
       expect(updateMatch![0]).not.toMatch(/\brole\s*=/i);
-      expect(updateMatch![0]).toMatch(/school_locked\s*=\s*true/i);
-      expect(updateMatch![0]).not.toMatch(/school_locked\s*=\s*false/i);
+      expect(updateMatch![0]).toMatch(/cct_verified\s*=\s*\$\{nextCctVerified\}/i);
+      expect(updateMatch![0]).toMatch(/school_locked\s*=\s*\$\{nextSchoolLocked\}/i);
+      const bodyDestructure = source.match(/const\s*\{[^}]*\}\s*=\s*body/);
+      expect(bodyDestructure).not.toBeNull();
+      expect(bodyDestructure![0]).not.toMatch(/\b(role|schoolLocked|school_locked|cctVerified|cct_verified)\b/i);
     });
 
     it('ignora role:"supervisor" enviado por cliente, valida CCT oficial y bloquea school_locked=true', async () => {
@@ -200,6 +208,8 @@ describe('Seguridad P0/P1 — Aceptación Arquitectónica (C-1..C-4, A-1, M-1, M
       const json = await res.json();
       expect(json.success).toBe(true);
       expect(json.school_locked).toBe(true);
+      expect(json.cct_verified).toBe(true);
+      expect(json.verification_status).toBe('verified');
 
       const updateCall = mockSql.mock.calls.find((c) =>
         sqlTextFromCall(c).includes('UPDATE teachers SET')
@@ -927,15 +937,212 @@ describe('Seguridad P0/P1 — Aceptación Arquitectónica (C-1..C-4, A-1, M-1, M
       expect(resMetaOk.status).toBe(200);
     });
 
-    it('validateOfficialCctInCatalog NO confía en CCTs auto-inscritos en supervisor_escuelas', async () => {
-      const fakeDb = vi.fn().mockResolvedValue([{ found: 1 }]);
-      const res = await validateOfficialCctInCatalog('21EBH9999X', fakeDb as never);
-      expect(res.valid).toBe(false);
-      expect(fakeDb).not.toHaveBeenCalled();
+    it('validateOfficialCctInCatalog solo consulta official_cct_catalog (NUNCA supervisor_escuelas) y separa formato de verificación', async () => {
+      const fakeDbEmpty = vi.fn().mockResolvedValue([]);
+      const pending = await validateOfficialCctInCatalog('21EBH9999X', fakeDbEmpty as never);
+      expect(pending.valid).toBe(true);
+      expect(pending.verified).toBe(false);
+      expect(pending.pendingVerification).toBe(true);
+      expect(pending.source).toBe('pending_verification');
+      expect(fakeDbEmpty).toHaveBeenCalledTimes(1);
+      const queriedSql = sqlTextFromCall(fakeDbEmpty.mock.calls[0]);
+      expect(queriedSql).toContain('official_cct_catalog');
+      expect(queriedSql).not.toMatch(/supervisor_escuelas|teachers|pmc_projects/i);
 
-      const validCatalog = await validateOfficialCctInCatalog('21EBH0200X', fakeDb as never);
+      const fakeDbOfficial = vi.fn().mockResolvedValue([{ cct: '21EBH9999X' }]);
+      const fromDb = await validateOfficialCctInCatalog('21EBH9999X', fakeDbOfficial as never);
+      expect(fromDb.valid).toBe(true);
+      expect(fromDb.verified).toBe(true);
+      expect(fromDb.source).toBe('official_cct_catalog_db');
+
+      const validCatalog = await validateOfficialCctInCatalog('21EBH0200X', fakeDbEmpty as never);
       expect(validCatalog.valid).toBe(true);
-      expect(validCatalog.source).toBe('catalogo_fijo');
+      expect(validCatalog.verified).toBe(true);
+      expect(validCatalog.source).toBe('catalogo_oficial_sep');
+
+      const invalidFormat = await validateOfficialCctInCatalog('99ZZZ9999Z', fakeDbEmpty as never);
+      expect(invalidFormat.valid).toBe(false);
+      expect(invalidFormat.verified).toBe(false);
+    });
+
+    it('Catálogo oficial SEP Puebla contiene >=1,360 planteles verificados con formato SEP válido y cero campos vacíos', () => {
+      expect(CATALOGO_PUEBLA_FIJO.length).toBeGreaterThanOrEqual(1360);
+      for (const escuela of CATALOGO_PUEBLA_FIJO) {
+        expect(OFFICIAL_CCT_REGEX.test(escuela.cct)).toBe(true);
+        expect(escuela.nombre.trim().length).toBeGreaterThan(0);
+        expect(escuela.municipio.trim().length).toBeGreaterThan(0);
+        expect(escuela.localidad.trim().length).toBeGreaterThan(0);
+        expect(escuela.fuenteUrl).toContain('Catalogo_Escuelas_MediaSuperior.pdf');
+      }
+      // Planteles verificados de referencia en Puebla
+      for (const cct of [
+        '21EBH0088T',
+        '21EBH0186U',
+        '21EBH0903N',
+        '21EBH0464F',
+        '21EBH0789L',
+        '21EBH0608L',
+        '21EBH0200X',
+        '21EBH0201W',
+        '21ECT0017T',
+      ]) {
+        expect(buscarPlantelPorCct(cct)?.cct).toBe(cct);
+      }
+    });
+
+    it('Estrategia híbrida CCT: onboarding con CCT válido fuera de catálogo queda pendiente (cct_verified=false) y bloqueado en rutas multi-tenant (403)', async () => {
+      // 1. Registro en /api/teacher-profile con CCT de formato válido (entidad 21) pero fuera de catálogo -> 200 pendiente
+      mockAuth.mockResolvedValueOnce({ user: { email: 'nuevo@puebla.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: UUID_TEACHER,
+        email: 'nuevo@puebla.mx',
+        name: 'Docente Nuevo',
+        role: 'director',
+        cct: null,
+        school_locked: false,
+        cct_verified: false,
+        is_blocked: false,
+      });
+      mockSql.mockResolvedValue([]);
+
+      const regRes = await teacherProfilePost(
+        new Request('http://localhost/api/teacher-profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            schoolName: 'Bachillerato Reciente',
+            municipality: 'Puebla',
+            city: 'Puebla',
+            cct: '21EBH9999X',
+            subsystem: 'BGE',
+          }),
+        })
+      );
+      expect(regRes.status).toBe(200);
+      const regJson = await regRes.json();
+      expect(regJson.cct_verified).toBe(false);
+      expect(regJson.school_locked).toBe(false);
+      expect(regJson.verification_status).toBe('pending');
+
+      // 2. Director con cct_verified=false NO puede consultar analítica escolar ni expedientes (403 CCT_PENDING_VERIFICATION)
+      mockAuth.mockResolvedValueOnce({ user: { email: 'nuevo@puebla.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: UUID_TEACHER,
+        email: 'nuevo@puebla.mx',
+        role: 'director',
+        cct: '21EBH9999X',
+        school_locked: false,
+        cct_verified: false,
+        is_blocked: false,
+      });
+      const resAnalytics = await schoolAnalyticsGet(
+        new NextRequest('http://localhost/api/analytics/v1/school/21EBH9999X'),
+        { params: Promise.resolve({ schoolId: '21EBH9999X' }) }
+      );
+      expect(resAnalytics.status).toBe(403);
+      expect((await resAnalytics.json()).code).toBe('CCT_PENDING_VERIFICATION');
+
+      mockAuth.mockResolvedValueOnce({ user: { email: 'nuevo@puebla.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: UUID_TEACHER,
+        email: 'nuevo@puebla.mx',
+        role: 'director',
+        cct: '21EBH9999X',
+        school_locked: false,
+        cct_verified: false,
+        is_blocked: false,
+      });
+      const resDir = await expedientesPersonalGet(
+        new NextRequest('http://localhost/api/expedientes/personal')
+      );
+      expect(resDir.status).toBe(403);
+      expect((await resDir.json()).code).toBe('CCT_PENDING_VERIFICATION');
+
+      // 3. Docente con cct_verified=false tampoco accede a paec/zona-context (403 CCT_PENDING_VERIFICATION)
+      mockAuth.mockResolvedValueOnce({ user: { email: 'doc-pendiente@puebla.mx' } });
+      mockGetTeacherByEmail.mockResolvedValueOnce({
+        id: UUID_TEACHER,
+        email: 'doc-pendiente@puebla.mx',
+        role: 'docente',
+        cct: '21EBH9999X',
+        school_locked: false,
+        cct_verified: false,
+        is_blocked: false,
+      });
+      const resPaec = await paecZonaContextGet(
+        new NextRequest('http://localhost/api/paec/zona-context')
+      );
+      expect(resPaec.status).toBe(403);
+      expect((await resPaec.json()).code).toBe('CCT_PENDING_VERIFICATION');
+    });
+
+    it('GET/POST /api/admin/ccts/import es exclusivo de admin, valida CSV/JSON, auto-promueve pendientes y audita ADMIN_CCT_CATALOG_IMPORT', async () => {
+      // No-admin -> 403
+      mockAuth.mockResolvedValueOnce({ user: { email: 'sup@zona04.mx' } });
+      mockSql
+        .mockResolvedValueOnce([]) // admins
+        .mockResolvedValueOnce([{ role: 'supervisor', is_blocked: false }]); // teachers
+
+      const forbiddenRes = await adminCctsImportPost(
+        new NextRequest('http://localhost/api/admin/ccts/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ csv: 'cct,nombre\n21EBH9999X,Plantel Nuevo' }),
+        })
+      );
+      expect(forbiddenRes.status).toBe(403);
+
+      // Admin -> GET resumen + POST CSV con 1 fila válida y 1 inválida
+      process.env.ADMIN_EMAIL = 'admin@sigpda.mx';
+      mockAuth.mockResolvedValueOnce({ user: { email: 'admin@sigpda.mx' } });
+      mockSql
+        .mockResolvedValueOnce([{ is_blocked: false }]) // requireAdmin
+        .mockResolvedValueOnce([{ total: 12 }]) // official_cct_catalog count
+        .mockResolvedValueOnce([{ total: 2 }]); // pending teachers count
+      const getRes = await adminCctsImportGet();
+      expect(getRes.status).toBe(200);
+      const getJson = await getRes.json();
+      expect(getJson.staticCatalogCount).toBeGreaterThanOrEqual(1360);
+      expect(getJson.dbCatalogCount).toBe(12);
+      expect(getJson.pendingTeachersCount).toBe(2);
+
+      mockSql.mockClear();
+      mockAuth.mockResolvedValueOnce({ user: { email: 'admin@sigpda.mx' } });
+      mockSql
+        .mockResolvedValueOnce([{ is_blocked: false }]) // requireAdmin
+        .mockResolvedValueOnce([]) // CREATE TABLE official_cct_catalog
+        .mockResolvedValueOnce([]) // ALTER TABLE teachers
+        .mockResolvedValueOnce([]) // INSERT INTO official_cct_catalog
+        .mockResolvedValueOnce([{ id: UUID_TARGET }]) // UPDATE teachers auto-promote
+        .mockResolvedValueOnce([]); // INSERT activity_log
+
+      const csvBody = [
+        'cct,nombre,municipio,localidad,subsistema',
+        '21EBH9999X,"Bachillerato Oficial, Extensión Norte",Puebla,Puebla,BGE',
+        '99BAD0000Z,Plantel Invalido,Otro,Otro,BGE',
+      ].join('\n');
+
+      const postRes = await adminCctsImportPost(
+        new NextRequest('http://localhost/api/admin/ccts/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            csv: csvBody,
+            defaultSourceUrl: 'https://www.gob.mx/sep/catalogo-oficial-2026',
+          }),
+        })
+      );
+      expect(postRes.status).toBe(200);
+      const postJson = await postRes.json();
+      expect(postJson.importedCount).toBe(1);
+      expect(postJson.rejectedCount).toBe(1);
+      expect(postJson.promotedTeachersCount).toBe(1);
+
+      const auditCall = mockSql.mock.calls.find((c) =>
+        sqlTextFromCall(c).includes('INSERT INTO activity_log')
+      );
+      expect(auditCall).toBeDefined();
+      expect(auditCall).toContain('ADMIN_CCT_CATALOG_IMPORT');
     });
 
     it('GET /api/supervisor-escuelas/dashboard rechaza supervisorId ajeno a no-admin (403) y permite a admin', async () => {

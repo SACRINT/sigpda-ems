@@ -32,7 +32,10 @@ export async function GET(req: NextRequest) {
       allowDocenteOwnCct: true,
     });
     if (!scope.authorized) {
-      return NextResponse.json({ error: scope.error }, { status: scope.status });
+      return NextResponse.json(
+        { error: scope.error, ...(scope.code ? { code: scope.code } : {}) },
+        { status: scope.status }
+      );
     }
 
     const zoneContext = await getZoneContextForSchool(scope.cct);

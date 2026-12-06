@@ -6,7 +6,8 @@ export async function getTeacherByEmail(email: string) {
   const rows = await sql()`
     SELECT id, name, email, school_name, municipality, subsystem, cct,
            custom_api_key, custom_api_provider, role, created_at,
-           profile_completed, school_locked, is_blocked, is_premium, password_hash
+           profile_completed, school_locked, is_blocked, is_premium, password_hash,
+           (to_jsonb(teachers)->>'cct_verified')::boolean AS cct_verified
     FROM teachers
     WHERE email = ${email.toLowerCase().trim()}
     LIMIT 1
@@ -45,7 +46,8 @@ export async function getTeacherById(id: string) {
   const rows = await sql()`
     SELECT id, name, email, school_name, municipality, subsystem, cct,
            custom_api_key, custom_api_provider, role, created_at,
-           profile_completed, school_locked, is_blocked, is_premium
+           profile_completed, school_locked, is_blocked, is_premium,
+           (to_jsonb(teachers)->>'cct_verified')::boolean AS cct_verified
     FROM teachers
     WHERE id = ${id}::uuid
     LIMIT 1

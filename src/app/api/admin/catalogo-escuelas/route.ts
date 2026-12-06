@@ -2,7 +2,7 @@ import { sql } from '@/lib/db/client';
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { logger } from '@/lib/logger';
-import { CATALOGO_PUEBLA_FIJO } from '@/lib/catalogo-escuelas';
+import { buscarPlantelPorCct, CATALOGO_PUEBLA_FIJO } from '@/lib/catalogo-escuelas';
 
 function getDb() { return sql(); }
 
@@ -25,10 +25,8 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 1. Buscar primero en el catálogo maestro predefinido de Puebla
-    const matchFijo = CATALOGO_PUEBLA_FIJO.find(
-      (e) => e.cct.toUpperCase() === cctBuscado
-    );
+    // 1. Buscar primero en el catálogo maestro oficial SEP de Puebla (O(1))
+    const matchFijo = buscarPlantelPorCct(cctBuscado);
     if (matchFijo) {
       return NextResponse.json({
         success: true,
@@ -36,9 +34,37 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 2. Buscar en las tablas dinámicas de la base de datos (supervisor_escuelas, teachers, pmc_projects)
+    // 2. Buscar en el catálogo oficial importado por administración (`official_cct_catalog`)
+    //    y después en tablas operativas de BD
     try {
       const sql = getDb();
+
+      try {
+        const rowsOfficial = await sql`
+          SELECT cct, nombre, municipio, localidad, zona_escolar, subsistema, fuente_url, confianza
+          FROM official_cct_catalog
+          WHERE cct = ${cctBuscado}
+          LIMIT 1
+        `;
+        if (rowsOfficial.length > 0) {
+          const row = rowsOfficial[0];
+          return NextResponse.json({
+            success: true,
+            escuela: {
+              cct: row.cct,
+              nombre: row.nombre,
+              municipio: row.municipio || '',
+              localidad: row.localidad || row.municipio || '',
+              zonaEscolar: row.zona_escolar || '',
+              subsistema: row.subsistema || 'EMS',
+              fuenteUrl: row.fuente_url,
+              confianza: row.confianza || 'alta',
+            },
+          });
+        }
+      } catch {
+        // Tabla aún no migrada; continuar con respaldo operativo
+      }
 
       // Buscar en supervisor_escuelas
       const rowsSupervisor = await sql`

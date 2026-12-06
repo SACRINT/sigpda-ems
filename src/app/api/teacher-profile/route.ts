@@ -9,6 +9,16 @@ import {
   validateOfficialCctInCatalog,
 } from '@/lib/security/tenant-authz';
 
+function isUndefinedColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  const message = (error as { message?: unknown }).message;
+  return (
+    code === '42703' ||
+    (typeof message === 'string' && /column\s+"?cct_verified"?\s+does not exist/i.test(message))
+  );
+}
+
 export async function POST(req: Request) {
   try {
     const guard = await guardActivePrincipal();
@@ -29,22 +39,25 @@ export async function POST(req: Request) {
     const db = sql();
     const requestedCct = normalizeCct(cct);
 
-    // M-1 / C-1: Validar CCT contra formato oficial SEP y fuentes autoritativas del catálogo
+    // M-1 / C-1: Separar formato oficial SEP (`valid`) de verificación contra catálogo (`verified`)
     const cctValidation = await validateOfficialCctInCatalog(requestedCct, db);
     if (!cctValidation.valid) {
       return NextResponse.json(
-        { error: cctValidation.reason || 'CCT no válido en el catálogo oficial', code: 'INVALID_CCT' },
+        { error: cctValidation.reason || 'Formato de CCT oficial SEP inválido', code: 'INVALID_CCT' },
         { status: 400 }
       );
     }
 
     // M-1 / C-1: Bloqueo de plantel verificado. Solo un administrador puede reasignar el CCT
     // una vez que el usuario ya tiene un CCT verificado o `school_locked = true`.
+    // Si el usuario estaba en estado pendiente (`cct_verified = false`, `school_locked = false`),
+    // puede corregir un error de captura hasta que su CCT quede verificado.
     const currentCct = principal.cct;
-    const hasLockedSchool = Boolean(principal.teacher.school_locked) || Boolean(currentCct);
+    const hasLockedOrVerifiedSchool =
+      Boolean(principal.teacher.school_locked) || (Boolean(currentCct) && principal.cctVerified);
     const isChangingSchool = Boolean(currentCct) && currentCct !== requestedCct;
 
-    if (!principal.isAdmin && hasLockedSchool && isChangingSchool) {
+    if (!principal.isAdmin && hasLockedOrVerifiedSchool && isChangingSchool) {
       return NextResponse.json(
         {
           error:
@@ -60,21 +73,46 @@ export async function POST(req: Request) {
         ? name.trim()
         : (principal.teacher.name as string) || principal.email;
 
+    // Preservar verificación administrativa previa si el usuario conserva el mismo CCT ya verificado
+    const isSameAlreadyVerified =
+      Boolean(currentCct) && currentCct === requestedCct && hasLockedOrVerifiedSchool;
+    const nextCctVerified = Boolean(cctValidation.verified || isSameAlreadyVerified);
+    const nextSchoolLocked = Boolean(nextCctVerified || principal.teacher.school_locked);
+
     // C-1: `role` NO forma parte de este UPDATE; solo un administrador en `/api/admin/users` puede cambiar roles.
-    // M-1: `school_locked` queda siempre TRUE tras registrar un CCT verificado (nunca se desbloquea desde cliente).
-    await db`
-      UPDATE teachers SET
-        name = ${resolvedName},
-        school_name = ${schoolName.trim()},
-        municipality = ${municipality.trim()},
-        city = ${city.trim()},
-        cct = ${requestedCct},
-        subsystem = ${subsystem.trim()},
-        profile_completed = true,
-        school_locked = true,
-        updated_at = now()
-      WHERE id = ${principal.id}::uuid
-    `;
+    // M-1: `school_locked` y `cct_verified` se fijan server-side según catálogo oficial (nunca desde cliente).
+    try {
+      await db`
+        UPDATE teachers SET
+          name = ${resolvedName},
+          school_name = ${schoolName.trim()},
+          municipality = ${municipality.trim()},
+          city = ${city.trim()},
+          cct = ${requestedCct},
+          subsystem = ${subsystem.trim()},
+          profile_completed = true,
+          cct_verified = ${nextCctVerified},
+          school_locked = ${nextSchoolLocked},
+          updated_at = now()
+        WHERE id = ${principal.id}::uuid
+      `;
+    } catch (updateError: unknown) {
+      if (!isUndefinedColumnError(updateError)) throw updateError;
+      // Compatibilidad temporal pre-migración SQL `2026-12-security-p1-cct-registry.sql`
+      await db`
+        UPDATE teachers SET
+          name = ${resolvedName},
+          school_name = ${schoolName.trim()},
+          municipality = ${municipality.trim()},
+          city = ${city.trim()},
+          cct = ${requestedCct},
+          subsystem = ${subsystem.trim()},
+          profile_completed = true,
+          school_locked = ${nextSchoolLocked},
+          updated_at = now()
+        WHERE id = ${principal.id}::uuid
+      `;
+    }
 
     // Zona escolar (opcional): se guarda como precarga por defecto de los wizards
     // (custom_preferences.zona/zonaEscolar). La captura por documento siempre prevalece.
@@ -94,7 +132,13 @@ export async function POST(req: Request) {
       logger.warn('[teacher-profile] No se pudo activar la cortesía de bienvenida:', welcomeError);
     }
 
-    return NextResponse.json({ success: true, cct: requestedCct, school_locked: true });
+    return NextResponse.json({
+      success: true,
+      cct: requestedCct,
+      cct_verified: nextCctVerified,
+      school_locked: nextSchoolLocked,
+      verification_status: nextCctVerified ? 'verified' : 'pending',
+    });
   } catch (error: unknown) {
     logger.error('[teacher-profile] Error:', error);
     return NextResponse.json(
@@ -114,7 +158,8 @@ export async function GET() {
     const db = sql();
     const rows = await db`
       SELECT id, name, school_name, municipality, city, cct, subsystem,
-             profile_completed, school_locked, role
+             profile_completed, school_locked, role,
+             COALESCE((to_jsonb(teachers)->>'cct_verified')::boolean, COALESCE(school_locked, false)) AS cct_verified
       FROM teachers
       WHERE id = ${principal.id}::uuid
       LIMIT 1

@@ -25,7 +25,7 @@ interface Stats {
 }
 interface Teacher {
   id: string; name: string; email: string; school_name: string;
-  cct?: string | null; school_locked?: boolean;
+  cct?: string | null; school_locked?: boolean; cct_verified?: boolean;
   planning_count: number; paec_count: number; pmc_count: number;
   doc_count: number; last_active: string | null; last_seen_at?: string | null; is_blocked: boolean;
   role: string; is_premium: boolean;
@@ -324,6 +324,15 @@ export default function AdminClient({ locale, adminEmail }: { locale: string; ad
   const [editLabelValue, setEditLabelValue] = useState('');
   const [testResult, setTestResult] = useState<string | null>(null);
   const [usersLoaded, setUsersLoaded] = useState(false);
+  const [cctImportOpen, setCctImportOpen] = useState(false);
+  const [cctImportSourceUrl, setCctImportSourceUrl] = useState('https://www.gob.mx/cms/uploads/attachment/file/975760/Catalogo_Escuelas_MediaSuperior.pdf');
+  const [cctImportPayload, setCctImportPayload] = useState('');
+  const [importingCcts, setImportingCcts] = useState(false);
+  const [cctCatalogStats, setCctCatalogStats] = useState<{
+    staticCatalogCount: number;
+    dbCatalogCount: number;
+    pendingTeachersCount: number;
+  } | null>(null);
   const [seedingPrompts, setSeedingPrompts] = useState(false);
 
   // Key test states
@@ -819,7 +828,7 @@ export default function AdminClient({ locale, adminEmail }: { locale: string; ad
     const res = await fetch('/api/admin/users', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ teacherId, cct: clean, schoolLocked: true }),
+      body: JSON.stringify({ teacherId, cct: clean, schoolLocked: true, cctVerified: true }),
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -828,6 +837,60 @@ export default function AdminClient({ locale, adminEmail }: { locale: string; ad
     }
     loadTeachers();
     showMsg(`CCT ${clean} asignado y verificado ✓`);
+  }
+
+  async function loadCctCatalogStats() {
+    try {
+      const res = await fetch('/api/admin/ccts/import');
+      if (res.ok) {
+        const d = await res.json();
+        setCctCatalogStats({
+          staticCatalogCount: Number(d.staticCatalogCount ?? 0),
+          dbCatalogCount: Number(d.dbCatalogCount ?? 0),
+          pendingTeachersCount: Number(d.pendingTeachersCount ?? 0),
+        });
+      }
+    } catch {
+      // Silencioso en UI
+    }
+  }
+
+  async function importOfficialCcts() {
+    const raw = cctImportPayload.trim();
+    if (!raw) {
+      showMsg('Pega un CSV (con encabezados) o un arreglo JSON de CCTs oficiales.', false);
+      return;
+    }
+    setImportingCcts(true);
+    try {
+      let body: Record<string, unknown> = { defaultSourceUrl: cctImportSourceUrl.trim() };
+      if (raw.startsWith('[') || raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        body.records = Array.isArray(parsed) ? parsed : (parsed.records ?? []);
+      } else {
+        body.csv = raw;
+      }
+      const res = await fetch('/api/admin/ccts/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showMsg(d.error || 'Error al importar catálogo CCT', false);
+        return;
+      }
+      setCctImportPayload('');
+      loadTeachers();
+      loadCctCatalogStats();
+      showMsg(
+        `Importados ${d.importedCount} CCTs oficiales · ${d.promotedTeachersCount} docentes auto-verificados${d.rejectedCount ? ` (${d.rejectedCount} rechazados)` : ''} ✓`
+      );
+    } catch (err) {
+      showMsg(err instanceof Error ? err.message : 'Formato JSON/CSV inválido', false);
+    } finally {
+      setImportingCcts(false);
+    }
   }
 
   async function saveKeyLabel(id: string) {
@@ -2873,7 +2936,18 @@ export default function AdminClient({ locale, adminEmail }: { locale: string; ad
           <>
             <div className="section-header">
               <h1>👥 Gestión de Docentes</h1>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn-sm btn-ghost"
+                  onClick={() => {
+                    const next = !cctImportOpen;
+                    setCctImportOpen(next);
+                    if (next) loadCctCatalogStats();
+                  }}
+                >
+                  📥 Importar Catálogo SEP
+                </button>
                 <Link
                   href={`/${locale}/mi-zona`}
                   className="btn-sm btn-primary"
@@ -2884,6 +2958,50 @@ export default function AdminClient({ locale, adminEmail }: { locale: string; ad
                 <button className="btn-sm btn-ghost" onClick={() => { setUsersLoaded(false); loadTeachers().then(() => setUsersLoaded(true)); }}>↺ Actualizar</button>
               </div>
             </div>
+            {cctImportOpen && (
+              <div style={{
+                background: 'rgba(99,102,241,0.06)',
+                border: '1px solid rgba(99,102,241,0.22)',
+                borderRadius: 12,
+                padding: '16px 18px',
+                marginBottom: 18,
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+                  <strong style={{ fontSize: 13, color: '#e0e7ff' }}>
+                    📥 Importar Catálogo Oficial de CCTs (SEP / gob.mx · CSV o JSON)
+                  </strong>
+                  {cctCatalogStats && (
+                    <span style={{ fontSize: 11, color: 'rgba(255,255,255,0.65)' }}>
+                      Estático Puebla: <strong>{cctCatalogStats.staticCatalogCount}</strong> · BD Admin: <strong>{cctCatalogStats.dbCatalogCount}</strong> · Pendientes: <strong>{cctCatalogStats.pendingTeachersCount}</strong>
+                    </span>
+                  )}
+                </div>
+                <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.55)', marginBottom: 10, lineHeight: 1.45 }}>
+                  Columnas esperadas: <code>cct,nombre,entidad,municipio,localidad,zona_escolar,subsistema,fuente_url</code>. Al importar, los docentes en estado <em>Pendiente</em> cuyo CCT coincida quedan verificados automáticamente.
+                </p>
+                <div style={{ display: 'grid', gap: 8 }}>
+                  <input
+                    value={cctImportSourceUrl}
+                    onChange={e => setCctImportSourceUrl(e.target.value)}
+                    placeholder="URL o atribución de fuente oficial SEP"
+                    style={{ width: '100%', background: 'rgba(0,0,0,0.25)', border: '1px solid rgba(255,255,255,0.14)', borderRadius: 8, padding: '8px 10px', color: '#f0f4ff', fontSize: 12 }}
+                  />
+                  <textarea
+                    rows={4}
+                    value={cctImportPayload}
+                    onChange={e => setCctImportPayload(e.target.value)}
+                    placeholder={'cct,nombre,municipio,localidad,subsistema\n21EBH0999A,Bachillerato Oficial Nuevo,Puebla,Puebla,BGE'}
+                    style={{ width: '100%', background: 'rgba(0,0,0,0.25)', border: '1px solid rgba(255,255,255,0.14)', borderRadius: 8, padding: '8px 10px', color: '#f0f4ff', fontSize: 12, fontFamily: 'monospace' }}
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button type="button" className="btn-sm btn-ghost" onClick={() => setCctImportOpen(false)}>Cerrar</button>
+                    <button type="button" className="btn-sm btn-primary" onClick={importOfficialCcts} disabled={importingCcts}>
+                      {importingCcts ? 'Importando...' : '✅ Validar e Importar'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
             {!usersLoaded ? (
               <div className="empty-state">Cargando docentes...</div>
             ) : teachers.length === 0 ? (
@@ -2903,16 +3021,31 @@ export default function AdminClient({ locale, adminEmail }: { locale: string; ad
                       <td style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>{t.email}</td>
                       <td style={{ fontSize: 12 }}>
                         <div>{t.school_name || '—'}</div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3, flexWrap: 'wrap' }}>
                           <code style={{ fontSize: 10, color: '#818cf8' }}>{t.cct || 'Sin CCT'}</code>
+                          {t.cct && (
+                            <span
+                              style={{
+                                fontSize: 9,
+                                fontWeight: 700,
+                                padding: '1px 6px',
+                                borderRadius: 10,
+                                background: t.cct_verified ? 'rgba(16,185,129,0.15)' : 'rgba(245,158,11,0.15)',
+                                border: t.cct_verified ? '1px solid rgba(16,185,129,0.35)' : '1px solid rgba(245,158,11,0.35)',
+                                color: t.cct_verified ? '#34d399' : '#fbbf24',
+                              }}
+                            >
+                              {t.cct_verified ? '✓ Verificado' : '⏳ Pendiente'}
+                            </span>
+                          )}
                           <button
                             type="button"
                             className="btn-sm btn-ghost"
                             style={{ padding: '1px 6px', fontSize: 10 }}
                             onClick={() => assignUserCct(t.id, t.cct)}
-                            title="Asignar o reasignar CCT oficial SEP (registra auditoría ADMIN_CCT_OVERRIDE)"
+                            title="Verificar, asignar o reasignar CCT oficial SEP (registra auditoría ADMIN_CCT_OVERRIDE)"
                           >
-                            🏫 CCT
+                            🏫 {t.cct && !t.cct_verified ? 'Verificar CCT' : 'CCT'}
                           </button>
                         </div>
                       </td>

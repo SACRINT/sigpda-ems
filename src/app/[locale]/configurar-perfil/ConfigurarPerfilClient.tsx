@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import SignOutButton from '@/components/layout/SignOutButton';
 import { signOutAction } from '@/lib/server-actions';
-import { CATALOGO_PUEBLA_FIJO } from '@/lib/catalogo-escuelas';
+import { buscarPlantelPorCct, CATALOGO_PUEBLA_FIJO } from '@/lib/catalogo-escuelas';
 
 // ── Descripción visual de roles ───────────────────────────────────────────────
 const ROLES_INFO = [
@@ -82,6 +82,7 @@ interface Props {
   teacherEmail: string;
   currentRole?: string;
   schoolLocked?: boolean;
+  cctVerified?: boolean;
   currentData: {
     schoolName: string;
     municipality: string;
@@ -100,12 +101,14 @@ export default function ConfigurarPerfilClient({
   teacherEmail,
   currentRole = 'docente',
   schoolLocked = false,
+  cctVerified = false,
   currentData,
   editMode = false,
 }: Props) {
   const router = useRouter();
   const { update } = useSession();
   const isCctLocked = Boolean(schoolLocked && currentData.cct);
+  const isCctPending = Boolean(currentData.cct && !cctVerified && !schoolLocked);
   const selectedRole = currentRole || 'docente';
   const [form, setForm] = useState({
     schoolName: currentData.schoolName || '',
@@ -336,7 +339,7 @@ export default function ConfigurarPerfilClient({
                 onChange={e => {
                   if (isCctLocked) return;
                   const nextCct = e.target.value.toUpperCase();
-                  const match = CATALOGO_PUEBLA_FIJO.find((item) => item.cct.toUpperCase() === nextCct.trim());
+                  const match = buscarPlantelPorCct(nextCct);
                   if (match) {
                     setForm({
                       ...form,
@@ -369,12 +372,16 @@ export default function ConfigurarPerfilClient({
                 ))}
               </datalist>
               {isCctLocked ? (
-                <p style={{ fontSize: 11, color: '#fcd34d', marginTop: 6 }}>
-                  🔒 CCT verificado y bloqueado. Para reasignar plantel solicita aprobación a un administrador.
+                <p style={{ fontSize: 11, color: '#34d399', marginTop: 6 }}>
+                  ✅ CCT verificado y bloqueado contra el catálogo oficial SEP. Para reasignar plantel solicita aprobación a un administrador.
+                </p>
+              ) : isCctPending ? (
+                <p style={{ fontSize: 11, color: '#fbbf24', marginTop: 6, lineHeight: 1.45 }}>
+                  ⏳ Tu CCT actual está <strong>pendiente de verificación administrativa</strong>. Puedes corregir el CCT si hubo un error de captura, o esperar a que un administrador lo valide para habilitar analítica y expedientes del plantel.
                 </p>
               ) : (
                 <p style={{ fontSize: 11, color: 'rgba(240,244,255,0.45)', marginTop: 6, lineHeight: 1.45 }}>
-                  El autorregistro valida contra el catálogo oficial verificado ({CATALOGO_PUEBLA_FIJO.length} planteles) para prevenir suplantación. Si tu plantel aún no aparece en el catálogo, solicita su alta/asignación de CCT a un Administrador.
+                  Catálogo oficial SEP Puebla integrado ({CATALOGO_PUEBLA_FIJO.length} planteles con verificación inmediata). Si tu plantel tiene formato oficial SEP pero aún no figura en el catálogo, podrás completar tu registro en estado <em>pendiente de verificación administrativa</em>.
                 </p>
               )}
             </div>

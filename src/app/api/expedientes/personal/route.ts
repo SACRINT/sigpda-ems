@@ -45,7 +45,10 @@ export async function GET(req: NextRequest) {
       // C-4: Validar siempre `?escuelaId` contra el alcance real del usuario
       const scope = await assertSchoolScopeAccess(principal, requestedEscuelaId, { dbClient: db });
       if (!scope.authorized) {
-        return NextResponse.json({ error: scope.error }, { status: scope.status });
+        return NextResponse.json(
+          { error: scope.error, ...(scope.code ? { code: scope.code } : {}) },
+          { status: scope.status }
+        );
       }
 
       // Nunca seleccionar ni exponer `email` innecesariamente (minimización de PII)
@@ -65,6 +68,16 @@ export async function GET(req: NextRequest) {
       if (!principal.cct) {
         return NextResponse.json(
           { error: 'Tu perfil de director no tiene un CCT verificado asignado.' },
+          { status: 403 }
+        );
+      }
+      if (!principal.cctVerified) {
+        return NextResponse.json(
+          {
+            error:
+              'Tu CCT está pendiente de verificación administrativa. Un administrador debe validar tu plantel antes de consultar el directorio.',
+            code: 'CCT_PENDING_VERIFICATION',
+          },
           { status: 403 }
         );
       }

@@ -30,6 +30,8 @@ export async function GET(req: NextRequest) {
       .catch((err) => { logger.warn('[AdminUsers] Migration guard is_blocked warning', { error: err }); });
     await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE`
       .catch((err) => { logger.warn('[AdminUsers] Migration guard is_premium warning', { error: err }); });
+    await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS cct_verified BOOLEAN DEFAULT FALSE`
+      .catch((err) => { logger.warn('[AdminUsers] Migration guard cct_verified warning', { error: err }); });
 
     const teachers = search
       ? await db`
@@ -37,6 +39,7 @@ export async function GET(req: NextRequest) {
             t.id, t.name, t.email, t.school_name, t.cct, t.municipality, t.subsystem,
             COALESCE(t.is_blocked, false) AS is_blocked,
             COALESCE(t.school_locked, false) AS school_locked,
+            COALESCE((to_jsonb(t)->>'cct_verified')::boolean, COALESCE(t.school_locked, false)) AS cct_verified,
             COALESCE(t.role, 'docente') AS role,
             COALESCE(t.is_premium, false) AS is_premium,
             t.created_at,
@@ -55,6 +58,7 @@ export async function GET(req: NextRequest) {
             t.id, t.name, t.email, t.school_name, t.cct, t.municipality, t.subsystem,
             COALESCE(t.is_blocked, false) AS is_blocked,
             COALESCE(t.school_locked, false) AS school_locked,
+            COALESCE((to_jsonb(t)->>'cct_verified')::boolean, COALESCE(t.school_locked, false)) AS cct_verified,
             COALESCE(t.role, 'docente') AS role,
             COALESCE(t.is_premium, false) AS is_premium,
             t.created_at,
@@ -83,7 +87,7 @@ export async function PUT(req: NextRequest) {
   try {
     const adminEmail = await requireAdmin();
     const body = await req.json();
-    const { teacherId, isBlocked, role, isPremium, cct, schoolLocked } = body ?? {};
+    const { teacherId, isBlocked, role, isPremium, cct, schoolLocked, cctVerified } = body ?? {};
 
     if (typeof teacherId !== 'string' || !UUID_REGEX.test(teacherId)) {
       return NextResponse.json({ error: 'teacherId UUID inválido.' }, { status: 400 });
@@ -129,6 +133,9 @@ export async function PUT(req: NextRequest) {
     if (schoolLocked !== undefined && typeof schoolLocked !== 'boolean') {
       return NextResponse.json({ error: 'schoolLocked debe ser booleano.' }, { status: 400 });
     }
+    if (cctVerified !== undefined && typeof cctVerified !== 'boolean') {
+      return NextResponse.json({ error: 'cctVerified debe ser booleano.' }, { status: 400 });
+    }
 
     const db = getDb();
 
@@ -140,6 +147,7 @@ export async function PUT(req: NextRequest) {
         cct,
         COALESCE(is_blocked, false) AS is_blocked,
         COALESCE(school_locked, false) AS school_locked,
+        COALESCE((to_jsonb(teachers)->>'cct_verified')::boolean, COALESCE(school_locked, false)) AS cct_verified,
         COALESCE(is_premium, false) AS is_premium
       FROM teachers
       WHERE id = ${teacherId}::uuid
@@ -180,6 +188,8 @@ export async function PUT(req: NextRequest) {
       .catch((err) => { logger.warn('[AdminUsers] Migration guard role warning', { error: err }); });
     await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE`
       .catch((err) => { logger.warn('[AdminUsers] Migration guard is_premium warning', { error: err }); });
+    await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS cct_verified BOOLEAN DEFAULT FALSE`
+      .catch((err) => { logger.warn('[AdminUsers] Migration guard cct_verified warning', { error: err }); });
 
     const changes: SecurityAuditChange[] = [];
 
@@ -200,9 +210,13 @@ export async function PUT(req: NextRequest) {
 
     if (normalizedCct !== undefined) {
       const effectiveLock = schoolLocked !== undefined ? schoolLocked : true;
+      const effectiveVerified = cctVerified !== undefined ? cctVerified : true;
       await db`
         UPDATE teachers
-        SET cct = ${normalizedCct}, school_locked = ${effectiveLock}, updated_at = NOW()
+        SET cct = ${normalizedCct},
+            school_locked = ${effectiveLock},
+            cct_verified = ${effectiveVerified},
+            updated_at = NOW()
         WHERE id = ${teacherId}::uuid
       `;
       if (normalizedCct !== normalizeCct(target.cct)) {
@@ -211,14 +225,33 @@ export async function PUT(req: NextRequest) {
       if (effectiveLock !== Boolean(target.school_locked)) {
         changes.push({ field: 'school_locked', previous: Boolean(target.school_locked), next: effectiveLock });
       }
-    } else if (schoolLocked !== undefined && schoolLocked !== Boolean(target.school_locked)) {
-      await db`UPDATE teachers SET school_locked = ${schoolLocked}, updated_at = NOW() WHERE id = ${teacherId}::uuid`;
-      changes.push({ field: 'school_locked', previous: Boolean(target.school_locked), next: schoolLocked });
+      if (effectiveVerified !== Boolean(target.cct_verified)) {
+        changes.push({ field: 'cct_verified', previous: Boolean(target.cct_verified), next: effectiveVerified });
+      }
+    } else if (
+      (schoolLocked !== undefined && schoolLocked !== Boolean(target.school_locked)) ||
+      (cctVerified !== undefined && cctVerified !== Boolean(target.cct_verified))
+    ) {
+      const nextLock = schoolLocked !== undefined ? schoolLocked : Boolean(target.school_locked);
+      const nextVer = cctVerified !== undefined ? cctVerified : Boolean(target.cct_verified);
+      await db`
+        UPDATE teachers
+        SET school_locked = ${nextLock}, cct_verified = ${nextVer}, updated_at = NOW()
+        WHERE id = ${teacherId}::uuid
+      `;
+      if (nextLock !== Boolean(target.school_locked)) {
+        changes.push({ field: 'school_locked', previous: Boolean(target.school_locked), next: nextLock });
+      }
+      if (nextVer !== Boolean(target.cct_verified)) {
+        changes.push({ field: 'cct_verified', previous: Boolean(target.cct_verified), next: nextVer });
+      }
     }
 
     if (changes.length > 0) {
       const hasRoleChange = changes.some((c) => c.field === 'role');
-      const hasCctChange = changes.some((c) => c.field === 'cct' || c.field === 'school_locked');
+      const hasCctChange = changes.some(
+        (c) => c.field === 'cct' || c.field === 'school_locked' || c.field === 'cct_verified'
+      );
       await recordSecurityAuditEvent(
         {
           actorEmail: adminEmail,

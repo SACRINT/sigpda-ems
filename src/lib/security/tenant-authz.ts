@@ -31,8 +31,8 @@ export type AssignableUserRole = (typeof ASSIGNABLE_USER_ROLES)[number];
 
 const ASSIGNABLE_ROLE_SET = new Set<string>(ASSIGNABLE_USER_ROLES);
 
-/** Patrón oficial SEP para Clave de Centro de Trabajo (10 caracteres alfanuméricos, ej. 21EBH0200X). */
-export const OFFICIAL_CCT_REGEX = /^[0-9]{2}[A-Z]{3}[0-9]{4}[A-Z]$/;
+/** Patrón oficial SEP para Clave de Centro de Trabajo (entidad 01-32 + 3 letras + 4 dígitos + dígito verificador, ej. 21EBH0200X). */
+export const OFFICIAL_CCT_REGEX = /^(?:0[1-9]|[12][0-9]|3[0-2])[A-Z]{3}[0-9]{4}[A-Z]$/;
 
 export function normalizeCct(raw: unknown): string {
   return typeof raw === 'string' ? raw.trim().toUpperCase() : '';
@@ -57,41 +57,76 @@ export function normalizeUserRole(raw: unknown): AssignableUserRole {
 
 export interface OfficialCctValidationResult {
   valid: boolean;
+  verified: boolean;
+  pendingVerification?: boolean;
   cct: string;
-  source?: 'catalogo_fijo';
+  source?: 'catalogo_oficial_sep' | 'official_cct_catalog_db' | 'pending_verification';
   reason?: string;
 }
 
 /**
- * Valida que un CCT cumpla el formato oficial SEP (10 caracteres) y exista en el
- * catálogo institucional oficial inmutable (`CATALOGO_PUEBLA_FIJO`).
- * No confía en CCTs auto-inscritos en tablas editables por usuarios/supervisores
- * (`teachers`, `supervisor_escuelas`, `pmc_projects`); los planteles fuera del
- * catálogo estático deben asignarse vía aprobación administrativa en `/api/admin/users`.
+ * Estrategia híbrida de verificación de CCTs oficiales SEP:
+ * 1. Rechaza inmediatamente cualquier CCT que no cumpla `OFFICIAL_CCT_REGEX` (`valid: false`).
+ * 2. Verifica contra el catálogo estático oficial SEP Puebla (`CATALOGO_PUEBLA_FIJO`, 1,364 planteles)
+ *    y contra la tabla administrada `official_cct_catalog` (solo poblada por administradores).
+ * 3. NUNCA confía en tablas auto-editables (`teachers`, `supervisor_escuelas`, `pmc_projects`).
+ * 4. Si el formato SEP es válido pero el CCT no existe aún en las fuentes oficiales, devuelve
+ *    `valid: true, verified: false, pendingVerification: true` para permitir completar onboarding
+ *    sin cuello de botella mientras permanece bloqueado para accesos multi-tenant hasta validación.
  */
 export async function validateOfficialCctInCatalog(
   rawCct: unknown,
-  _dbClient?: DbClient
+  dbClient?: DbClient
 ): Promise<OfficialCctValidationResult> {
-  void _dbClient;
   const cct = normalizeCct(rawCct);
   if (!OFFICIAL_CCT_REGEX.test(cct)) {
     return {
       valid: false,
+      verified: false,
       cct,
-      reason: 'Formato de CCT inválido. Debe tener 10 caracteres oficiales SEP (ej. 21EBH0200X).',
+      reason:
+        'Formato de CCT inválido. Debe tener 10 caracteres oficiales SEP con entidad 01-32 (ej. 21EBH0200X).',
     };
   }
 
   if (buscarPlantelPorCct(cct)) {
-    return { valid: true, cct, source: 'catalogo_fijo' };
+    return {
+      valid: true,
+      verified: true,
+      cct,
+      source: 'catalogo_oficial_sep',
+    };
+  }
+
+  if (dbClient) {
+    try {
+      const rows = await dbClient`
+        SELECT cct
+        FROM official_cct_catalog
+        WHERE cct = ${cct}
+        LIMIT 1
+      `;
+      if (Array.isArray(rows) && rows.length > 0 && normalizeCct(rows[0]?.cct) === cct) {
+        return {
+          valid: true,
+          verified: true,
+          cct,
+          source: 'official_cct_catalog_db',
+        };
+      }
+    } catch {
+      // Si la tabla `official_cct_catalog` aún no está migrada, degradar en modo fail-closed (no verificado)
+    }
   }
 
   return {
-    valid: false,
+    valid: true,
+    verified: false,
+    pendingVerification: true,
     cct,
+    source: 'pending_verification',
     reason:
-      'El CCT proporcionado no existe en el catálogo oficial de planteles. Si tu plantel es nuevo, solicita alta y asignación a un administrador.',
+      'Formato SEP válido, pero el CCT aún no figura en el catálogo oficial verificado. Quedará en estado pendiente hasta validación administrativa.',
   };
 }
 
@@ -101,6 +136,7 @@ export interface ActivePrincipal {
   role: AssignableUserRole;
   isAdmin: boolean;
   cct: string;
+  cctVerified: boolean;
   teacher: NonNullable<Awaited<ReturnType<typeof getTeacherByEmail>>>;
 }
 
@@ -131,12 +167,18 @@ export async function requireActivePrincipal(): Promise<ActivePrincipal> {
   const adminOk = await isAdmin(session.user.email, dbRole);
   const effectiveRole: AssignableUserRole = adminOk ? 'administrador' : dbRole;
 
+  const normalizedCct = normalizeCct(teacher.cct);
+  const rawCctVerified = (teacher as { cct_verified?: boolean | null }).cct_verified;
+  const cctVerified =
+    rawCctVerified === false ? false : Boolean(normalizedCct);
+
   return {
     id: String(teacher.id),
     email: session.user.email,
     role: effectiveRole,
     isAdmin: adminOk,
-    cct: normalizeCct(teacher.cct),
+    cct: normalizedCct,
+    cctVerified,
     teacher,
   };
 }
@@ -191,14 +233,14 @@ export async function getSupervisorAuthorizedCcts(
 
 export type SchoolScopeResult =
   | { authorized: true; cct: string }
-  | { authorized: false; status: 400 | 403; error: string };
+  | { authorized: false; status: 400 | 403; error: string; code?: 'CCT_PENDING_VERIFICATION' };
 
 /**
  * Valida acceso multi-tenant a un plantel (`cct`):
  * - `admin` → cualquier CCT válido no vacío.
- * - `director` → exclusivamente su propio `principal.cct`.
- * - `supervisor` → exclusivamente CCTs activos en su tabla `supervisor_escuelas`.
- * - `docente` → 403 salvo que el endpoint habilite `allowDocenteOwnCct` para su propio CCT.
+ * - `director` → exclusivamente su propio `principal.cct` verificado (`cctVerified === true`).
+ * - `supervisor` → exclusivamente CCTs activos en su tabla `supervisor_escuelas` (asignados por admin).
+ * - `docente` → 403 salvo que el endpoint habilite `allowDocenteOwnCct` para su propio CCT verificado.
  */
 export async function assertSchoolScopeAccess(
   principal: ActivePrincipal,
@@ -222,6 +264,15 @@ export async function assertSchoolScopeAccess(
   }
 
   if (principal.role === 'director') {
+    if (principal.cct && !principal.cctVerified) {
+      return {
+        authorized: false,
+        status: 403,
+        code: 'CCT_PENDING_VERIFICATION',
+        error:
+          'Tu CCT está pendiente de verificación administrativa. Un administrador debe validar tu plantel antes de consultar datos institucionales.',
+      };
+    }
     if (!principal.cct || cleanCct !== principal.cct) {
       return {
         authorized: false,
@@ -245,6 +296,15 @@ export async function assertSchoolScopeAccess(
   }
 
   if (options?.allowDocenteOwnCct && principal.role === 'docente') {
+    if (principal.cct && !principal.cctVerified) {
+      return {
+        authorized: false,
+        status: 403,
+        code: 'CCT_PENDING_VERIFICATION',
+        error:
+          'Tu CCT está pendiente de verificación administrativa. Un administrador debe validar tu plantel antes de consultar el contexto institucional.',
+      };
+    }
     if (!principal.cct || cleanCct !== principal.cct) {
       return {
         authorized: false,
