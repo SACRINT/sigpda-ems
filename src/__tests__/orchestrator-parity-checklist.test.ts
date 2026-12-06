@@ -1,8 +1,8 @@
 /**
  * orchestrator-parity-checklist.test.ts
  * 
- * Checklist de paridad de contrato Legacy <-> Orquestador para las 7 rutas con Feature Flag (Fase D-01).
- * Compara códigos HTTP, contratos JSON y documenta gaps 501 conocidos sin simular éxito artificial.
+ * Checklist de paridad de contrato Legacy <-> Orquestador para las rutas con Feature Flag (Fase D-01 / N1 Completo).
+ * Compara códigos HTTP, contratos JSON y verifica la ausencia total de stubs 501 en los 5 orquestadores N1.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -74,10 +74,10 @@ import { getTeacherByEmail, getScheduleById, updateSchedule } from '@/lib/db';
 import { generateWithRotation } from '@/lib/ai-provider';
 import { ingestDocument } from '@/lib/document-ingestion';
 import { parseCartografiaMatriz } from '@/lib/cartografia-parser';
-import { cartografiaContextProvider } from '@/lib/cartografia/context-provider';
+import { cartografiaContextProvider, CartografiaContextProviderError } from '@/lib/cartografia/context-provider';
 import { evaluarPlaneacion } from '@/lib/planeaciones-evaluator';
-import { planeacionesOrchestrator } from '@/lib/planeaciones/orchestrator';
-import { horariosOrchestrator } from '@/lib/horarios/orchestrator';
+import { planeacionesOrchestrator, PlaneacionOrchestratorError } from '@/lib/planeaciones/orchestrator';
+import { horariosOrchestrator, HorariosOrchestratorError } from '@/lib/horarios/orchestrator';
 import { pmcOrchestrator, PmcOrchestratorError } from '@/lib/pmc/orchestrator';
 import { paecOrchestrator, PaecOrchestratorError } from '@/lib/paec/orchestrator';
 import { setFeatureFlag, resetFeatureFlags } from '@/lib/platform/feature-flags';
@@ -410,29 +410,55 @@ describe('D-01 Checklist de Paridad Contractual Legacy vs Orquestadores V2 (7 Ru
     expect(orchJson.schedule.id).toBe(legacyJson.schedule.id);
   });
 
-  // ── SECCIÓN 8: GAPS CONOCIDOS 501 (POLÍTICA B-001) ─────────────────────────
-  it('Gaps Conocidos 501: Los métodos de flujo no implementados en orquestadores reportan 501 de forma explícita', async () => {
-    // PMC Orchestrator gaps
-    await expect(pmcOrchestrator.generate()).rejects.toThrowError(PmcOrchestratorError);
-    await expect(pmcOrchestrator.importPaec()).rejects.toThrowError(PmcOrchestratorError);
-    await expect(pmcOrchestrator.renderDOCX()).rejects.toThrowError(PmcOrchestratorError);
+  // ── SECCIÓN 8: CIERRE TOTAL DE STUBS 501 EN LOS 5 ORQUESTADORES N1 ─────────
+  it('Cierre N1 (0 stubs 501): Todos los métodos de los 5 orquestadores validan contrato real (400 en entrada vacía, jamás 501)', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
 
-    // PAEC Orchestrator gaps
-    await expect(paecOrchestrator.generateProject()).rejects.toThrowError(PaecOrchestratorError);
-    await expect(paecOrchestrator.auditProject()).rejects.toThrowError(PaecOrchestratorError);
-    await expect(paecOrchestrator.renderDOCX()).rejects.toThrowError(PaecOrchestratorError);
-    await expect(paecOrchestrator.renderPDF()).rejects.toThrowError(PaecOrchestratorError);
-
-    try {
-      await pmcOrchestrator.generate();
-    } catch (err) {
-      expect((err as PmcOrchestratorError).status).toBe(501);
+    // 1. Verificación estática: 0 lanzamientos HTTP 501 en los 5 archivos orquestadores
+    const orchestratorFiles = [
+      'src/lib/pmc/orchestrator.ts',
+      'src/lib/paec/orchestrator.ts',
+      'src/lib/cartografia/context-provider.ts',
+      'src/lib/horarios/orchestrator.ts',
+      'src/lib/planeaciones/orchestrator.ts',
+    ];
+    for (const relPath of orchestratorFiles) {
+      const content = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+      expect(content, `${relPath} no debe contener stubs 501`).not.toMatch(/,\s*501\s*\)/);
+      expect(content, `${relPath} no debe contener mensajes "no implementado"`).not.toMatch(/no implementado/i);
     }
 
-    try {
-      await paecOrchestrator.generateProject();
-    } catch (err) {
-      expect((err as PaecOrchestratorError).status).toBe(501);
-    }
+    // 2. Verificación en runtime: ninguno de los 15 métodos recién completados + Planeaciones devuelve 501
+    // PMC (3)
+    await expect(pmcOrchestrator.generate('', 'normativa')).rejects.toBeInstanceOf(PmcOrchestratorError);
+    await expect(pmcOrchestrator.generate('', 'normativa')).rejects.toMatchObject({ status: 400 });
+    await expect(pmcOrchestrator.importPaec('')).rejects.toMatchObject({ status: 400 });
+    await expect(pmcOrchestrator.renderDOCX('')).rejects.toMatchObject({ status: 400 });
+
+    // PAEC (4)
+    await expect(paecOrchestrator.generateProject()).rejects.toBeInstanceOf(PaecOrchestratorError);
+    await expect(paecOrchestrator.generateProject()).rejects.toMatchObject({ status: 400 });
+    await expect(paecOrchestrator.auditProject()).rejects.toMatchObject({ status: 400 });
+    await expect(paecOrchestrator.renderDOCX()).rejects.toMatchObject({ status: 400 });
+    await expect(paecOrchestrator.renderPDF()).rejects.toMatchObject({ status: 400 });
+
+    // Cartografía (4)
+    await expect(cartografiaContextProvider.generateMomento()).rejects.toBeInstanceOf(CartografiaContextProviderError);
+    await expect(cartografiaContextProvider.generateMomento()).rejects.toMatchObject({ status: 400 });
+    await expect(cartografiaContextProvider.generatePedagogicalMemory()).rejects.toMatchObject({ status: 400 });
+    await expect(cartografiaContextProvider.renderPDF()).rejects.toMatchObject({ status: 400 });
+    await expect(cartografiaContextProvider.exportContextForPmc('')).rejects.toMatchObject({ status: 400 });
+
+    // Horarios (4)
+    await expect(horariosOrchestrator.generateFullSchedule()).rejects.toBeInstanceOf(HorariosOrchestratorError);
+    await expect(horariosOrchestrator.generateFullSchedule()).rejects.toMatchObject({ status: 400 });
+    await expect(horariosOrchestrator.exportScheduleExcel()).rejects.toMatchObject({ status: 400 });
+    await expect(horariosOrchestrator.exportSchedulePdf()).rejects.toMatchObject({ status: 400 });
+    await expect(horariosOrchestrator.validateTeacherAvailability()).rejects.toMatchObject({ status: 400 });
+
+    // Planeaciones (paridad confirmada)
+    await expect(planeacionesOrchestrator.renderPDF()).rejects.toBeInstanceOf(PlaneacionOrchestratorError);
+    await expect(planeacionesOrchestrator.renderPDF()).rejects.toMatchObject({ status: 400 });
   });
 });
