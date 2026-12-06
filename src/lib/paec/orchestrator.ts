@@ -3,11 +3,9 @@
  * SIGPDA-EMS · MCCEMS Ciclo Escolar 2026-2027
  * 
  * Implementa el contrato formal IProgramSystem de Plataforma Nivel 2 y centraliza
- * la ingesta y estructuración de proyectos previos del Programa Aula Escuela Comunidad (PAEC),
+ * la ingesta, generación por pasos (1-9), auditoría pedagógica NEM/MCCEMS y
+ * renderizado oficial DOCX/PDF del Programa Aula Escuela Comunidad (PAEC),
  * bajo el patrón Strangler Fig (controlado por la feature flag PAEC_ORCHESTRATOR_V2).
- * 
- * Cumple con la política B-001 (Zero Silent Stubs): los métodos no migrados en esta
- * fase lanzan explícitamente 501 NOT_IMPLEMENTED en lugar de retornos simulados.
  */
 
 import type { IProgramSystem, HealthCheckResult, ProgramId } from '@/lib/platform/interfaces';
@@ -31,6 +29,12 @@ import {
   AI_OUTAGE_USER_MESSAGE,
   correctiveRetry,
 } from '@/lib/ai-resilience';
+import { calculateGlobalPaecScore, formatAuditReport, type PaecAuditResult } from '@/lib/paec-quality-gate';
+import { generatePaecDocx } from '@/lib/paec-docx-generator';
+import { generatePaecPDF } from '@/lib/paec-pdf-generator';
+import { prepareAndAuditPaecExportWithCatalog } from '@/lib/paec/export-semantic-gate';
+import { SCHOOL_YEAR } from '@/lib/config';
+import type { PaecProject } from '@/types/paec';
 
 export class PaecOrchestratorError extends Error {
   public status: number;
@@ -55,15 +59,57 @@ export interface PaecExtractionSuccess<T = unknown> {
   warnings?: string[];
 }
 
+export interface PaecGenerateProjectInput {
+  projectId: string;
+  teacherId: string;
+  step: number;
+  teacherEmail?: string;
+  allowPartialGeneration?: boolean;
+  project?: Record<string, unknown>;
+}
+
+export interface PaecAuditOptions {
+  teacherId?: string;
+  persist?: boolean;
+}
+
+export interface PaecAuditOutput {
+  success: true;
+  projectId: string;
+  projectName: string;
+  currentStep: number;
+  status: string;
+  audit: PaecAuditResult;
+  reportText: string;
+  [key: string]: unknown;
+}
+
+export interface PaecRenderOptions {
+  teacherId?: string;
+  teacherName?: string;
+  enforceExportGate?: boolean;
+  requireComplete?: boolean;
+  logos?: { gobierno?: string; sep?: string; supervision?: string };
+}
+
 export interface IPaecOrchestrator extends IProgramSystem {
   ingestPrevious(
     buffer: Buffer,
     options: PaecIngestOptions
   ): Promise<PaecExtractionSuccess<PaecPreviousExtractDTO>>;
-  generateProject(): Promise<Record<string, unknown>>;
-  auditProject(): Promise<Record<string, unknown>>;
-  renderDOCX(): Promise<Buffer>;
-  renderPDF(): Promise<Buffer>;
+  generateProject(input: PaecGenerateProjectInput): Promise<Record<string, unknown>>;
+  auditProject(
+    projectOrId: string | PaecProject,
+    options?: PaecAuditOptions
+  ): Promise<PaecAuditOutput>;
+  renderDOCX(
+    projectOrId: string | PaecProject,
+    options?: PaecRenderOptions
+  ): Promise<Buffer>;
+  renderPDF(
+    projectOrId: string | PaecProject,
+    options?: PaecRenderOptions
+  ): Promise<Buffer>;
 }
 
 export class PaecOrchestrator implements IPaecOrchestrator {
@@ -217,43 +263,220 @@ export class PaecOrchestrator implements IPaecOrchestrator {
   }
 
   /**
-   * Generación asistida de proyectos PAEC comunitarios (Contrato N1 — Fase D subsiguiente).
+   * Resuelve una instancia PaecProject desde objeto directo o desde Neon DB (validando ownership).
    */
-  public async generateProject(): Promise<Record<string, unknown>> {
-    throw new PaecOrchestratorError(
-      'Método generateProject() no implementado en la fase actual del orquestador PAEC.',
-      501
-    );
+  private async resolvePaecProject(
+    projectOrId: string | PaecProject,
+    teacherId?: string
+  ): Promise<PaecProject> {
+    if (!projectOrId) {
+      throw new PaecOrchestratorError(
+        'Se requiere un projectId o un proyecto PAEC válido.',
+        400
+      );
+    }
+
+    if (typeof projectOrId === 'object') {
+      return projectOrId;
+    }
+
+    const cleanId = projectOrId.trim();
+    if (!cleanId) {
+      throw new PaecOrchestratorError('El parámetro projectId no puede estar vacío.', 400);
+    }
+    if (!teacherId || !teacherId.trim()) {
+      throw new PaecOrchestratorError(
+        'Se requiere teacherId para consultar un proyecto PAEC por ID.',
+        400
+      );
+    }
+
+    const dbMod = await import('@/lib/db');
+    if (typeof dbMod.getPaecProjectById !== 'function' || typeof dbMod.mapRawPaecProject !== 'function') {
+      throw new PaecOrchestratorError('Repositorio PAEC no disponible en el entorno actual.', 500);
+    }
+
+    const rawProject = await dbMod.getPaecProjectById(cleanId, teacherId.trim());
+    if (!rawProject) {
+      throw new PaecOrchestratorError(`Proyecto PAEC ${cleanId} no encontrado.`, 404);
+    }
+
+    const mapped = dbMod.mapRawPaecProject(rawProject);
+    if (!mapped) {
+      throw new PaecOrchestratorError('Error al mapear el proyecto PAEC desde base de datos.', 500);
+    }
+    return mapped;
+  }
+
+  /**
+   * Generación asistida de proyectos PAEC comunitarios por paso 1..9 (Contrato N1).
+   * Delega en executePaecStepGeneration preservando needsInput guard, chunking y Quality Gate.
+   */
+  public async generateProject(
+    input?: PaecGenerateProjectInput
+  ): Promise<Record<string, unknown>> {
+    if (!input || typeof input !== 'object') {
+      throw new PaecOrchestratorError(
+        'Se requiere un objeto de entrada válido para generar un paso del proyecto PAEC.',
+        400
+      );
+    }
+    if (!input.projectId || !input.projectId.trim()) {
+      throw new PaecOrchestratorError('El parámetro projectId es obligatorio para generar PAEC.', 400);
+    }
+    if (!input.teacherId || !input.teacherId.trim()) {
+      throw new PaecOrchestratorError('El parámetro teacherId es obligatorio para autorizar la generación PAEC.', 400);
+    }
+    if (!Number.isInteger(input.step) || input.step < 1 || input.step > 9) {
+      throw new PaecOrchestratorError('Número de paso no válido (debe ser un entero de 1 a 9).', 400);
+    }
+
+    try {
+      const { executePaecStepGeneration } = await import('./step-executor');
+      const result = await withTimeoutBudget(
+        executePaecStepGeneration({
+          projectId: input.projectId.trim(),
+          teacherId: input.teacherId.trim(),
+          teacherEmail: input.teacherEmail,
+          step: input.step,
+          allowPartialGeneration: input.allowPartialGeneration,
+          project: input.project,
+        }),
+        280000
+      );
+
+      if (!result.ok) {
+        const msg =
+          typeof result.body?.error === 'string'
+            ? result.body.error
+            : 'No se pudo completar la generación del paso PAEC.';
+        const err = new PaecOrchestratorError(msg, result.status);
+        (err as PaecOrchestratorError & { details?: Record<string, unknown> }).details = result.body;
+        throw err;
+      }
+
+      return result.payload;
+    } catch (err: unknown) {
+      if (err instanceof PaecOrchestratorError) throw err;
+      if (isUpstreamAIError(err)) {
+        throw new PaecOrchestratorError(AI_OUTAGE_USER_MESSAGE, 503);
+      }
+      const message = err instanceof Error ? err.message : 'Error al generar el paso PAEC.';
+      throw new PaecOrchestratorError(message, 500);
+    }
   }
 
   /**
    * Auditoría de alineación pedagógica NEM / MCCEMS del PAEC (Contrato N1).
+   * Evalúa los criterios normativos vía calculateGlobalPaecScore y opcionalmente persiste en BD.
    */
-  public async auditProject(): Promise<Record<string, unknown>> {
-    throw new PaecOrchestratorError(
-      'Método auditProject() no implementado en la fase actual del orquestador PAEC.',
-      501
-    );
+  public async auditProject(
+    projectOrId?: string | PaecProject,
+    options?: PaecAuditOptions
+  ): Promise<PaecAuditOutput> {
+    const project = await this.resolvePaecProject(projectOrId as string | PaecProject, options?.teacherId);
+    const audit = calculateGlobalPaecScore(project);
+    const reportText = formatAuditReport(audit, project.schoolContext?.schoolZone);
+
+    if (options?.persist && options.teacherId && project.id) {
+      const dbMod = await import('@/lib/db');
+      if (typeof dbMod.updatePaecQualityAudit === 'function') {
+        await dbMod.updatePaecQualityAudit(project.id, options.teacherId, audit);
+      }
+    }
+
+    return {
+      success: true,
+      projectId: project.id,
+      projectName: project.projectName,
+      currentStep: project.currentStep,
+      status: project.status,
+      audit,
+      reportText,
+    };
   }
 
   /**
    * Renderizado DOCX del proyecto PAEC institucional (Contrato N1).
    */
-  public async renderDOCX(): Promise<Buffer> {
-    throw new PaecOrchestratorError(
-      'Método renderDOCX() no implementado en la fase actual del orquestador PAEC.',
-      501
-    );
+  public async renderDOCX(
+    projectOrId?: string | PaecProject,
+    options?: PaecRenderOptions
+  ): Promise<Buffer> {
+    const project = await this.resolvePaecProject(projectOrId as string | PaecProject, options?.teacherId);
+
+    if (options?.requireComplete && !project.fase2Anexos) {
+      throw new PaecOrchestratorError(
+        'El proyecto no está completo. Genera todos los pasos antes de descargar.',
+        400
+      );
+    }
+
+    let projectForExport = project;
+    if (options?.enforceExportGate !== false) {
+      const exportGate = await prepareAndAuditPaecExportWithCatalog(project, SCHOOL_YEAR);
+      if (!exportGate.ok) {
+        const err = new PaecOrchestratorError(
+          'El proyecto PAEC presenta defectos críticos en el Plan Operativo que bloquean la exportación.',
+          422
+        );
+        (err as PaecOrchestratorError & { details?: Record<string, unknown> }).details = {
+          code: 'PAEC_SEMANTIC_QA_FAILED',
+          fails: exportGate.hardFails,
+          warns: exportGate.warns,
+        };
+        throw err;
+      }
+      projectForExport = exportGate.projectForExport;
+    }
+
+    try {
+      return await generatePaecDocx(projectForExport, options?.teacherName || 'Docente Coordinador');
+    } catch (err) {
+      if (err instanceof PaecOrchestratorError) throw err;
+      const msg = err instanceof Error ? err.message : 'Error al generar el archivo Word PAEC';
+      throw new PaecOrchestratorError(msg, 500);
+    }
   }
 
   /**
    * Renderizado PDF del proyecto PAEC institucional (Contrato N1).
    */
-  public async renderPDF(): Promise<Buffer> {
-    throw new PaecOrchestratorError(
-      'Método renderPDF() no implementado en la fase actual del orquestador PAEC.',
-      501
-    );
+  public async renderPDF(
+    projectOrId?: string | PaecProject,
+    options?: PaecRenderOptions
+  ): Promise<Buffer> {
+    const project = await this.resolvePaecProject(projectOrId as string | PaecProject, options?.teacherId);
+
+    let projectForExport = project;
+    if (options?.enforceExportGate !== false) {
+      const exportGate = await prepareAndAuditPaecExportWithCatalog(project, SCHOOL_YEAR);
+      if (!exportGate.ok) {
+        const err = new PaecOrchestratorError(
+          'El proyecto PAEC presenta defectos críticos en el Plan Operativo que bloquean la exportación.',
+          422
+        );
+        (err as PaecOrchestratorError & { details?: Record<string, unknown> }).details = {
+          code: 'PAEC_SEMANTIC_QA_FAILED',
+          fails: exportGate.hardFails,
+          warns: exportGate.warns,
+        };
+        throw err;
+      }
+      projectForExport = exportGate.projectForExport;
+    }
+
+    try {
+      return await generatePaecPDF(
+        projectForExport,
+        options?.teacherName || 'Docente Coordinador',
+        options?.logos
+      );
+    } catch (err) {
+      if (err instanceof PaecOrchestratorError) throw err;
+      const msg = err instanceof Error ? err.message : 'Error al generar el documento PDF PAEC';
+      throw new PaecOrchestratorError(msg, 500);
+    }
   }
 
   /**
