@@ -2,6 +2,18 @@ import { sql } from '@/lib/db/client';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin, adminUnauthorized, adminForbidden } from '@/lib/admin-auth';
 import { logger } from '@/lib/logger';
+import {
+  ASSIGNABLE_USER_ROLES,
+  isAssignableUserRole,
+  isOfficialCctFormat,
+  normalizeCct,
+} from '@/lib/security/tenant-authz';
+import {
+  recordSecurityAuditEvent,
+  type SecurityAuditChange,
+} from '@/lib/security/audit-log';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getDb() { return sql(); }
 
@@ -9,22 +21,22 @@ function getDb() { return sql(); }
 export async function GET(req: NextRequest) {
   try {
     await requireAdmin();
-    const sql = getDb();
+    const db = getDb();
     const { searchParams } = new URL(req.url);
     const search = searchParams.get('q') || '';
 
     // is_blocked / is_premium may not exist in older DBs — safe migration guards
-    await sql`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN DEFAULT FALSE`
+    await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN DEFAULT FALSE`
       .catch((err) => { logger.warn('[AdminUsers] Migration guard is_blocked warning', { error: err }); });
-    await sql`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE`
+    await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE`
       .catch((err) => { logger.warn('[AdminUsers] Migration guard is_premium warning', { error: err }); });
-    // Note: last_seen_at & custom_preferences are in schema.sql DDL since 2026-08-05
 
     const teachers = search
-      ? await sql`
+      ? await db`
           SELECT
-            t.id, t.name, t.email, t.school_name, t.municipality, t.subsystem,
+            t.id, t.name, t.email, t.school_name, t.cct, t.municipality, t.subsystem,
             COALESCE(t.is_blocked, false) AS is_blocked,
+            COALESCE(t.school_locked, false) AS school_locked,
             COALESCE(t.role, 'docente') AS role,
             COALESCE(t.is_premium, false) AS is_premium,
             t.created_at,
@@ -38,10 +50,11 @@ export async function GET(req: NextRequest) {
           WHERE t.name ILIKE ${'%' + search + '%'} OR t.email ILIKE ${'%' + search + '%'}
           ORDER BY t.created_at DESC
         `
-      : await sql`
+      : await db`
           SELECT
-            t.id, t.name, t.email, t.school_name, t.municipality, t.subsystem,
+            t.id, t.name, t.email, t.school_name, t.cct, t.municipality, t.subsystem,
             COALESCE(t.is_blocked, false) AS is_blocked,
+            COALESCE(t.school_locked, false) AS school_locked,
             COALESCE(t.role, 'docente') AS role,
             COALESCE(t.is_premium, false) AS is_premium,
             t.created_at,
@@ -56,53 +69,178 @@ export async function GET(req: NextRequest) {
         `;
 
     return NextResponse.json({ teachers });
-  } catch (e: any) {
-    if (e.message === 'UNAUTHORIZED') return adminUnauthorized();
-    if (e.message === 'FORBIDDEN') return adminForbidden();
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : 'Error interno';
+    if (message === 'UNAUTHORIZED') return adminUnauthorized();
+    if (message === 'FORBIDDEN') return adminForbidden();
     logger.error('GET /api/admin/users error:', { error: e });
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 
-// PUT /api/admin/users — block/unblock or change role of a user
+// PUT /api/admin/users — block/unblock, change role (whitelisted + audited), or approve CCT reassignment
 export async function PUT(req: NextRequest) {
   try {
     const adminEmail = await requireAdmin();
-    const { teacherId, isBlocked, role, isPremium } = await req.json();
-    const sql = getDb();
+    const body = await req.json();
+    const { teacherId, isBlocked, role, isPremium, cct, schoolLocked } = body ?? {};
 
-    // Prevent admin from blocking their own account
-    if (isBlocked === true && teacherId) {
-      const selfRows = await sql`SELECT id FROM teachers WHERE email = ${adminEmail} AND id = ${teacherId}::uuid LIMIT 1`;
-      if (selfRows.length > 0) {
+    if (typeof teacherId !== 'string' || !UUID_REGEX.test(teacherId)) {
+      return NextResponse.json({ error: 'teacherId UUID inválido.' }, { status: 400 });
+    }
+
+    // C-1 / B-4: Whitelist estricta de roles asignables
+    let normalizedRole: string | undefined;
+    if (role !== undefined) {
+      if (!isAssignableUserRole(role)) {
         return NextResponse.json(
-          { error: 'No puedes bloquear tu propia cuenta de administrador.' },
+          {
+            error: `Rol no válido. Valores permitidos: ${ASSIGNABLE_USER_ROLES.join(', ')}.`,
+            code: 'INVALID_ROLE',
+          },
           { status: 400 }
         );
       }
+      normalizedRole = role.trim().toLowerCase();
     }
 
-    await sql`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN DEFAULT FALSE`
+    // M-1: Validación de CCT cuando un administrador aprueba/reasigna plantel
+    let normalizedCct: string | undefined;
+    if (cct !== undefined) {
+      const cleanCct = normalizeCct(cct);
+      if (!isOfficialCctFormat(cleanCct)) {
+        return NextResponse.json(
+          {
+            error: 'CCT inválido. Debe tener 10 caracteres oficiales SEP (ej. 21EBH0200X).',
+            code: 'INVALID_CCT',
+          },
+          { status: 400 }
+        );
+      }
+      normalizedCct = cleanCct;
+    }
+
+    if (isBlocked !== undefined && typeof isBlocked !== 'boolean') {
+      return NextResponse.json({ error: 'isBlocked debe ser booleano.' }, { status: 400 });
+    }
+    if (isPremium !== undefined && typeof isPremium !== 'boolean') {
+      return NextResponse.json({ error: 'isPremium debe ser booleano.' }, { status: 400 });
+    }
+    if (schoolLocked !== undefined && typeof schoolLocked !== 'boolean') {
+      return NextResponse.json({ error: 'schoolLocked debe ser booleano.' }, { status: 400 });
+    }
+
+    const db = getDb();
+
+    const targetRows = await db`
+      SELECT
+        id,
+        email,
+        COALESCE(role, 'docente') AS role,
+        cct,
+        COALESCE(is_blocked, false) AS is_blocked,
+        COALESCE(school_locked, false) AS school_locked,
+        COALESCE(is_premium, false) AS is_premium
+      FROM teachers
+      WHERE id = ${teacherId}::uuid
+      LIMIT 1
+    `;
+
+    if (!Array.isArray(targetRows) || targetRows.length === 0) {
+      return NextResponse.json({ error: 'Usuario no encontrado.' }, { status: 404 });
+    }
+
+    const target = targetRows[0];
+    const isSelf =
+      typeof target.email === 'string' &&
+      target.email.toLowerCase().trim() === adminEmail.toLowerCase().trim();
+
+    if (isSelf && isBlocked === true) {
+      return NextResponse.json(
+        { error: 'No puedes bloquear tu propia cuenta de administrador.' },
+        { status: 400 }
+      );
+    }
+
+    if (
+      isSelf &&
+      normalizedRole !== undefined &&
+      normalizedRole !== 'administrador' &&
+      normalizedRole !== 'admin'
+    ) {
+      return NextResponse.json(
+        { error: 'No puedes degradar tu propio rol de administrador.' },
+        { status: 400 }
+      );
+    }
+
+    await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN DEFAULT FALSE`
       .catch((err) => { logger.warn('[AdminUsers] Migration guard is_blocked warning', { error: err }); });
-    await sql`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'docente'`
+    await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'docente'`
       .catch((err) => { logger.warn('[AdminUsers] Migration guard role warning', { error: err }); });
-    await sql`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE`
+    await db`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE`
       .catch((err) => { logger.warn('[AdminUsers] Migration guard is_premium warning', { error: err }); });
 
-    if (isBlocked !== undefined) {
-      await sql`UPDATE teachers SET is_blocked = ${isBlocked} WHERE id = ${teacherId}`;
+    const changes: SecurityAuditChange[] = [];
+
+    if (isBlocked !== undefined && isBlocked !== Boolean(target.is_blocked)) {
+      await db`UPDATE teachers SET is_blocked = ${isBlocked}, updated_at = NOW() WHERE id = ${teacherId}::uuid`;
+      changes.push({ field: 'is_blocked', previous: Boolean(target.is_blocked), next: isBlocked });
     }
-    if (role !== undefined) {
-      await sql`UPDATE teachers SET role = ${role} WHERE id = ${teacherId}`;
+
+    if (normalizedRole !== undefined && normalizedRole !== String(target.role || 'docente')) {
+      await db`UPDATE teachers SET role = ${normalizedRole}, updated_at = NOW() WHERE id = ${teacherId}::uuid`;
+      changes.push({ field: 'role', previous: String(target.role || 'docente'), next: normalizedRole });
     }
-    if (isPremium !== undefined) {
-      await sql`UPDATE teachers SET is_premium = ${isPremium} WHERE id = ${teacherId}`;
+
+    if (isPremium !== undefined && isPremium !== Boolean(target.is_premium)) {
+      await db`UPDATE teachers SET is_premium = ${isPremium}, updated_at = NOW() WHERE id = ${teacherId}::uuid`;
+      changes.push({ field: 'is_premium', previous: Boolean(target.is_premium), next: isPremium });
     }
-    
-    return NextResponse.json({ success: true });
-  } catch (e: any) {
-    if (e.message === 'UNAUTHORIZED') return adminUnauthorized();
-    if (e.message === 'FORBIDDEN') return adminForbidden();
-    return NextResponse.json({ error: e.message }, { status: 500 });
+
+    if (normalizedCct !== undefined) {
+      const effectiveLock = schoolLocked !== undefined ? schoolLocked : true;
+      await db`
+        UPDATE teachers
+        SET cct = ${normalizedCct}, school_locked = ${effectiveLock}, updated_at = NOW()
+        WHERE id = ${teacherId}::uuid
+      `;
+      if (normalizedCct !== normalizeCct(target.cct)) {
+        changes.push({ field: 'cct', previous: target.cct ? String(target.cct) : null, next: normalizedCct });
+      }
+      if (effectiveLock !== Boolean(target.school_locked)) {
+        changes.push({ field: 'school_locked', previous: Boolean(target.school_locked), next: effectiveLock });
+      }
+    } else if (schoolLocked !== undefined && schoolLocked !== Boolean(target.school_locked)) {
+      await db`UPDATE teachers SET school_locked = ${schoolLocked}, updated_at = NOW() WHERE id = ${teacherId}::uuid`;
+      changes.push({ field: 'school_locked', previous: Boolean(target.school_locked), next: schoolLocked });
+    }
+
+    if (changes.length > 0) {
+      const hasRoleChange = changes.some((c) => c.field === 'role');
+      const hasCctChange = changes.some((c) => c.field === 'cct' || c.field === 'school_locked');
+      await recordSecurityAuditEvent(
+        {
+          actorEmail: adminEmail,
+          action: hasRoleChange
+            ? 'ADMIN_ROLE_CHANGE'
+            : hasCctChange
+              ? 'ADMIN_CCT_OVERRIDE'
+              : 'ADMIN_USER_UPDATE',
+          targetTeacherId: teacherId,
+          targetEmail: typeof target.email === 'string' ? target.email : null,
+          changes,
+        },
+        db
+      );
+    }
+
+    return NextResponse.json({ success: true, changes });
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : 'Error interno';
+    if (message === 'UNAUTHORIZED') return adminUnauthorized();
+    if (message === 'FORBIDDEN') return adminForbidden();
+    logger.error('PUT /api/admin/users error:', { error: e });
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

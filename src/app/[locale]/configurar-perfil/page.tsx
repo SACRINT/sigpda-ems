@@ -34,6 +34,8 @@ export default async function ConfigurarPerfilPage({
       teacherName={session.user.name || session.user.email}
       teacherEmail={session.user.email}
       editMode={Boolean(teacher.profile_completed)}
+      currentRole={(teacher.role as string) || 'docente'}
+      schoolLocked={Boolean(teacher.school_locked || teacher.cct)}
       currentData={{
         schoolName: (teacher.school_name as string) || '',
         municipality: (teacher.municipality as string) || '',
