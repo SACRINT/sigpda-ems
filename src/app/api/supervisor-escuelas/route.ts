@@ -1,28 +1,14 @@
 import { NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { sql, getTeacherByEmail } from '@/lib/db';
-import { isAdmin } from '@/lib/admin-unified';
+import { sql } from '@/lib/db';
+import { SUPERVISION_ROLES, guardRole } from '@/lib/rbac';
 import { logger } from '@/lib/logger';
-
-async function getSupervisorId(email: string) {
-  const teacher = await getTeacherByEmail(email);
-  if (!teacher) return null;
-  const isUserAdmin = await isAdmin(email, teacher.role);
-  if (teacher.role !== 'supervisor' && !isUserAdmin) return null;
-  return teacher.id as string;
-}
 
 // ── GET: listar escuelas de la zona ─────────────────────────────────────────
 export async function GET() {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-    const supervisorId = await getSupervisorId(session.user.email);
-    if (!supervisorId) {
-      return NextResponse.json({ error: 'Solo los supervisores pueden ver su zona' }, { status: 403 });
-    }
+    const guard = await guardRole(SUPERVISION_ROLES);
+    if (!guard.ok) return guard.response;
+    const supervisorId = guard.context.teacher.id as string;
 
     const escuelas = await sql()`
       SELECT id, nombre, cct, municipio, subsistema,
@@ -43,14 +29,9 @@ export async function GET() {
 // ── POST: agregar escuela a la zona ─────────────────────────────────────────
 export async function POST(req: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-    const supervisorId = await getSupervisorId(session.user.email);
-    if (!supervisorId) {
-      return NextResponse.json({ error: 'Solo los supervisores pueden agregar escuelas' }, { status: 403 });
-    }
+    const guard = await guardRole(SUPERVISION_ROLES);
+    if (!guard.ok) return guard.response;
+    const supervisorId = guard.context.teacher.id as string;
 
     const body = await req.json();
     const { nombre, cct, municipio, subsistema, directorNombre, directorEmail } = body;
@@ -86,14 +67,9 @@ export async function POST(req: Request) {
 // ── PUT: editar escuela ──────────────────────────────────────────────────────
 export async function PUT(req: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-    const supervisorId = await getSupervisorId(session.user.email);
-    if (!supervisorId) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
-    }
+    const guard = await guardRole(SUPERVISION_ROLES);
+    if (!guard.ok) return guard.response;
+    const supervisorId = guard.context.teacher.id as string;
 
     const body = await req.json();
     const { id, nombre, cct, municipio, subsistema, directorNombre, directorEmail, activa } = body;
@@ -122,14 +98,9 @@ export async function PUT(req: Request) {
 // ── DELETE: quitar escuela de la zona ───────────────────────────────────────
 export async function DELETE(req: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-    const supervisorId = await getSupervisorId(session.user.email);
-    if (!supervisorId) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
-    }
+    const guard = await guardRole(SUPERVISION_ROLES);
+    if (!guard.ok) return guard.response;
+    const supervisorId = guard.context.teacher.id as string;
 
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');

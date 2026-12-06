@@ -105,18 +105,29 @@ describe('Fase 5 — API Endpoints REST v1 & SSE (GAP-003)', () => {
       expect(res.status).toBe(403);
     });
 
-    it('retorna 200 con zone y trends cuando es supervisor autorizado', async () => {
+    it('retorna 200 con zone y trends cuando es supervisor autorizado en su propia zona', async () => {
       vi.mocked(auth).mockResolvedValueOnce({ user: { email: 'supervisor@seppuebla.gob.mx' } } as never);
       vi.mocked(getTeacherByEmail).mockResolvedValueOnce({ id: 's-1', role: 'supervisor' } as never);
       vi.mocked(isAdmin).mockResolvedValueOnce(false);
 
-      const req = new NextRequest('http://localhost:3000/api/analytics/v1/zone/zona-01?days=30');
-      const res = await getZoneHandler(req, { params: Promise.resolve({ zoneId: 'zona-01' }) });
+      const req = new NextRequest('http://localhost:3000/api/analytics/v1/zone/current?days=30');
+      const res = await getZoneHandler(req, { params: Promise.resolve({ zoneId: 'current' }) });
 
       expect(res.status).toBe(200);
       const json = await res.json();
-      expect(json.zone.zoneId).toBe('zona-01');
+      expect(json.zone.zoneId).toBe('s-1');
       expect(json.trends.length).toBeGreaterThan(0);
+    });
+
+    it('retorna 403 (C-3 anti-IDOR) si un supervisor intenta consultar una zona ajena', async () => {
+      vi.mocked(auth).mockResolvedValueOnce({ user: { email: 'supervisor@seppuebla.gob.mx' } } as never);
+      vi.mocked(getTeacherByEmail).mockResolvedValueOnce({ id: 's-1', role: 'supervisor' } as never);
+      vi.mocked(isAdmin).mockResolvedValueOnce(false);
+
+      const req = new NextRequest('http://localhost:3000/api/analytics/v1/zone/zona-ajena-999?days=30');
+      const res = await getZoneHandler(req, { params: Promise.resolve({ zoneId: 'zona-ajena-999' }) });
+
+      expect(res.status).toBe(403);
     });
   });
 
@@ -171,14 +182,14 @@ describe('Fase 5 — API Endpoints REST v1 & SSE (GAP-003)', () => {
   });
 
   describe('4. GET /api/analytics/v1/stream (SSE)', () => {
-    it('retorna 200 con Content-Type text/event-stream para sesión autorizada', async () => {
+    it('retorna 200 con Content-Type text/event-stream para sesión autorizada en su zona', async () => {
       vi.mocked(auth).mockResolvedValueOnce({
         user: { id: 's-1', email: 'supervisor@seppuebla.gob.mx', role: 'supervisor', is_admin: false },
       } as never);
       vi.mocked(getTeacherByEmail).mockResolvedValueOnce({ id: 's-1', role: 'supervisor' } as never);
       vi.mocked(isAdmin).mockResolvedValueOnce(false);
 
-      const req = new NextRequest('http://localhost:3000/api/analytics/v1/stream?zoneId=zona-01');
+      const req = new NextRequest('http://localhost:3000/api/analytics/v1/stream?zoneId=current');
       const res = await getStreamHandler(req);
 
       expect(res.status).toBe(200);

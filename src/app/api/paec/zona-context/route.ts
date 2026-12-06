@@ -1,25 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
 import { getZoneContextForSchool } from '@/lib/zone-sync-service';
 import { logger } from '@/lib/logger';
+import {
+  assertSchoolScopeAccess,
+  guardActivePrincipal,
+  normalizeCct,
+} from '@/lib/security/tenant-authz';
 
 export const runtime = 'nodejs';
 
 export async function GET(req: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 404 });
-    }
+    const guard = await guardActivePrincipal();
+    if (!guard.ok) return guard.response;
+    const { principal } = guard;
 
     const { searchParams } = new URL(req.url);
-    const cct = searchParams.get('cct')?.trim().toUpperCase() || teacher.school_cct?.trim().toUpperCase() || '';
+    const requestedCct = normalizeCct(searchParams.get('cct'));
+    // M-3: Usar `principal.cct` (`teacher.cct` real, corrigiendo el inexistente `teacher.school_cct`)
+    const cct = requestedCct || principal.cct;
 
     if (!cct) {
       return NextResponse.json(
@@ -28,12 +27,20 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const zoneContext = await getZoneContextForSchool(cct);
+    // M-3: Validar que el CCT pertenezca al alcance autorizado del usuario
+    const scope = await assertSchoolScopeAccess(principal, cct, {
+      allowDocenteOwnCct: true,
+    });
+    if (!scope.authorized) {
+      return NextResponse.json({ error: scope.error }, { status: scope.status });
+    }
+
+    const zoneContext = await getZoneContextForSchool(scope.cct);
 
     if (!zoneContext.found) {
       return NextResponse.json({
         found: false,
-        message: `No se encontró Cartografía de Zona activa para el CCT ${cct}.`,
+        message: `No se encontró Cartografía de Zona activa para el CCT ${scope.cct}.`,
       });
     }
 

@@ -5,9 +5,6 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
-import { isAdmin } from '@/lib/admin-unified';
 import {
   getActiveSupervisoryAlerts,
   triggerSupervisoryAlert,
@@ -15,30 +12,24 @@ import {
   type SupervisoryAlertInput,
 } from '@/lib/analytics/alert-engine';
 import { logger } from '@/lib/logger';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
+    const guard = await guardActivePrincipal();
+    if (!guard.ok) return guard.response;
+    const { principal } = guard;
 
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 404 });
-    }
-
-    const allowed = await isAdmin(session.user.email);
-    if (!allowed && teacher.role !== 'supervisor' && teacher.role !== 'director') {
+    if (!principal.isAdmin && principal.role !== 'supervisor' && principal.role !== 'director') {
       return NextResponse.json({ error: 'Acceso denegado: Rol de supervisión requerido' }, { status: 403 });
     }
 
     const { searchParams } = new URL(request.url);
     const limit = Math.min(Number(searchParams.get('limit')) || 20, 100);
 
-    const alerts = await getActiveSupervisoryAlerts(teacher.id, { limit });
+    const alerts = await getActiveSupervisoryAlerts(principal.id, { limit });
     return NextResponse.json({ alerts, count: alerts.length });
   } catch (error) {
     logger.error('[API-Analytics-Alerts] Error consultando alertas:', error);
@@ -49,19 +40,12 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
+    const guard = await guardActivePrincipal();
+    if (!guard.ok) return guard.response;
+    const { principal } = guard;
 
-    const allowed = await isAdmin(session.user.email);
-    if (!allowed) {
+    if (!principal.isAdmin) {
       return NextResponse.json({ error: 'Acceso denegado: Administrador requerido' }, { status: 403 });
-    }
-
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 404 });
     }
 
     const body = await request.json();
@@ -72,14 +56,14 @@ export async function POST(request: NextRequest) {
     };
 
     if (action === 'resolve' && alertId) {
-      const ok = await resolveSupervisoryAlert(alertId, teacher.id);
+      const ok = await resolveSupervisoryAlert(alertId, principal.id);
       return NextResponse.json({ success: ok, resolvedId: alertId });
     }
 
     if (action === 'trigger' && alertInput && alertInput.alertType) {
       const newAlert = await triggerSupervisoryAlert({
         alertType: alertInput.alertType,
-        supervisorId: teacher.id,
+        supervisorId: principal.id,
         teacherId: alertInput.teacherId,
         teacherName: alertInput.teacherName,
         schoolCct: alertInput.schoolCct,

@@ -1,31 +1,14 @@
 import { NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { sql, getTeacherByEmail } from '@/lib/db';
-import { isAdmin } from '@/lib/admin-unified';
+import { sql } from '@/lib/db';
+import { DIRECTIVO_ROLES, guardRole } from '@/lib/rbac';
 import { normalizarCargo } from '@/lib/utils/normalize';
 import { logger } from '@/lib/logger';
 
-async function getDirectorId(email: string) {
-  const teacher = await getTeacherByEmail(email);
-  if (!teacher) return null;
-  const isUserAdmin = await isAdmin(email, teacher.role);
-  if (teacher.role !== 'director' && !isUserAdmin) return null;
-  return teacher.id as string;
-}
-
-
-
 export async function POST(req: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const directorId = await getDirectorId(session.user.email);
-    if (!directorId) {
-      return NextResponse.json({ error: 'Solo los directores y administradores pueden importar personal' }, { status: 403 });
-    }
+    const guard = await guardRole(DIRECTIVO_ROLES);
+    if (!guard.ok) return guard.response;
+    const directorId = guard.context.teacher.id as string;
 
     const body = await req.json();
     const { personal } = body;
