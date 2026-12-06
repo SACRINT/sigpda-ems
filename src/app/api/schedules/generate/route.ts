@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
+import { guardActiveScheduleTeacher } from '@/lib/horarios/route-auth';
 import { isFeatureEnabled } from '@/lib/platform/feature-flags';
 import {
   horariosOrchestrator,
@@ -19,15 +18,9 @@ export const maxDuration = 60;
  */
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const guard = await guardActiveScheduleTeacher();
+    if (!guard.ok) return guard.response;
+    const { teacher } = guard;
 
     if (!isFeatureEnabled('HORARIOS_ORCHESTRATOR_V2')) {
       return NextResponse.json(

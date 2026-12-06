@@ -22,6 +22,13 @@ interface CatalogVariant {
   normalizedPattern: string;
   regex: RegExp;
   length: number;
+  orderIndex: number;
+}
+
+interface VariantIndex {
+  variants: CatalogVariant[];
+  byAnchorWord: Map<string, CatalogVariant[]>;
+  alwaysCheck: CatalogVariant[];
 }
 
 function escapeRegExp(str: string): string {
@@ -29,9 +36,10 @@ function escapeRegExp(str: string): string {
 }
 
 /**
- * Cache singleton de variantes precompiladas de matching ordenadas de mayor a menor longitud.
+ * Cache singleton de variantes precompiladas ordenadas de mayor a menor longitud
+ * e indexadas por su token alfanumérico más específico (aceleración O(1) sin pérdida).
  */
-let cachedVariants: CatalogVariant[] | null = null;
+let cachedVariantIndex: VariantIndex | null = null;
 
 const DANGLING_CONNECTORS = new Set([
   'de', 'del', 'para', 'con', 'en', 'por', 'sin', 'a', 'al', 'y', 'o', 'e', 'u', 'la', 'el', 'los', 'las', 'un', 'una',
@@ -65,8 +73,8 @@ const AMBIGUOUS_GENERIC_PREFIXES = new Set([
   'cinta de', 'cintas de',
 ]);
 
-function getSortedVariants(): CatalogVariant[] {
-  if (cachedVariants) return cachedVariants;
+function getVariantIndex(): VariantIndex {
+  if (cachedVariantIndex) return cachedVariantIndex;
 
   const rawVariantsMap = new Map<string, string>(); // normalizedPattern -> slug
 
@@ -137,13 +145,40 @@ function getSortedVariants(): CatalogVariant[] {
       normalizedPattern: pattern,
       regex: new RegExp(`\\b${escaped}\\b`, 'gi'),
       length: pattern.length,
+      orderIndex: 0,
     });
   }
 
   // Ordenar de mayor a menor longitud para priorizar las frases más específicas
   list.sort((a, b) => b.length - a.length);
-  cachedVariants = list;
-  return cachedVariants;
+
+  const byAnchorWord = new Map<string, CatalogVariant[]>();
+  const alwaysCheck: CatalogVariant[] = [];
+
+  for (let idx = 0; idx < list.length; idx++) {
+    const variant = list[idx];
+    variant.orderIndex = idx;
+    const pat = variant.normalizedPattern;
+    const tokens = pat.match(/[a-z0-9]+/g);
+    if (!tokens || tokens.length === 0 || pat.startsWith('-') || pat.endsWith('-')) {
+      alwaysCheck.push(variant);
+      continue;
+    }
+    // Elegir el token más largo como ancla para minimizar colisiones
+    let anchor = tokens[0];
+    for (let t = 1; t < tokens.length; t++) {
+      if (tokens[t].length > anchor.length) anchor = tokens[t];
+    }
+    const bucket = byAnchorWord.get(anchor);
+    if (bucket) {
+      bucket.push(variant);
+    } else {
+      byAnchorWord.set(anchor, [variant]);
+    }
+  }
+
+  cachedVariantIndex = { variants: list, byAnchorWord, alwaysCheck };
+  return cachedVariantIndex;
 }
 
 interface MatchSpan {
@@ -160,7 +195,26 @@ function findSpansInSegment(segment: string, options?: AutoTokenizeOptions): Mat
   if (!segment || !/[a-zA-Z]/.test(segment)) return [];
 
   const normSegment = normalizeUnicode(segment);
-  const variants = getSortedVariants();
+  const { byAnchorWord, alwaysCheck } = getVariantIndex();
+  const wordTokens = normSegment.match(/[a-z0-9]+/g);
+  if (!wordTokens && alwaysCheck.length === 0) return [];
+
+  const candidateSet = new Set<CatalogVariant>(alwaysCheck);
+  if (wordTokens) {
+    const uniqueWords = new Set(wordTokens);
+    for (const word of uniqueWords) {
+      const bucket = byAnchorWord.get(word);
+      if (bucket) {
+        for (let i = 0; i < bucket.length; i++) {
+          candidateSet.add(bucket[i]);
+        }
+      }
+    }
+  }
+  if (candidateSet.size === 0) return [];
+
+  // Preservar el orden determinista de mayor a menor longitud antes de resolver solapamientos
+  const candidates = Array.from(candidateSet).sort((a, b) => a.orderIndex - b.orderIndex);
   const spans: MatchSpan[] = [];
 
   const normUac = options?.uacName
@@ -173,7 +227,7 @@ function findSpansInSegment(segment: string, options?: AutoTokenizeOptions): Mat
     ? /dibujo|expresion grafica|arquitectur|cad\b|pensamiento matematico|fisica|quimica/i.test(normUac)
     : false;
 
-  for (const variant of variants) {
+  for (const variant of candidates) {
     variant.regex.lastIndex = 0;
     let match: RegExpExecArray | null;
 

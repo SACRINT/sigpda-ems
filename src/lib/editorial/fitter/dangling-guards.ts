@@ -106,6 +106,32 @@ const DANGLING_WORDS_SET = new Set([
 
 const TRAILING_OPERATOR_RE = /[=+\-*/×÷·^<>≈≤≥(\[{,;:]\s*\.?\s*$/;
 
+const VALID_SHORT_SPANISH_WORDS = new Set([
+  'el', 'la', 'un', 'mi', 'tu', 'su', 'lo', 'él', 'sí', 'no', 'fe', 'yo',
+  'me', 'te', 'se', 'le', 'os', 'ir', 'va', 've', 'vi', 'da', 'di', 'ha',
+  'he', 'sé', 'té', 'ti', 'mí', 'al', 'de', 'en', 'ya', 'es', 'ni', 'o',
+  'y', 'a', 'e', 'x', 'z', 'm', 'b', 'c', 'n', 'r', 't', 'ph', 'ac', 'dc',
+]);
+
+const FINITE_VERB_RE =
+  /(?:^|[\s,(¿¡])(?:es|son|fue|fueron|ser[áa]n?|est[áaé]n?|tiene[ns]?|posee[ns]?|permite[ns]?|garantiza[ns]?|traduce[ns]?|determina[ns]?|modela[ns]?|representa[ns]?|relaciona[ns]?|funciona[ns]?|cambia[ns]?|var[ií]a[ns]?|crece[ns]?|aumenta[ns]?|disminuye[ns]?|sube[ns]?|baja[ns]?|cumple[ns]?|aplica[ns]?|sirve[ns]?|ayuda[ns]?|genera[ns]?|produce[ns]?|forma[ns]?|mide[ns]?|suma[ns]?|difiere[ns]?|coincide[ns]?|detecta[ns]?|trabaj[oó]|ocurri[oó]|se\s+[a-záéíóúñ]{3,}|pueden?|deben?|influye[ns]?|afecta[ns]?|impacta[ns]?|resuelve[ns]?|valida[ns]?|confirma[ns]?|muestra[ns]?|demuestra[ns]?|indica[ns]?|expresa[ns]?|describe[ns]?|corresponde[ns]?|cortan?|cruzan?|intersectan?|son\s+congruentes|[a-záéíóúñ]{3,}(?:aron|ieron|aste|iste|aban|[ií]an|r[ií]as?|r[ií]an?|ando|iendo)|[a-záéíóúñ]{3,}(?:ar|er|ir)(?:lo|la|los|las|se))(?=$|[\s.,;:!?)])/i;
+
+const SUB_CLAUSE_RE =
+  /\b(?:(?:asegurar|verificar|garantizar|comprobar|comprueba|aseg[uú]rate\s+de|anota|registra|mostrar|indicar|confirmar|explicar|analizar|identificar|posibilita|posibilitan|permite|permiten|servicios\s+p[uú]blicos|normas|reglas)\s+que|(?:escribe|redacta|halla|calcula|determina|encuentra|indica|explica|identifica)\s+(?:en\s+tu\s+(?:libreta|cuaderno|bit[aá]cora)\s+)?qu[eé])\s+([^.?!]{4,58})\.?$/i;
+
+const SUB_CLAUSE_VERB_RE =
+  /(?:^|[\s,(¿¡])(?:es|son|est[aáeé]n?|sea[ns]?|se\s+[a-záéíóúñ]{3,}|haya[ns]?|hay|debe[ns]?|puede[ns]?|tiene[ns]?|tenga[ns]?|hace[ns]?|haga[ns]?|quede[ns]?|queda[ns]?|coincida[ns]?|coincide[ns]?|cumpla[ns]?|cumple[ns]?|funcione[ns]?|funciona[ns]?|opere[ns]?|opera[ns]?|resulte[ns]?|resulta[ns]?|guarde[ns]?|mantenga[ns]?|mantiene[ns]?|disminuya[ns]?|aumenta[ns]?|aumente[ns]?|refleje[ns]?|exista[ns]?|protege[ns]?|impide[ns]?|mejora[ns]?|evita[ns]?|reduce[ns]?|var[ií]a[ns]?|cambia[ns]?|presenta[ns]?|muestra[ns]?|indica[ns]?|corresponda[ns]?|corresponde[ns]?|representa[ns]?|incluye[ns]?|incluya[ns]?|contiene[ns]?|contenga[ns]?|requiere[ns]?|exige[ns]?|garantiza[ns]?|garantice[ns]?|asegura[ns]?|asegure[ns]?|valida[ns]?|justifica[ns]?|sirve[ns]?|ayuda[ns]?|ocurre[ns]?|ocurri[oó]|sucede[ns]?|baja[ns]?|sube[ns]?|cae[ns]?|mide[ns]?|pesa[ns]?|cuesta[ns]?|dura[ns]?|suma[ns]?|sume[ns]?|difiere[ns]?|suene[ns]?|suena[ns]?|visualice[ns]?|fortaleciste|aprendiste|obtuviste|lograste|cambi[oó]|trabaj[oó]|afecta[ns]?|influye[ns]?|aplica[ns]?|utiliza[ns]?|emplea[ns]?|permite[ns]?|permita[ns]?|alcance[ns]?|alcanza[ns]?|supere[ns]?|supera[ns]?|podr[ií]a[ns]?|deber[ií]a[ns]?|tendr[ií]a[ns]?|har[ií]a[ns]?|ser[ií]a[ns]?|habr[ií]a[ns]?|[a-záéíóúñ]{2,}(?:aron|ieron|aste|iste|aban|[ií]an|ar[aá][ns]?|er[aá][ns]?|ir[aá][ns]?|ar[ií]a[ns]?|er[ií]a[ns]?|ir[ií]a[ns]?|ando|iendo))(?=$|[\s.,;:!?)])/i;
+
+const COMO_TAIL_RE =
+  /\b(?:explica[rn]?|comprende[rn]?|identifica[rn]?|analiza[rn]?|calcula[rn]?|determina[rn]?|demuestra[ns]?|argumenta[rn]?|describe[ns]?|muestra[ns]?|detalla[rn]?|justifica[rn]?|verifica[rn]?|sabe[rn]?)\s+c[oó]mo\s+([^.?!]{4,75})[.?!]?$/i;
+
+const SI_TAIL_RE = /\bsi\s+(?:el|la|los|las|un|una|est[ea]s?|es[oa]s?|tus?|sus?)\s+([^.?!]{2,55})[.?!]?$/i;
+
+const SIN_VERIFICAR_QUE_RE =
+  /\bsin\s+(?:verificar|comprobar|revisar|validar|confirmar)\s+que\s+(?:el|la|los|las|un|una)\s+([^.?!]{2,45})[.?!]?$/i;
+
+const DELIMITER_CHECK_RE = /[([{«¿¡)\]}»?!]/;
+
 /**
  * Detecta si un texto termina truncado a mitad de oración, en palabra colgada o en operador matemático.
  */
@@ -114,40 +140,49 @@ export function hasDanglingEnding(raw: string): boolean {
   if (!clean) return false;
 
   if (TRAILING_OPERATOR_RE.test(clean)) return true;
-  if (/[+\-*/×÷]\s*:/.test(clean)) return true;
+  if (clean.includes(':') && /[+\-*/×÷]\s*:/.test(clean)) return true;
 
   // Delimitadores abiertos sin cerrar (o cierre huérfano antes de apertura, excluyendo viñetas "1) ... 2)").
-  const openDelimiters = (clean.match(/[([{«¿¡]/g) || []).length;
-  const closeDelimiters = (clean.match(/[)\]}»?!]/g) || []).length;
-  if (openDelimiters > closeDelimiters) return true;
-  if (clean.includes('¿') && !clean.includes('?')) return true;
+  if (DELIMITER_CHECK_RE.test(clean)) {
+    const openDelimiters = (clean.match(/[([{«¿¡]/g) || []).length;
+    const closeDelimiters = (clean.match(/[)\]}»?!]/g) || []).length;
+    if (openDelimiters > closeDelimiters) return true;
+    if (clean.includes('¿') && !clean.includes('?')) return true;
+    const withoutListMarkers = clean.replace(/(?:^|[\s:;])\d{1,2}\)(?=\s|$|\.)/g, ' ');
+    if (/^[^(\[{]*[)\]}]/.test(withoutListMarkers)) return true;
+    // Lista numerada truncada antes del ítem ("... 3) Cálculo..., y 4).")
+    if (/\by\s+[1-9]\d?\)\.?$/i.test(clean)) return true;
+  }
   // Comillas tipográficas o simples sin cerrar (ignorando apóstrofes/contracciones como don't, L'Hôpital y derivadas f'(x), y')
-  const doubleQuoteCount = (clean.match(/"/g) || []).length;
-  if (doubleQuoteCount % 2 === 1) return true;
-  const withoutContractions = clean
-    .replace(/(?<=[A-Za-zÁÉÍÓÚÜÑáéíóúüñ])'(?=[A-Za-zÁÉÍÓÚÜÑáéíóúüñ(])/g, '')
-    .replace(/(?<![A-Za-zÁÉÍÓÚÜÑáéíóúüñ'])[fghxyuvFGHY]'(?=\s*[(=+\-*/])/g, '');
-  const singleQuoteCount = (withoutContractions.match(/'/g) || []).length;
-  if (singleQuoteCount % 2 === 1) return true;
-  const withoutListMarkers = clean.replace(/(?:^|[\s:;])\d{1,2}\)(?=\s|$|\.)/g, ' ');
-  if (/^[^(\[{]*[)\]}]/.test(withoutListMarkers)) return true;
-  // Lista numerada truncada antes del ítem ("... 3) Cálculo..., y 4).")
-  if (/\by\s+[1-9]\d?\)\.?$/i.test(clean)) return true;
+  if (clean.includes('"')) {
+    const doubleQuoteCount = (clean.match(/"/g) || []).length;
+    if (doubleQuoteCount % 2 === 1) return true;
+  }
+  if (clean.includes("'")) {
+    const withoutContractions = clean
+      .replace(/(?<=[A-Za-zÁÉÍÓÚÜÑáéíóúüñ])'(?=[A-Za-zÁÉÍÓÚÜÑáéíóúüñ(])/g, '')
+      .replace(/(?<![A-Za-zÁÉÍÓÚÜÑáéíóúüñ'])[fghxyuvFGHY]'(?=\s*[(=+\-*/])/g, '');
+    const singleQuoteCount = (withoutContractions.match(/'/g) || []).length;
+    if (singleQuoteCount % 2 === 1) return true;
+  }
 
   // Cláusulas subordinadas huérfanas sin oración principal ("Para realizar...", "Al conocer...", "Si el ancho es 'x'.")
-  const outsideParensClean = clean.replace(/\([^)]*\)/g, '');
-  if (
-    (/^Para\s+[a-záéíóúñ]+(?:ar|er|ir)\b/i.test(outsideParensClean) &&
-      !/[,:?;!]/.test(outsideParensClean) &&
-      !/\.\s+\S/.test(outsideParensClean)) ||
-    (/^Al\s+[a-záéíóúñ]+(?:ar|er|ir)\b/i.test(outsideParensClean) &&
-      !/[,:?;!]/.test(outsideParensClean) &&
-      !/\.\s+\S/.test(outsideParensClean)) ||
-    (/^Si\s+/i.test(outsideParensClean) &&
-      !/[,?;!]/.test(outsideParensClean) &&
-      !/\.\s+\S/.test(outsideParensClean))
-  ) {
-    return true;
+  const firstCh = clean[0];
+  if (firstCh === 'P' || firstCh === 'p' || firstCh === 'A' || firstCh === 'a' || firstCh === 'S' || firstCh === 's') {
+    const outsideParensClean = clean.includes('(') ? clean.replace(/\([^)]*\)/g, '') : clean;
+    if (
+      (/^Para\s+[a-záéíóúñ]+(?:ar|er|ir)\b/i.test(outsideParensClean) &&
+        !/[,:?;!]/.test(outsideParensClean) &&
+        !/\.\s+\S/.test(outsideParensClean)) ||
+      (/^Al\s+[a-záéíóúñ]+(?:ar|er|ir)\b/i.test(outsideParensClean) &&
+        !/[,:?;!]/.test(outsideParensClean) &&
+        !/\.\s+\S/.test(outsideParensClean)) ||
+      (/^Si\s+/i.test(outsideParensClean) &&
+        !/[,?;!]/.test(outsideParensClean) &&
+        !/\.\s+\S/.test(outsideParensClean))
+    ) {
+      return true;
+    }
   }
 
   // Cláusula relativa posesiva truncada sin verbo al final (", cuya identificación.", "para un estudiante cuyo texto.")
@@ -227,9 +262,9 @@ export function hasDanglingEnding(raw: string): boolean {
   }
 
   // Cláusula subordinada con sujeto nominal sin verbo al cierre ("asegurar que las acotaciones.", "que el municipio.", "comprueba que el equipo de proyección o soporte visual.", "anota que 200 gramos de agua líquida a 0 °C.", "posibilita que tus pares.", "escribe qué habilidades técnicas y comunicativas.")
-  const subClauseMatch = clean.match(
-    /\b(?:(?:asegurar|verificar|garantizar|comprobar|comprueba|aseg[uú]rate\s+de|anota|registra|mostrar|indicar|confirmar|explicar|analizar|identificar|posibilita|posibilitan|permite|permiten|servicios\s+p[uú]blicos|normas|reglas)\s+que|(?:escribe|redacta|halla|calcula|determina|encuentra|indica|explica|identifica)\s+(?:en\s+tu\s+(?:libreta|cuaderno|bit[aá]cora)\s+)?qu[eé])\s+([^.?!]{4,58})\.?$/i
-  );
+  const cleanLower = clean.toLowerCase();
+  const subClauseMatch =
+    cleanLower.includes('que ') || cleanLower.includes('qué ') ? clean.match(SUB_CLAUSE_RE) : null;
   if (subClauseMatch) {
     const tail = subClauseMatch[1]!.trim();
     const tailWords = tail.split(/\s+/).filter(Boolean);
@@ -237,10 +272,7 @@ export function hasDanglingEnding(raw: string): boolean {
     // sin verbo finito ni infinitivo/participio predicativo.
     // Nota: en RegExp JS sin /u, \b no coincide tras letras acentuadas (esté, está, cambió); usar lookahead de delimitador.
     const looksLikeNounPhraseOnly =
-      tailWords.length <= 7 &&
-      !/(?:^|[\s,(¿¡])(?:es|son|est[aáeé]n?|sea[ns]?|se\s+[a-záéíóúñ]{3,}|haya[ns]?|hay|debe[ns]?|puede[ns]?|tiene[ns]?|tenga[ns]?|hace[ns]?|haga[ns]?|quede[ns]?|queda[ns]?|coincida[ns]?|coincide[ns]?|cumpla[ns]?|cumple[ns]?|funcione[ns]?|funciona[ns]?|opere[ns]?|opera[ns]?|resulte[ns]?|resulta[ns]?|guarde[ns]?|mantenga[ns]?|mantiene[ns]?|disminuya[ns]?|aumenta[ns]?|aumente[ns]?|refleje[ns]?|exista[ns]?|protege[ns]?|impide[ns]?|mejora[ns]?|evita[ns]?|reduce[ns]?|var[ií]a[ns]?|cambia[ns]?|presenta[ns]?|muestra[ns]?|indica[ns]?|corresponda[ns]?|corresponde[ns]?|representa[ns]?|incluye[ns]?|incluya[ns]?|contiene[ns]?|contenga[ns]?|requiere[ns]?|exige[ns]?|garantiza[ns]?|garantice[ns]?|asegura[ns]?|asegure[ns]?|valida[ns]?|justifica[ns]?|sirve[ns]?|ayuda[ns]?|ocurre[ns]?|ocurri[oó]|sucede[ns]?|baja[ns]?|sube[ns]?|cae[ns]?|mide[ns]?|pesa[ns]?|cuesta[ns]?|dura[ns]?|suma[ns]?|sume[ns]?|difiere[ns]?|suene[ns]?|suena[ns]?|visualice[ns]?|fortaleciste|aprendiste|obtuviste|lograste|cambi[oó]|trabaj[oó]|afecta[ns]?|influye[ns]?|aplica[ns]?|utiliza[ns]?|emplea[ns]?|permite[ns]?|permita[ns]?|alcance[ns]?|alcanza[ns]?|supere[ns]?|supera[ns]?|podr[ií]a[ns]?|deber[ií]a[ns]?|tendr[ií]a[ns]?|har[ií]a[ns]?|ser[ií]a[ns]?|habr[ií]a[ns]?|[a-záéíóúñ]{2,}(?:aron|ieron|aste|iste|aban|[ií]an|ar[aá][ns]?|er[aá][ns]?|ir[aá][ns]?|ar[ií]a[ns]?|er[ií]a[ns]?|ir[ií]a[ns]?|ando|iendo))(?=$|[\s.,;:!?)])/i.test(
-        tail
-      );
+      tailWords.length <= 7 && !SUB_CLAUSE_VERB_RE.test(tail);
     if (looksLikeNounPhraseOnly) {
       return true;
     }
@@ -429,12 +461,6 @@ export function hasDanglingEnding(raw: string): boolean {
   );
   if (prepStubMatch) {
     const stub = prepStubMatch[1].toLowerCase();
-    const VALID_SHORT_SPANISH_WORDS = new Set([
-      'el', 'la', 'un', 'mi', 'tu', 'su', 'lo', 'él', 'sí', 'no', 'fe', 'yo',
-      'me', 'te', 'se', 'le', 'os', 'ir', 'va', 've', 'vi', 'da', 'di', 'ha',
-      'he', 'sé', 'té', 'ti', 'mí', 'al', 'de', 'en', 'ya', 'es', 'ni', 'o',
-      'y', 'a', 'e', 'x', 'z', 'm', 'b', 'c', 'n', 'r', 't', 'ph', 'ac', 'dc',
-    ]);
     if (!VALID_SHORT_SPANISH_WORDS.has(stub)) {
       return true;
     }
@@ -530,27 +556,31 @@ export function hasDanglingEnding(raw: string): boolean {
   // Cláusula subordinada con "cómo" o "si" o "sin verificar que ..." truncada antes de su verbo principal
   // (ej. "Explicar cómo el Teorema de Pitágoras.", "Argumenta si estas secciones.", "sin verificar que la gráfica.")
   // Nota: usar lookahead de delimitador en vez de \b al final de verbos con tilde (está, será, trabajó, ocurrió).
-  const finiteVerbRe =
-    /(?:^|[\s,(¿¡])(?:es|son|fue|fueron|ser[áa]n?|est[áaé]n?|tiene[ns]?|posee[ns]?|permite[ns]?|garantiza[ns]?|traduce[ns]?|determina[ns]?|modela[ns]?|representa[ns]?|relaciona[ns]?|funciona[ns]?|cambia[ns]?|var[ií]a[ns]?|crece[ns]?|aumenta[ns]?|disminuye[ns]?|sube[ns]?|baja[ns]?|cumple[ns]?|aplica[ns]?|sirve[ns]?|ayuda[ns]?|genera[ns]?|produce[ns]?|forma[ns]?|mide[ns]?|suma[ns]?|difiere[ns]?|coincide[ns]?|detecta[ns]?|trabaj[oó]|ocurri[oó]|se\s+[a-záéíóúñ]{3,}|pueden?|deben?|influye[ns]?|afecta[ns]?|impacta[ns]?|resuelve[ns]?|valida[ns]?|confirma[ns]?|muestra[ns]?|demuestra[ns]?|indica[ns]?|expresa[ns]?|describe[ns]?|corresponde[ns]?|cortan?|cruzan?|intersectan?|son\s+congruentes|[a-záéíóúñ]{3,}(?:aron|ieron|aste|iste|aban|[ií]an|r[ií]as?|r[ií]an?|ando|iendo)|[a-záéíóúñ]{3,}(?:ar|er|ir)(?:lo|la|los|las|se))(?=$|[\s.,;:!?)])/i;
-  const comoTail = clean.match(
-    /\b(?:explica[rn]?|comprende[rn]?|identifica[rn]?|analiza[rn]?|calcula[rn]?|determina[rn]?|demuestra[ns]?|argumenta[rn]?|describe[ns]?|muestra[ns]?|detalla[rn]?|justifica[rn]?|verifica[rn]?|sabe[rn]?)\s+c[oó]mo\s+([^.?!]{4,75})[.?!]?$/i
-  );
-  if (comoTail && !finiteVerbRe.test(comoTail[1])) {
-    return true;
+  if (cleanLower.includes('como ') || cleanLower.includes('cómo ')) {
+    const comoTail = clean.match(COMO_TAIL_RE);
+    if (comoTail && !FINITE_VERB_RE.test(comoTail[1])) {
+      return true;
+    }
   }
-  const siTail = clean.match(/\bsi\s+(?:el|la|los|las|un|una|est[ea]s?|es[oa]s?|tus?|sus?)\s+([^.?!]{2,55})[.?!]?$/i);
-  if (siTail && !finiteVerbRe.test(siTail[1])) {
-    return true;
+  if (cleanLower.includes('si ')) {
+    const siTail = clean.match(SI_TAIL_RE);
+    if (siTail && !FINITE_VERB_RE.test(siTail[1])) {
+      return true;
+    }
   }
-  const sinVerificarQueTail = clean.match(
-    /\bsin\s+(?:verificar|comprobar|revisar|validar|confirmar)\s+que\s+(?:el|la|los|las|un|una)\s+([^.?!]{2,45})[.?!]?$/i
-  );
-  if (sinVerificarQueTail && !finiteVerbRe.test(sinVerificarQueTail[1])) {
-    return true;
+  if (cleanLower.includes('sin ') && cleanLower.includes('que ')) {
+    const sinVerificarQueTail = clean.match(SIN_VERIFICAR_QUE_RE);
+    if (sinVerificarQueTail && !FINITE_VERB_RE.test(sinVerificarQueTail[1])) {
+      return true;
+    }
   }
 
   // Pista truncada tras "Recuerda que, por definición." (sin cláusula completiva con verbo)
-  if (/^(?:Recuerda|Considera|Nota|Ten\s+en\s+cuenta)\s+que\b/i.test(clean) && !finiteVerbRe.test(clean.replace(/^[^,]+que\b/i, ''))) {
+  if (
+    cleanLower.includes('que') &&
+    /^(?:Recuerda|Considera|Nota|Ten\s+en\s+cuenta)\s+que\b/i.test(clean) &&
+    !FINITE_VERB_RE.test(clean.replace(/^[^,]+que\b/i, ''))
+  ) {
     return true;
   }
 

@@ -1104,4 +1104,40 @@ describe('D-01 Checklist de Paridad Contractual Legacy vs Orquestadores V2 (7 Ru
     expect(pdfBytes.subarray(0, 4).toString()).toBe('%PDF');
     expect(pdfBytes.byteLength).toBeGreaterThan(1500);
   });
+
+  // ── B-2 Seguridad: cuentas is_blocked=true rechazadas con 403 en las 3 rutas de horarios ──
+  it('Observación B-2: /api/schedules/{generate,validate,[id]/export} rechazan con 403 ACCOUNT_BLOCKED a cuentas bloqueadas', async () => {
+    setFeatureFlag('HORARIOS_ORCHESTRATOR_V2', true);
+    vi.mocked(getTeacherByEmail).mockResolvedValue({
+      ...mockTeacher,
+      is_blocked: true,
+    } as never);
+
+    const resGen = await handleSchedulesGeneratePost(
+      new NextRequest('http://localhost:3000/api/schedules/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+    );
+    expect(resGen.status).toBe(403);
+    expect((await resGen.json()).code).toBe('ACCOUNT_BLOCKED');
+
+    const resVal = await handleSchedulesValidatePost(
+      new NextRequest('http://localhost:3000/api/schedules/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+    );
+    expect(resVal.status).toBe(403);
+    expect((await resVal.json()).code).toBe('ACCOUNT_BLOCKED');
+
+    const resExp = await handleSchedulesExportGet(
+      new NextRequest('http://localhost:3000/api/schedules/sched-n1-1/export?format=pdf'),
+      { params: Promise.resolve({ id: 'sched-n1-1' }) }
+    );
+    expect(resExp.status).toBe(403);
+    expect((await resExp.json()).code).toBe('ACCOUNT_BLOCKED');
+  });
 });

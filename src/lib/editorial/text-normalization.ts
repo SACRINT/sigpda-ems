@@ -246,6 +246,7 @@ const MEASUREMENT_OR_MATH_SPAN_RE =
  *   `$4 cm$` -> `4 cm`, `$3.5\%$` -> `3.5%`, `$F_i$` -> `Fᵢ`, `$50^\circ$` -> `50°`, `$4500$` -> `4500`.
  */
 function unwrapLatexMathDelimiters(input: string): string {
+  if (!input.includes('$')) return input;
   const looksLikeCurrencyProse = (inner: string): boolean =>
     /\b(?:pesos?|mxn|usd|d[oó]lares?|centavos?|cuesta|vale|pago|pagar|precio|ganancia|ahorro|presupuesto|compr[oó]|vende)\b/i.test(
       inner
@@ -337,17 +338,18 @@ function unwrapLatexMathDelimiters(input: string): string {
     .replace(/\$(\d+(?:[.,]\d+)?(?:\^\d+|[²³¹⁰⁴⁵⁶⁷⁸⁹ⁿ]))/g, '$1');
 }
 
+const LITERAL_SQRT_RE = /(?:raiz|sqrt)\s*\(/gi;
+
 function replaceLiteralSqrtFunctions(text: string): string {
+  LITERAL_SQRT_RE.lastIndex = 0;
+  let match = LITERAL_SQRT_RE.exec(text);
+  if (!match) return text;
+
   let out = '';
-  let index = 0;
-  while (index < text.length) {
-    const match = text.slice(index).match(/^(?:raiz|sqrt)\s*\(/i);
-    if (!match) {
-      out += text[index];
-      index += 1;
-      continue;
-    }
-    const openIndex = index + match[0].length - 1;
+  let cursor = 0;
+  while (match) {
+    const start = match.index;
+    const openIndex = start + match[0].length - 1;
     let depth = 0;
     let closeIndex = -1;
     for (let i = openIndex; i < text.length; i++) {
@@ -361,16 +363,21 @@ function replaceLiteralSqrtFunctions(text: string): string {
       }
     }
     if (closeIndex < 0) {
-      out += text.slice(index);
-      break;
+      out += text.slice(cursor);
+      return out;
     }
+    out += text.slice(cursor, start);
     out += `√(${text.slice(openIndex + 1, closeIndex).trim()})`;
-    index = closeIndex + 1;
+    cursor = closeIndex + 1;
+    LITERAL_SQRT_RE.lastIndex = cursor;
+    match = LITERAL_SQRT_RE.exec(text);
   }
+  out += text.slice(cursor);
   return out;
 }
 
 function repairTabTimesCorruption(text: string): string {
+  if (!/imes/i.test(text)) return text;
   return text
     // Reparar "\t + imes" originado por literales "\times" sin doble barra invertida
     .replace(/[\t]+\s*imes(?=\s|[A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ(\[+\-=×/.,;:]|$)/gi, ' \\times ')
@@ -379,12 +386,15 @@ function repairTabTimesCorruption(text: string): string {
 }
 
 function normalizeEditorialPunctuation(text: string): string {
+  const hasUrl = text.includes('://');
   const savedUrls: string[] = [];
-  const withUrlTokens = text.replace(/https?:\/\/[^\s)>"']+/gi, (url) => {
-    const token = `__SACRINT_URL_${savedUrls.length}__`;
-    savedUrls.push(url);
-    return token;
-  });
+  const withUrlTokens = hasUrl
+    ? text.replace(/https?:\/\/[^\s)>"']+/gi, (url) => {
+        const token = `__SACRINT_URL_${savedUrls.length}__`;
+        savedUrls.push(url);
+        return token;
+      })
+    : text;
 
   let out = withUrlTokens
     // Limpiar flechas ASCII tipo "Esto => revisar" heredadas en prosa pedagógica
@@ -499,71 +509,93 @@ export function normalizeEditorialText(
   let text = repairTabTimesCorruption(String(value));
 
   // Reparar montos con `$` insertado tras la coma de miles: "$1,$200" -> "$1,200"
-  text = text.replace(/\$(\d{1,3}),\$(\d{3})(?!\d)/g, '$$$1,$2');
+  if (text.includes('$')) {
+    text = text.replace(/\$(\d{1,3}),\$(\d{3})(?!\d)/g, '$$$1,$2');
+  }
 
   // 1. Títulos de bloque repetidos: "Bloque 1 (Corte 1): Bloque 1 (Corte 1)" o "Bloque 1: Bloque 1 (Corte 1)" -> "Bloque 1 (Corte 1)"
-  text = text.replace(
-    /\b(Bloque\s+(\d+))(\s*\(\s*Corte\s+\d+\s*\))?\s*[:\-–—]\s*Bloque\s+\2(\s*\(\s*Corte\s+\d+\s*\))?(?:\s*([:\-–—])\s*)?/gi,
-    (_m, blockPrefix: string, _num: string, firstCorte?: string, secondCorte?: string, trailingSep?: string) => {
-      const resolved = `${blockPrefix}${firstCorte ?? secondCorte ?? ''}`.replace(/\s+/g, ' ').trim();
-      if (!trailingSep) return resolved;
-      return trailingSep === ':' ? `${resolved}: ` : `${resolved} ${trailingSep} `;
-    }
-  );
+  if (text.includes('Bloque') || text.includes('bloque') || text.includes('BLOQUE')) {
+    text = text.replace(
+      /\b(Bloque\s+(\d+))(\s*\(\s*Corte\s+\d+\s*\))?\s*[:\-–—]\s*Bloque\s+\2(\s*\(\s*Corte\s+\d+\s*\))?(?:\s*([:\-–—])\s*)?/gi,
+      (_m, blockPrefix: string, _num: string, firstCorte?: string, secondCorte?: string, trailingSep?: string) => {
+        const resolved = `${blockPrefix}${firstCorte ?? secondCorte ?? ''}`.replace(/\s+/g, ' ').trim();
+        if (!trailingSep) return resolved;
+        return trailingSep === ':' ? `${resolved}: ` : `${resolved} ${trailingSep} `;
+      }
+    );
+  }
 
   // 2. Prefijos de ejercicio y sesión duplicados: "Ejercicio 1. Ejercicio 1:" -> "Ejercicio 1:", "Sesión 2: Sesión 2:" -> "Sesión 2:"
-  text = text.replace(
-    /(\*{0,2}Ejercicio\s+(\d+)\.?(\*{0,2}))\s*Ejercicio\s+\2\s*[:.]\s*/gi,
-    '$1: '
-  );
-  text = text.replace(/\bEjercicio\s+(\d+)\s*\.\s*:\s*/gi, 'Ejercicio $1: ');
-  text = text.replace(
-    /\b(Sesi[oó]n\s+(\d{1,2}))\s*[:.\-–—]*\s*Sesi[oó]n\s+\2(?:\s*[:.\-–—]\s*|\s+)/gi,
-    (_m, head: string) => `${head}: `
-  );
-  text = text.replace(/\b(Sesi[oó]n\s+\d{1,2})\s*\.\s*:\s*/gi, '$1: ');
+  if (/ejercicio/i.test(text)) {
+    text = text
+      .replace(/(\*{0,2}Ejercicio\s+(\d+)\.?(\*{0,2}))\s*Ejercicio\s+\2\s*[:.]\s*/gi, '$1: ')
+      .replace(/\bEjercicio\s+(\d+)\s*\.\s*:\s*/gi, 'Ejercicio $1: ');
+  }
+  if (/sesi[oó]n/i.test(text)) {
+    text = text
+      .replace(
+        /\b(Sesi[oó]n\s+(\d{1,2}))\s*[:.\-–—]*\s*Sesi[oó]n\s+\2(?:\s*[:.\-–—]\s*|\s+)/gi,
+        (_m, head: string) => `${head}: `
+      )
+      .replace(/\b(Sesi[oó]n\s+\d{1,2})\s*\.\s*:\s*/gi, '$1: ');
+  }
 
   // 3. Etiquetas [[...]] residuales que no sean [[material:...]]
-  text = text.replace(/\[\[\s*(?!material\s*:)([^\]]+?)\s*\]\]/gi, (_m, inner: string) => {
-    const parts = inner.split('|');
-    return (parts[1] || parts[0] || '').trim();
-  });
-
-  // 4. Matrices, fracciones y raíces LaTeX
-  text = convertLatexMatrices(text);
-  text = convertLatexFractionsAndRoots(text);
-
-  // 5. Mapa único de símbolos LaTeX y operadores ASCII crudos (!=)
-  for (const [pattern, replacement] of LATEX_SYMBOLS) {
-    text = text.replace(pattern, replacement);
+  if (text.includes('[[')) {
+    text = text.replace(/\[\[\s*(?!material\s*:)([^\]]+?)\s*\]\]/gi, (_m, inner: string) => {
+      const parts = inner.split('|');
+      return (parts[1] || parts[0] || '').trim();
+    });
   }
-  text = text.replace(/(?<![!<>])!=(?!=)/g, '≠');
+
+  // 4 & 5. Matrices, fracciones, raíces y mapa único de símbolos LaTeX (todos exigen '\')
+  if (text.includes('\\')) {
+    text = convertLatexMatrices(text);
+    text = convertLatexFractionsAndRoots(text);
+    for (const [pattern, replacement] of LATEX_SYMBOLS) {
+      text = text.replace(pattern, replacement);
+    }
+  }
+  if (text.includes('!=')) {
+    text = text.replace(/(?<![!<>])!=(?!=)/g, '≠');
+  }
 
   // 6. Superíndices y subíndices (incluyendo grados tipo 50^\circ ya cubiertos y exponentes numéricos/literales)
-  text = text
-    .replace(/\^\s*\{\s*\\?circ\s*\}|\^\s*\\?circ\b/g, '°')
-    .replace(/\^\{([^{}]+)\}/g, (_m, exp: string) => convertUnicodeScript(exp, SUPERSCRIPTS, '^'))
-    .replace(/_\{([^{}]+)\}/g, (_m, sub: string) => convertUnicodeScript(sub, SUBSCRIPTS, '_'))
-    .replace(/([A-Za-z0-9)\]])\^([0-9ni])(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ])/g, (_m, base: string, ch: string) => `${base}${SUPERSCRIPTS[ch] || `^${ch}`}`)
-    .replace(
-      /(?<![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{3})([A-Za-z0-9)\]])_([0-9ainexv])(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ_])/g,
-      (_m, base: string, ch: string) => `${base}${SUBSCRIPTS[ch] || `_${ch}`}`
-    )
-    .replace(/\b([ADΔM])_([xytsce0-9])\b/g, (_m, base: string, ch: string) => `${base}${SUBSCRIPTS[ch] || ch}`);
+  if (text.includes('^') || text.includes('_')) {
+    text = text
+      .replace(/\^\s*\{\s*\\?circ\s*\}|\^\s*\\?circ\b/g, '°')
+      .replace(/\^\{([^{}]+)\}/g, (_m, exp: string) => convertUnicodeScript(exp, SUPERSCRIPTS, '^'))
+      .replace(/_\{([^{}]+)\}/g, (_m, sub: string) => convertUnicodeScript(sub, SUBSCRIPTS, '_'))
+      .replace(/([A-Za-z0-9)\]])\^([0-9ni])(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ])/g, (_m, base: string, ch: string) => `${base}${SUPERSCRIPTS[ch] || `^${ch}`}`)
+      .replace(
+        /(?<![A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{3})([A-Za-z0-9)\]])_([0-9ainexv])(?![A-Za-zÁÉÍÓÚÜÑáéíóúüñ_])/g,
+        (_m, base: string, ch: string) => `${base}${SUBSCRIPTS[ch] || `_${ch}`}`
+      )
+      .replace(/\b([ADΔM])_([xytsce0-9])\b/g, (_m, base: string, ch: string) => `${base}${SUBSCRIPTS[ch] || ch}`);
+  }
 
   // 6.9. Normalizar notación ASCII de raíz, subíndices crudos y superíndices partidos.
   // Las fuentes editoriales soportan el glifo √, por lo que se conserva Unicode.
-  text = replaceLiteralSqrtFunctions(text)
-    .replace(/\bM_\((simple|compuesto)\)/gi, (_m, sub: string) => `M ${sub}`)
-    .replace(/¹2\b/g, '¹²')
-    .replace(/²2\b/g, '²²')
-    .replace(/³2\b/g, '³²');
+  text = replaceLiteralSqrtFunctions(text);
+  if (text.includes('_(')) {
+    text = text.replace(/\bM_\((simple|compuesto)\)/gi, (_m, sub: string) => `M ${sub}`);
+  }
+  if (text.includes('¹') || text.includes('²') || text.includes('³')) {
+    text = text
+      .replace(/¹2\b/g, '¹²')
+      .replace(/²2\b/g, '²²')
+      .replace(/³2\b/g, '³²');
+  }
 
   // 7. Desenvolver delimitadores LaTeX `$...$` / `$$...$$`
-  text = unwrapLatexMathDelimiters(text);
+  if (text.includes('$')) {
+    text = unwrapLatexMathDelimiters(text);
+  }
 
   // 7.05 Normalizar "approx" sin barra invertida entre expresiones numéricas/matemáticas
-  text = text.replace(/(?<=[0-9)\]⁰¹²³⁴⁵⁶⁷⁸⁹])\s*\bapprox\b\s*(?=[+\-0-9([√])/gi, ' ≈ ');
+  if (text.includes('approx') || text.includes('APPROX')) {
+    text = text.replace(/(?<=[0-9)\]⁰¹²³⁴⁵⁶⁷⁸⁹])\s*\bapprox\b\s*(?=[+\-0-9([√])/gi, ' ≈ ');
+  }
 
   // 7.1 Higiene de puntuación y espacios sin romper decimales, versiones, ... ni URLs
   text = normalizeEditorialPunctuation(text)
