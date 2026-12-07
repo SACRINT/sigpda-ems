@@ -18,6 +18,7 @@ import {
   V3EditorialRenderError,
   V3ExportBlockedError,
 } from '@/lib/editorial/compose-student-sessions';
+import { EditorialWorkerCapabilitiesUnavailableError } from '@/lib/editorial/semestral-chunker';
 import {
   buildSacrintDecksForWorkbook,
   buildSacrintInfographic,
@@ -354,7 +355,11 @@ async function handleBulkPdf(request: NextRequest) {
       // propia tarjeta. Solo se incluye si se solicita explícitamente.
       const semestralPdfPromise: Promise<{
         pdf?: Buffer;
-        blockedError?: V3ExportBlockedError | V3ContractUpgradeRequiredError | V3EditorialRenderError;
+        blockedError?:
+          | V3ExportBlockedError
+          | V3ContractUpgradeRequiredError
+          | V3EditorialRenderError
+          | EditorialWorkerCapabilitiesUnavailableError;
       }> =
         includeSemestral
           ? compileSemestralWorkbook(planning.id, planningObj, { format: 'pdf', requiredContract })
@@ -363,7 +368,8 @@ async function handleBulkPdf(request: NextRequest) {
                 if (
                   err instanceof V3ExportBlockedError ||
                   err instanceof V3ContractUpgradeRequiredError ||
-                  err instanceof V3EditorialRenderError
+                  err instanceof V3EditorialRenderError ||
+                  err instanceof EditorialWorkerCapabilitiesUnavailableError
                 ) {
                   return { blockedError: err };
                 }
@@ -639,6 +645,18 @@ async function handleBulkPdf(request: NextRequest) {
           dropped: error.dropped,
         },
         { status: 422 }
+      );
+    }
+    if (error instanceof EditorialWorkerCapabilitiesUnavailableError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: error.code,
+        },
+        {
+          status: error.statusCode,
+          headers: { 'Retry-After': String(error.retryAfterSeconds) },
+        },
       );
     }
     if (error instanceof V3EditorialRenderError) {

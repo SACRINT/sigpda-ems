@@ -40,6 +40,7 @@ import {
   EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
   EDITORIAL_WORKER_MAX_BUDGET_MS,
 } from '@/lib/editorial/worker-client';
+import { isCachedEditorialRecordV3Verified } from '@/lib/editorial/semestral-chunker';
 import { isEditorialPdfStorageAvailable, uploadEditorialPdfToBlob } from '@/lib/editorial/blob-storage';
 import {
   StudentChapter,
@@ -463,15 +464,18 @@ export async function POST(
       });
     }
 
+    const effectiveScopeIsV3 =
+      scopeIsV3 ||
+      chapter.sesiones.some((s) => s.contractVersion === 'v3' || Boolean(s.aplicacionResuelta));
+    const expectedAplicacionResueltaCount = effectiveScopeIsV3
+      ? Math.max(1, chapter.sesiones.filter((s) => Boolean(s.aplicacionResuelta)).length)
+      : 0;
+
     // Cálculo del content_hash del capítulo para deduplicación estricta.
     // El hash se ancla a la versión REAL de la plantilla Typst que el WORKER usará
     // al compilar (GET /health → templateVersion), no a la copia local de Vercel.
-    // Si Vercel y el worker divergen durante una carrera de despliegues, la caché
-    // queda etiquetada con lo que el worker compiló, evitando envenenarla con PDFs
-    // de diseño viejo (incidente hash ff2d67c466: Vercel con .typ nuevo → hash
-    // nuevo, pero worker con plantilla vieja → PDF viejo cacheado bajo hash nuevo).
-    // El prefijo 'v2' bumpa el esquema del hash para invalidar las entradas
-    // envenenadas previas (ancladas a la versión local de Vercel).
+    // Para libros v3 usa el prefijo 'v3-verify' para impedir que PDFs cacheados
+    // sin certificación Typst real colisionen con la caché verificada.
     const workerTemplateVersion = await fetchEditorialWorkerTemplateVersion();
     const templateVersion = workerTemplateVersion ?? resolveEditorialTemplateVersion();
     if (!workerTemplateVersion) {
@@ -481,7 +485,7 @@ export async function POST(
     }
     const contentHash = crypto
       .createHash('sha256')
-      .update('v2')
+      .update(effectiveScopeIsV3 ? 'v3-verify' : 'v2')
       .update(templateVersion)
       .update(JSON.stringify(chapter))
       .digest('hex');
@@ -490,15 +494,24 @@ export async function POST(
     );
 
     // Revisar si ya existe un libro editorial completado con exactamente este content_hash.
-    // Solo cuenta como caché si el PDF puede leerse desde este entorno: un `local://`
-    // escrito en otra instancia (BD compartida) no es descargable y debe recompilarse.
+    // Solo cuenta como caché si el PDF puede leerse desde este entorno Y, en libros v3,
+    // si la metadata certifica verificación real con Typst (`typst_query` / `v3Verified`).
     const existing = await getEditorialBookByPlanningAndHash(planningId, contentHash);
     const existingServable =
       existing && existing.status === 'completed'
         ? await isEditorialPdfStorageAvailable(existing.pdf_storage_path)
         : false;
+    const existingV3Verified =
+      !effectiveScopeIsV3 ||
+      isCachedEditorialRecordV3Verified(existing?.metadata, expectedAplicacionResueltaCount);
 
-    if (existing && existing.status === 'completed' && existing.pdf_storage_path && existingServable) {
+    if (
+      existing &&
+      existing.status === 'completed' &&
+      existing.pdf_storage_path &&
+      existingServable &&
+      existingV3Verified
+    ) {
       logger.info(`[api/pdf/libro-editorial] Libro en caché detectado para hash ${contentHash}`);
       return NextResponse.json({
         success: true,
@@ -516,6 +529,11 @@ export async function POST(
       logger.warn('[api/pdf/libro-editorial] Registro en caché no descargable; se recompila:', {
         contentHash,
         pdfStoragePath: existing.pdf_storage_path,
+      });
+    } else if (existing && existing.status === 'completed' && existingServable && !existingV3Verified) {
+      logger.warn('[api/pdf/libro-editorial] Registro v3 en caché sin certificación typst_query; se recompila:', {
+        contentHash,
+        editorialBookId: existing.id,
       });
     }
 
@@ -567,6 +585,7 @@ export async function POST(
       workerResponse = await dispatchToEditorialWorker(chapter, {
         sourceDateEpoch: 0,
         timeoutMs: dynamicTimeoutMs,
+        ...(effectiveScopeIsV3 ? { verifyRenderedQueries: true } : {}),
       });
     } catch (workerErr) {
       const errMsg = workerErr instanceof Error ? workerErr.message : String(workerErr);
@@ -608,23 +627,23 @@ export async function POST(
     }
 
     // PR 4.7.3 (P1 fail-closed): en libros v3, el worker DEBE certificar el conteo de
-    // bloques "Caso Aplicado Resuelto" renderizados; rechazar undefined, 0 o conteo menor.
-    if (scopeIsV3) {
-      const expectedAplicacionResueltaCount = Math.max(
-        1,
-        chapter.sesiones.filter((s) => Boolean(s.aplicacionResuelta)).length,
-      );
+    // bloques "Caso Aplicado Resuelto" renderizados vía Typst real (jamás determinista ni 0/parcial).
+    if (effectiveScopeIsV3) {
       const renderedAplicacionResueltaCount = workerResponse.renderedAplicacionResueltaCount;
+      const tautologicalDeterministicCounts =
+        workerResponse.countsSource === 'deterministic_input';
       if (
+        tautologicalDeterministicCounts ||
         typeof renderedAplicacionResueltaCount !== 'number' ||
         !Number.isFinite(renderedAplicacionResueltaCount) ||
         renderedAplicacionResueltaCount <= 0 ||
         renderedAplicacionResueltaCount < expectedAplicacionResueltaCount
       ) {
-        const errMsg =
-          `Render editorial v3 sin bloque Caso Aplicado Resuelto completo: ` +
-          `renderedAplicacionResueltaCount=${String(renderedAplicacionResueltaCount)} ` +
-          `(esperado >= ${expectedAplicacionResueltaCount})`;
+        const errMsg = tautologicalDeterministicCounts
+          ? 'Render editorial v3 rechazado: el worker devolvió conteos deterministas sin verificación Typst real (countsSource=deterministic_input)'
+          : `Render editorial v3 sin bloque Caso Aplicado Resuelto completo: ` +
+            `renderedAplicacionResueltaCount=${String(renderedAplicacionResueltaCount)} ` +
+            `(esperado >= ${expectedAplicacionResueltaCount})`;
         logger.error('[api/pdf/libro-editorial] ' + errMsg, {
           planningId,
           editorialBookId: bookRecord.id,
@@ -675,6 +694,8 @@ export async function POST(
         renderedSessionCount: workerResponse.renderedSessionCount,
         renderedProductoIntegradorCount: workerResponse.renderedProductoIntegradorCount,
         renderedAplicacionResueltaCount: workerResponse.renderedAplicacionResueltaCount ?? null,
+        countsSource: workerResponse.countsSource ?? null,
+        v3Verified: effectiveScopeIsV3 ? workerResponse.countsSource !== 'deterministic_input' : false,
         binaryVersion: workerResponse.binaryVersion,
         storageProvider: uploadResult.provider,
       },

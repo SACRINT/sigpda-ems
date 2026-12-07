@@ -23,11 +23,29 @@ import type { StudentChapter } from './student-content-model';
 
 export const EDITORIAL_SEMESTRAL_SINGLE_PASS_MIN_RAM_MB = 1200;
 export const EDITORIAL_SEMESTRAL_DEFAULT_CHUNK_SIZE = 24;
+/** Presupuesto de tiempo para `/api/pdf/libro-bloque/[id]` (`maxDuration = 90`, deja 5s de holgura). */
+export const EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS = 85000;
+/** Presupuesto de tiempo para `/api/pdf/libro-semestral/[id]` (`maxDuration = 300`, cubre cold start + 3 chunks v3). */
+export const EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS = 240000;
 const EDITORIAL_SEMESTRAL_MIN_CHUNK_SIZE = 8;
 const EDITORIAL_SEMESTRAL_MAX_CHUNK_SIZE = 36;
 
 export type SemestralCompileModeSetting = 'auto' | 'chunked' | 'single';
 export type ResolvedSemestralCompileMode = 'chunked' | 'single';
+
+export class EditorialWorkerCapabilitiesUnavailableError extends Error {
+  readonly code = 'WORKER_CAPABILITIES_UNAVAILABLE' as const;
+  readonly statusCode = 503 as const;
+  readonly retryAfterSeconds = 10 as const;
+
+  constructor(message?: string) {
+    super(
+      message ||
+        'WORKER_CAPABILITIES_UNAVAILABLE: No se pudo consultar /health del worker editorial remoto para verificar memoria y soporte de compilación por bloques. Intenta de nuevo en unos segundos.',
+    );
+    this.name = 'EditorialWorkerCapabilitiesUnavailableError';
+  }
+}
 
 export interface SemestralCompileModeResolution {
   mode: ResolvedSemestralCompileMode;
@@ -36,6 +54,30 @@ export interface SemestralCompileModeResolution {
   maxSessionsPerChunk: number;
   minSinglePassRamMb: number;
   effectiveMemoryLimitMb: number | null;
+  /**
+   * True cuando no se pudo consultar `/health` de un worker remoto para un compendio
+   * multi-bloque (> maxSessionsPerChunk o chunked forzado). El llamador DEBE devolver
+   * 503 WORKER_CAPABILITIES_UNAVAILABLE en lugar de degradar silenciosamente a single (riesgo OOM).
+   */
+  capabilitiesUnavailable?: boolean;
+}
+
+/**
+ * Certifica que un registro cacheado en `editorial_books` pasó realmente por verificación
+ * no-tautológica de Typst (`typst_query`) para libros bajo contrato `v3`.
+ * Impide que un cache-hit de un PDF antiguo o determinista se salte el guard v3.
+ */
+export function isCachedEditorialRecordV3Verified(
+  metadata: Record<string, unknown> | null | undefined,
+  expectedAplicacionResueltaCount: number,
+): boolean {
+  if (!metadata || typeof metadata !== 'object') return false;
+  if (metadata.countsSource === 'deterministic_input') return false;
+  const hasVerifiedMarker =
+    metadata.v3Verified === true || metadata.countsSource === 'typst_query';
+  if (!hasVerifiedMarker) return false;
+  const rendered = Number(metadata.renderedAplicacionResueltaCount);
+  return Number.isFinite(rendered) && rendered >= Math.max(1, expectedAplicacionResueltaCount);
 }
 
 export interface ChunkSessionRange {
@@ -73,11 +115,17 @@ export function resolveSemestralCompileMode(params: {
   workerMemoryLimitMb: number | null;
   isRemoteWorker: boolean;
   /**
-   * Indica si el worker remoto anunció soporte de `chunkRender` en `/health`.
-   * Cuando es `false` en un worker remoto (deploy skew con worker viejo), jamás envía
-   * chunks para evitar portadas/numeración corrupta y cae a `single`.
+   * True cuando GET /health del worker remoto respondió HTTP 200; false si falló o expiró.
+   * Distingue "worker viejo sin chunkRender" de "worker inaccesible / cold start".
    */
-  workerSupportsChunkRender?: boolean;
+  workerHealthReachable?: boolean;
+  /**
+   * Indica si el worker remoto anunció soporte de `chunkRender` en `/health`.
+   * - `true`: soporta chunkRender.
+   * - `false`: worker viejo respondió 200 sin chunkRender -> no enviar chunks (anti deploy-skew).
+   * - `null`: `/health` no pudo consultarse -> no degradar silenciosamente a single 72s.
+   */
+  workerSupportsChunkRender?: boolean | null;
   localTotalMemoryMb?: number;
   env?: Record<string, string | undefined>;
 }): SemestralCompileModeResolution {
@@ -108,22 +156,11 @@ export function resolveSemestralCompileMode(params: {
       maxSessionsPerChunk,
       minSinglePassRamMb,
       effectiveMemoryLimitMb,
+      capabilitiesUnavailable: false,
     };
   }
 
-  // Protección anti deploy-skew: jamás enviar chunkRender a un worker remoto viejo sin esa capacidad
-  if (params.isRemoteWorker && params.workerSupportsChunkRender === false) {
-    return {
-      mode: 'single',
-      setting,
-      reason: 'worker_missing_chunk_render_capability',
-      maxSessionsPerChunk,
-      minSinglePassRamMb,
-      effectiveMemoryLimitMb,
-    };
-  }
-
-  // Overrides explícitos respetados estrictamente (incluso con <= 24 sesiones si se fuerza `chunked`)
+  // Override explícito `single` (operador asume que el host tiene RAM suficiente)
   if (setting === 'single') {
     return {
       mode: 'single',
@@ -132,9 +169,42 @@ export function resolveSemestralCompileMode(params: {
       maxSessionsPerChunk,
       minSinglePassRamMb,
       effectiveMemoryLimitMb,
+      capabilitiesUnavailable: false,
     };
   }
 
+  const needsRemoteCapabilityCheck =
+    params.isRemoteWorker && (setting === 'chunked' || params.sessionCount > maxSessionsPerChunk);
+
+  if (needsRemoteCapabilityCheck) {
+    // Caso 1: /health no pudo consultarse (cold start / error transitorio) -> 503 explícito, NO single silencioso
+    if (params.workerHealthReachable === false || params.workerSupportsChunkRender === null) {
+      return {
+        mode: 'single',
+        setting,
+        reason: 'worker_health_unreachable',
+        maxSessionsPerChunk,
+        minSinglePassRamMb,
+        effectiveMemoryLimitMb,
+        capabilitiesUnavailable: true,
+      };
+    }
+
+    // Caso 2: /health respondió 200 pero el worker es viejo (sin supportsChunkRender) -> anti deploy-skew
+    if (params.workerSupportsChunkRender === false) {
+      return {
+        mode: 'single',
+        setting,
+        reason: 'worker_missing_chunk_render_capability',
+        maxSessionsPerChunk,
+        minSinglePassRamMb,
+        effectiveMemoryLimitMb,
+        capabilitiesUnavailable: false,
+      };
+    }
+  }
+
+  // Override explícito `chunked` respetado estrictamente (incluso con <= 24 sesiones)
   if (setting === 'chunked') {
     return {
       mode: 'chunked',
@@ -143,6 +213,7 @@ export function resolveSemestralCompileMode(params: {
       maxSessionsPerChunk,
       minSinglePassRamMb,
       effectiveMemoryLimitMb,
+      capabilitiesUnavailable: false,
     };
   }
 
@@ -154,6 +225,7 @@ export function resolveSemestralCompileMode(params: {
       maxSessionsPerChunk,
       minSinglePassRamMb,
       effectiveMemoryLimitMb,
+      capabilitiesUnavailable: false,
     };
   }
 
@@ -166,6 +238,7 @@ export function resolveSemestralCompileMode(params: {
       maxSessionsPerChunk,
       minSinglePassRamMb,
       effectiveMemoryLimitMb,
+      capabilitiesUnavailable: false,
     };
   }
 
@@ -179,6 +252,7 @@ export function resolveSemestralCompileMode(params: {
     maxSessionsPerChunk,
     minSinglePassRamMb,
     effectiveMemoryLimitMb,
+    capabilitiesUnavailable: false,
   };
 }
 

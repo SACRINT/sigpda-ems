@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { shortSubjectCode } from '@/lib/short-filename';
 import { getPlanningById, getBlockWorkbook } from '@/lib/db';
 import { compileUnifiedEditorialPdf } from '@/lib/editorial/unified-editorial-compiler';
+import { EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS } from '@/lib/editorial/semestral-chunker';
 import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import {
@@ -93,6 +94,7 @@ export async function GET(
       fallbackWorkbook: workbook,
       printEdition,
       requiredContract,
+      timeoutMs: EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
       teacherIdentity: {
         schoolName: teacher.school_name,
         cct: teacher.cct,

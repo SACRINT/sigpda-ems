@@ -238,6 +238,24 @@ function readContainerMemoryLimitMb(options = {}) {
 }
 
 /**
+ * Detecta si el capítulo contiene sesiones bajo contrato editorial v3 (`contractVersion === 'v3'`
+ * o presencia de `aplicacionResuelta`). Permite que el worker certifique v3 mediante Typst query
+ * por defecto sin depender únicamente de que el cliente recuerde enviar `verifyRenderedQueries: true`.
+ */
+function chapterHasV3Sessions(chapter) {
+  const sesiones = Array.isArray(chapter?.sesiones) ? chapter.sesiones : [];
+  return sesiones.some(
+    (s) =>
+      s &&
+      typeof s === 'object' &&
+      (s.contractVersion === 'v3' ||
+        (s.aplicacionResuelta !== null &&
+          s.aplicacionResuelta !== undefined &&
+          typeof s.aplicacionResuelta === 'object')),
+  );
+}
+
+/**
  * Calcula de forma determinista y sin recompilar Typst los conteos exactos de
  * etiquetas editoriales a partir del modelo `chapter.sesiones`, replicando las
  * mismas condiciones de renderizado de `workbook-template.typ`.
@@ -848,11 +866,17 @@ function handleRequest(req, res) {
         const sha256 = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
         const pageCount = extractPageCount(pdfBuffer);
 
-        // Ruta de producción: conteo determinista desde el modelo compilado (0ms extra, cero falsos 0s).
-        // Verificación Typst no-tautológica SOLO cuando se solicita explícitamente (CI / ?contract=v3 / env).
+        // Garantía no-tautológica v3 por defecto en el worker:
+        // - En capítulos v3 (`contractVersion==='v3'` o `aplicacionResuelta`), ejecuta SIEMPRE una sola
+        //   consulta combinada Typst (`countsSource='typst_query'`), salvo opt-out explícito `verifyRenderedQueries: false`.
+        // - En capítulos v2, compila una sola vez y calcula conteos deterministas (`0ms` extra, cero falsos 0s),
+        //   salvo solicitud explícita `verifyRenderedQueries: true` o `EDITORIAL_WORKER_VERIFY_QUERIES=true`.
+        const isV3Chapter = chapterHasV3Sessions(safeChapter);
+        const explicitVerifyOption = payload.options?.verifyRenderedQueries;
         const verifyRenderedQueries =
-          payload.options?.verifyRenderedQueries === true ||
-          process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true';
+          explicitVerifyOption === true ||
+          process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true' ||
+          (explicitVerifyOption !== false && isV3Chapter);
 
         let counts;
         let queryVerifyMs = 0;
@@ -1008,6 +1032,7 @@ module.exports = {
   withJsonRequestBody,
   resolveEffectiveCompileTimeoutMs,
   readContainerMemoryLimitMb,
+  chapterHasV3Sessions,
   computeExpectedRenderedCounts,
   verifyRenderedCountsWithTypst,
   readVmHwmKb,

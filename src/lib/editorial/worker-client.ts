@@ -8,11 +8,21 @@
 
 import { StudentChapter } from './student-content-model';
 import { compileStudentChapter, compileTypstSource, isTypstAvailable } from './typst-compiler';
+import {
+  EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
+  EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
+  EditorialWorkerCapabilitiesUnavailableError,
+} from './semestral-chunker';
 import { logger } from '@/lib/logger';
+
+export {
+  EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
+  EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
+  EditorialWorkerCapabilitiesUnavailableError,
+};
 
 export const EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS = 50000;
 export const EDITORIAL_WORKER_MAX_BUDGET_MS = 55000;
-export const EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS = 180000;
 export const EDITORIAL_WORKER_DEFAULT_MAX_RETRIES = 2;
 export const EDITORIAL_WORKER_DEFAULT_RETRY_DELAY_MS = 600;
 const EDITORIAL_WORKER_MAX_RETRY_DELAY_MS = 2500;
@@ -59,12 +69,23 @@ export interface WorkerCompileOptions {
 }
 
 export interface EditorialWorkerCapabilities {
+  /** True cuando GET /health respondió HTTP 200 con JSON válido. */
+  reachable: boolean;
   templateVersion: string | null;
   memoryLimitMb: number | null;
   typstVersion: string | null;
   compileTimeoutMs: number | null;
-  /** True solo cuando el worker anuncia soporte explícito de `chunkRender` en /health (anti deploy-skew). */
-  supportsChunkRender: boolean;
+  /**
+   * `true` si el worker anunció `chunkRender`, `false` si respondió 200 sin anunciarlo (worker viejo),
+   * `null` si `/health` no pudo consultarse (timeout, cold start o error de red).
+   */
+  supportsChunkRender: boolean | null;
+}
+
+export interface FetchWorkerCapabilitiesOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
 }
 
 export interface TypstSourceCompileOptions extends WorkerCompileOptions {
@@ -279,56 +300,72 @@ async function postToEditorialWorker(
  * límite real de memoria del contenedor (`memoryLimitMb`), versión de Typst y timeout configurado.
  */
 export async function fetchEditorialWorkerCapabilities(
-  timeoutMs = 5000,
+  options: number | FetchWorkerCapabilitiesOptions = 5000,
 ): Promise<EditorialWorkerCapabilities> {
-  const empty: EditorialWorkerCapabilities = {
+  const timeoutMs = typeof options === 'number' ? options : (options.timeoutMs ?? 5000);
+  const maxRetries = typeof options === 'number' ? 1 : Math.max(0, options.maxRetries ?? 1);
+  const retryDelayMs = typeof options === 'number' ? 500 : Math.max(0, options.retryDelayMs ?? 1000);
+
+  const unreachable: EditorialWorkerCapabilities = {
+    reachable: false,
     templateVersion: null,
     memoryLimitMb: null,
     typstVersion: null,
     compileTimeoutMs: null,
-    supportsChunkRender: false,
+    supportsChunkRender: null,
   };
   const workerUrl = process.env.EDITORIAL_WORKER_URL;
   if (!workerUrl || workerUrl.trim().length === 0) {
-    return empty;
+    return unreachable;
   }
-  try {
-    const healthUrl = `${workerUrl.replace(/\/+$/, '')}/health`;
-    const response = await fetch(healthUrl, { signal: AbortSignal.timeout(timeoutMs) });
-    if (!response.ok) {
-      return empty;
+
+  const healthUrl = `${workerUrl.replace(/\/+$/, '')}/health`;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await fetch(healthUrl, { signal: AbortSignal.timeout(timeoutMs) });
+      if (response.ok) {
+        const data = (await response.json()) as {
+          templateVersion?: unknown;
+          memoryLimitMb?: unknown;
+          typstVersion?: unknown;
+          compileTimeoutMs?: unknown;
+          supportsChunkRender?: unknown;
+          capabilities?: { chunkRender?: unknown };
+        };
+        return {
+          reachable: true,
+          templateVersion:
+            typeof data.templateVersion === 'string' && data.templateVersion.length > 0
+              ? data.templateVersion
+              : null,
+          memoryLimitMb:
+            typeof data.memoryLimitMb === 'number' && Number.isFinite(data.memoryLimitMb) && data.memoryLimitMb > 0
+              ? Math.round(data.memoryLimitMb)
+              : null,
+          typstVersion:
+            typeof data.typstVersion === 'string' && data.typstVersion.length > 0
+              ? data.typstVersion
+              : null,
+          compileTimeoutMs:
+            typeof data.compileTimeoutMs === 'number' && Number.isFinite(data.compileTimeoutMs) && data.compileTimeoutMs > 0
+              ? Math.round(data.compileTimeoutMs)
+              : null,
+          supportsChunkRender:
+            data.supportsChunkRender === true || data.capabilities?.chunkRender === true,
+        };
+      }
+      // Errores 4xx no transitorios en /health no necesitan reintento
+      if (response.status >= 400 && response.status < 500) {
+        return unreachable;
+      }
+    } catch {
+      // Reintentar en fallos transitorios / cold start
     }
-    const data = (await response.json()) as {
-      templateVersion?: unknown;
-      memoryLimitMb?: unknown;
-      typstVersion?: unknown;
-      compileTimeoutMs?: unknown;
-      supportsChunkRender?: unknown;
-      capabilities?: { chunkRender?: unknown };
-    };
-    return {
-      templateVersion:
-        typeof data.templateVersion === 'string' && data.templateVersion.length > 0
-          ? data.templateVersion
-          : null,
-      memoryLimitMb:
-        typeof data.memoryLimitMb === 'number' && Number.isFinite(data.memoryLimitMb) && data.memoryLimitMb > 0
-          ? Math.round(data.memoryLimitMb)
-          : null,
-      typstVersion:
-        typeof data.typstVersion === 'string' && data.typstVersion.length > 0
-          ? data.typstVersion
-          : null,
-      compileTimeoutMs:
-        typeof data.compileTimeoutMs === 'number' && Number.isFinite(data.compileTimeoutMs) && data.compileTimeoutMs > 0
-          ? Math.round(data.compileTimeoutMs)
-          : null,
-      supportsChunkRender:
-        data.supportsChunkRender === true || data.capabilities?.chunkRender === true,
-    };
-  } catch {
-    return empty;
+    if (attempt < maxRetries && retryDelayMs > 0) {
+      await sleepMs(retryDelayMs * (attempt + 1));
+    }
   }
+  return unreachable;
 }
 
 /**
@@ -359,7 +396,9 @@ export async function dispatchToEditorialWorker(
           options: {
             sourceDateEpoch: options.sourceDateEpoch ?? 0,
             timeoutMs: effectiveTimeoutMs,
-            ...(options.verifyRenderedQueries ? { verifyRenderedQueries: true } : {}),
+            ...(typeof options.verifyRenderedQueries === 'boolean'
+              ? { verifyRenderedQueries: options.verifyRenderedQueries }
+              : {}),
           },
         },
         {

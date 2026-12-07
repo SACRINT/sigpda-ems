@@ -25,8 +25,10 @@ import {
   compileUnifiedEditorialPdf,
   type UnifiedPdfEngine,
 } from '@/lib/editorial/unified-editorial-compiler';
-import { EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS } from '@/lib/editorial/worker-client';
-import type { ResolvedSemestralCompileMode } from '@/lib/editorial/semestral-chunker';
+import {
+  EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
+  type ResolvedSemestralCompileMode,
+} from '@/lib/editorial/semestral-chunker';
 import { resolveWorkbookContractVersion } from '@/lib/editorial/student-content-model';
 import type { EditorialRolloutDecision } from '@/lib/editorial/rollout-policy';
 import { validateSemestralGuideQuality, type SemestralValidationOutput } from '@/lib/guide-engine/quality-validator';
@@ -38,7 +40,7 @@ export interface CompileSemestralOptions {
   printEdition?: boolean;
   /** Contrato mínimo exigido (`?contract=v3` en PR 4.7.3). */
   requiredContract?: 'v2' | 'v3';
-  /** Presupuesto de tiempo para compilar el compendio semestral en el worker (default 180_000 ms). */
+  /** Presupuesto de tiempo para compilar el compendio semestral en el worker (default 240_000 ms). */
   timeoutMs?: number;
   quotaContext?: {
     teacherId: string;

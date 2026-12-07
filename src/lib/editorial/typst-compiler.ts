@@ -350,8 +350,13 @@ export async function compileStudentChapter(
       workDir: tempDir,
     });
 
+    const chapterHasV3 = chapter.sesiones.some(
+      (s) => s.contractVersion === 'v3' || Boolean(s.aplicacionResuelta),
+    );
     const shouldVerifyQueries =
-      options.verifyRenderedQueries === true || process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true';
+      options.verifyRenderedQueries === true ||
+      process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true' ||
+      (options.verifyRenderedQueries !== false && chapterHasV3);
 
     let renderedSessionCount = chapter.sesiones.length;
     let renderedProductoIntegradorCount = chapter.sesiones.filter(

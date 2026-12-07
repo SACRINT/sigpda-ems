@@ -10,6 +10,7 @@ import {
   V3ExportBlockedError,
 } from '@/lib/editorial/compose-student-sessions';
 import { QuotaExceededError } from '@/lib/platform/usage-quota-guard';
+import { EditorialWorkerCapabilitiesUnavailableError } from '@/lib/editorial/semestral-chunker';
 import type { Planning } from '@/types/planning';
 
 import { logger } from '@/lib/logger';
@@ -112,6 +113,18 @@ export async function GET(
           dropped: error.dropped,
         },
         { status: 422 }
+      );
+    }
+    if (error instanceof EditorialWorkerCapabilitiesUnavailableError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+        },
+        {
+          status: error.statusCode,
+          headers: { 'Retry-After': String(error.retryAfterSeconds) },
+        },
       );
     }
     if (error instanceof V3EditorialRenderError) {
