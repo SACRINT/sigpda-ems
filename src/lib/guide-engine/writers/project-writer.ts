@@ -93,8 +93,13 @@ export async function generateProjectMission(input: WriterInput): Promise<Writer
     requiredTerms: input.requiredTerms,
   };
 
-  if (input.previousOutput && input.surgicalSessionTerms) {
-    return applySurgicalSessionRepair(shardCtx, input.previousOutput, input.surgicalSessionTerms);
+  if (input.previousOutput && (input.surgicalSessionTerms || input.surgicalSessionDirectives)) {
+    return applySurgicalSessionRepair(
+      shardCtx,
+      input.previousOutput,
+      input.surgicalSessionTerms ?? new Map(),
+      input.surgicalSessionDirectives
+    );
   }
 
   const requiredTermsChunk = formatRequiredTermsDirective(input.requiredTerms ?? []);

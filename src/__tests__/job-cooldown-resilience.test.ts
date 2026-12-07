@@ -84,8 +84,8 @@ import {
 import type { WriterInput, WriterOutput } from '@/lib/guide-engine/writers/writer-contract';
 
 function makeDensePlan(sessionNumber: number): SessionPlan {
-  const longP = Array.from({ length: 190 }, (_, i) => `termino${i}`).join(' ');
-  const exText = Array.from({ length: 90 }, (_, i) => `dato${i}`).join(' ');
+  const longP = Array.from({ length: 145 }, (_, i) => `termino${i}`).join(' ');
+  const exText = Array.from({ length: 54 }, (_, i) => `dato${i}`).join(' ');
   return {
     sessionNumber,
     contractVersion: 'v3',

@@ -85,8 +85,13 @@ export async function generateFoundationMission(input: WriterInput): Promise<Wri
     requiredTerms: input.requiredTerms,
   };
 
-  if (input.previousOutput && input.surgicalSessionTerms) {
-    return applySurgicalSessionRepair(shardCtx, input.previousOutput, input.surgicalSessionTerms);
+  if (input.previousOutput && (input.surgicalSessionTerms || input.surgicalSessionDirectives)) {
+    return applySurgicalSessionRepair(
+      shardCtx,
+      input.previousOutput,
+      input.surgicalSessionTerms ?? new Map(),
+      input.surgicalSessionDirectives
+    );
   }
 
   const approach = discipline.approachDescriptor;

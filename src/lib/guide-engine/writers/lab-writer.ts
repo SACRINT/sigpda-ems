@@ -86,8 +86,13 @@ export async function generateLabMission(input: WriterInput): Promise<WriterOutp
     requiredTerms: input.requiredTerms,
   };
 
-  if (input.previousOutput && input.surgicalSessionTerms) {
-    return applySurgicalSessionRepair(shardCtx, input.previousOutput, input.surgicalSessionTerms);
+  if (input.previousOutput && (input.surgicalSessionTerms || input.surgicalSessionDirectives)) {
+    return applySurgicalSessionRepair(
+      shardCtx,
+      input.previousOutput,
+      input.surgicalSessionTerms ?? new Map(),
+      input.surgicalSessionDirectives
+    );
   }
 
   // Construir contexto de semilla canónica si existe
@@ -237,28 +242,51 @@ Redacta la Misión Práctica (${discipline.practiceSpaceLabel}) Y las ${sessionC
 
   try {
     let attempt: 1 | 2 = 1;
-    const remainingBudgetMs = resolveRemainingBudgetMs(input.budgetDeadlineMs);
     const shardedPromise = useSharding ? generateShardedSessionPlans(shardCtx) : null;
     shardedPromise?.catch(() => undefined);
     const hasCachedNarrative = Boolean(useSharding && input.cachedNarrativeRaw);
-    const rawResponse = hasCachedNarrative
+    const generateNarrative = (label: string, promptText: string) =>
+      runScheduled(input.scheduler, label, () =>
+        generateWithRotation(
+          effectiveSystemInstruction,
+          promptText,
+          input.planning.teacherId,
+          false,
+          {
+            jsonMode: true,
+            maxTokens: narrativeMaxTokens,
+            timeoutMs: narrativeTimeoutMs,
+            remainingBudgetMs: resolveRemainingBudgetMs(input.budgetDeadlineMs),
+            signal: input.signal,
+          }
+        )
+      );
+    let rawResponse = hasCachedNarrative
       ? input.cachedNarrativeRaw!
-      : await runScheduled(input.scheduler, 'lab:narrative', () =>
-          generateWithRotation(
-            effectiveSystemInstruction,
-            effectivePrompt,
-            input.planning.teacherId,
-            false,
-            {
-              jsonMode: true,
-              maxTokens: narrativeMaxTokens,
-              timeoutMs: narrativeTimeoutMs,
-              remainingBudgetMs,
-              signal: input.signal,
-            }
-          )
+      : await generateNarrative('lab:narrative', effectivePrompt);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let parsed: any = null;
+    for (let jsonAttempt = 0; ; jsonAttempt++) {
+      try {
+        parsed = robustJsonParse(rawResponse);
+        break;
+      } catch (parseErr) {
+        if (hasCachedNarrative || jsonAttempt >= 2 || input.signal?.aborted) {
+          throw parseErr;
+        }
+        logger.warn(
+          `[LabWriter] JSON narrativo inválido (intento ${jsonAttempt + 1}); regenerando respuesta...`,
+          { error: String(parseErr) }
         );
-    let parsed = robustJsonParse(rawResponse);
+        rawResponse = await generateNarrative(
+          `lab:narrative-json-retry#${jsonAttempt + 1}`,
+          `${effectivePrompt}\n\n[REQUISITO CRÍTICO - JSON VÁLIDO]: Devuelve EXCLUSIVAMENTE un objeto JSON válido, sin texto adicional, sin bloques markdown, con todas las comillas, corchetes y llaves cerrados. No omitas campos ni dejes cadenas sin cerrar.`
+        );
+      }
+    }
+    if (!parsed) {
+      throw new Error('No se pudo estructurar un JSON válido a partir de la respuesta de la IA');
+    }
 
     // Validación de extensión mínima y cobertura total de sesiones (MEJORA 1)
     const challengeText = typeof parsed.autonomousChallenge === 'string' ? parsed.autonomousChallenge : '';
