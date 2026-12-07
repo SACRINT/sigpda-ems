@@ -1,11 +1,19 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import SignOutButton from '@/components/layout/SignOutButton';
 import { signOutAction } from '@/lib/server-actions';
-import { buscarPlantelPorCct, CATALOGO_PUEBLA_FIJO } from '@/lib/catalogo-escuelas';
+
+interface CatalogSchoolOption {
+  cct: string;
+  nombre: string;
+  municipio: string;
+  localidad: string;
+  zonaEscolar: string;
+  subsistema: string;
+}
 
 // ── Descripción visual de roles ───────────────────────────────────────────────
 const ROLES_INFO = [
@@ -83,6 +91,7 @@ interface Props {
   currentRole?: string;
   schoolLocked?: boolean;
   cctVerified?: boolean;
+  catalogCount?: number;
   currentData: {
     schoolName: string;
     municipality: string;
@@ -102,6 +111,7 @@ export default function ConfigurarPerfilClient({
   currentRole = 'docente',
   schoolLocked = false,
   cctVerified = false,
+  catalogCount = 1364,
   currentData,
   editMode = false,
 }: Props) {
@@ -119,8 +129,53 @@ export default function ConfigurarPerfilClient({
     schoolZone: currentData.schoolZone || '',
     teacherFullName: teacherName || '',
   });
+  const [catalogSuggestions, setCatalogSuggestions] = useState<CatalogSchoolOption[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (isCctLocked) return;
+    const query = form.cct.trim().toUpperCase();
+    if (query.length < 2) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/catalogo-escuelas?q=${encodeURIComponent(query)}&limit=20`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          results?: CatalogSchoolOption[];
+          exactMatch?: CatalogSchoolOption | null;
+        };
+        if (Array.isArray(data.results)) {
+          setCatalogSuggestions(data.results);
+        }
+        if (data.exactMatch && data.exactMatch.cct.toUpperCase() === query) {
+          const match = data.exactMatch;
+          setForm((prev) => ({
+            ...prev,
+            cct: match.cct,
+            schoolName: prev.schoolName.trim() ? prev.schoolName : match.nombre,
+            municipality: prev.municipality.trim() ? prev.municipality : match.municipio,
+            city: prev.city.trim() ? prev.city : match.localidad,
+            schoolZone: prev.schoolZone.trim() ? prev.schoolZone : match.zonaEscolar,
+          }));
+        }
+      } catch {
+        // Cancelación por debounce o red indisponible: permitir captura manual
+      }
+    }, 180);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [form.cct, isCctLocked]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -339,7 +394,9 @@ export default function ConfigurarPerfilClient({
                 onChange={e => {
                   if (isCctLocked) return;
                   const nextCct = e.target.value.toUpperCase();
-                  const match = buscarPlantelPorCct(nextCct);
+                  const match = catalogSuggestions.find(
+                    (item) => item.cct.toUpperCase() === nextCct.trim()
+                  );
                   if (match) {
                     setForm({
                       ...form,
@@ -365,7 +422,7 @@ export default function ConfigurarPerfilClient({
                 onBlur={e => (e.target.style.borderColor = 'rgba(255,255,255,0.15)')}
               />
               <datalist id="catalogo-cct-puebla-oficial">
-                {CATALOGO_PUEBLA_FIJO.map((item) => (
+                {(form.cct.trim().length >= 2 ? catalogSuggestions : []).map((item) => (
                   <option key={item.cct} value={item.cct}>
                     {item.nombre} ({item.municipio})
                   </option>
@@ -381,7 +438,7 @@ export default function ConfigurarPerfilClient({
                 </p>
               ) : (
                 <p style={{ fontSize: 11, color: 'rgba(240,244,255,0.45)', marginTop: 6, lineHeight: 1.45 }}>
-                  Catálogo oficial SEP Puebla integrado ({CATALOGO_PUEBLA_FIJO.length} planteles con verificación inmediata). Si tu plantel tiene formato oficial SEP pero aún no figura en el catálogo, podrás completar tu registro en estado <em>pendiente de verificación administrativa</em>.
+                  Catálogo oficial SEP Puebla integrado ({catalogCount} planteles con verificación inmediata). Si tu plantel tiene formato oficial SEP pero aún no figura en el catálogo, podrás completar tu registro en estado <em>pendiente de verificación administrativa</em>.
                 </p>
               )}
             </div>

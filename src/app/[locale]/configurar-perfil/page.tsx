@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import { getTeacherByEmail, getTeacherSchoolZone } from '@/lib/db';
 import ConfigurarPerfilClient from './ConfigurarPerfilClient';
 import { getPlatformName } from '@/lib/platform/platform-name';
+import { CATALOGO_PUEBLA_FIJO } from '@/lib/catalogo-escuelas';
 import type { Metadata } from 'next';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -41,6 +42,7 @@ export default async function ConfigurarPerfilPage({
       currentRole={(teacher.role as string) || 'docente'}
       schoolLocked={Boolean(teacher.school_locked)}
       cctVerified={isCctVerified}
+      catalogCount={CATALOGO_PUEBLA_FIJO.length}
       currentData={{
         schoolName: (teacher.school_name as string) || '',
         municipality: (teacher.municipality as string) || '',
