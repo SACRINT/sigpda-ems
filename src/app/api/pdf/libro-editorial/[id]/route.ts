@@ -637,7 +637,12 @@ export async function POST(
     // Marcar como 'processing'
     await updateEditorialBookStatus(bookRecord.id, 'processing');
 
-    // Despachar compilación al worker container de Typst (en bloques <= 24 sesiones si > 24 y <= 512 MB)
+    // Despachar compilación al worker container de Typst (en bloques <= 24 sesiones si > 24 y <= 512 MB).
+    // Nota de presupuestos (un solo bloque <= 24 sesiones):
+    // - v3 (`effectiveScopeIsV3`): usa 115 s max / 80 s worker (paridad con libro-bloque para typst query).
+    // - v2 legado (`effectiveScopeIsV3 === false`): conserva EDITORIAL_WORKER_MAX_BUDGET_MS (55 s) /
+    //   EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS (50 s) porque compila sin `typst query` (~17 s en Render)
+    //   y preserva fail-fast 504 de AUD-R3 (`editorial-job-queue.test.ts`); además ?contract=v2 no se expone.
     const elapsedMs = Date.now() - requestStartTime;
     const effectiveMaxBudgetMs = isMultiBlock
       ? EDITORIAL_MULTI_BLOCK_MAX_BUDGET_MS

@@ -196,14 +196,23 @@ describe('Editorial PDF & DOCX Quality Polish (PR #11)', () => {
     expect(docText.match(/Pensamiento crítico/g)?.length).toBe(1);
   });
 
-  it('4. trimAtCleanBoundary evita cortar dentro de citas con comillas desbalanceadas', () => {
+  it('4. trimAtCleanBoundary evita cortar dentro de citas con comillas desbalanceadas (corte e input impar)', () => {
     const sample =
       "Planteamiento: Analizas dos proposiciones críticas sobre riesgos en tu entorno escolar y social: p = 'La falta de espacios recreativos incrementa el consumo de alcohol' y q = 'El consumo de alcohol mejora el rendimiento académico'.";
-    const trimmed = trimAtCleanBoundary(sample, 180);
-    // Número par de comillas simples (ninguna cita abierta) y no termina en "'El"
-    const singleQuotes = (trimmed.match(/'/g) || []).length;
-    expect(singleQuotes % 2).toBe(0);
-    expect(trimmed).not.toMatch(/'El$/i);
+    // Caso A: corte exacto que cae dentro de la segunda cita (slice 0..176 tiene 3 comillas -> impar)
+    expect((sample.slice(0, 176).match(/'/g) || []).length % 2).toBe(1);
+    const trimmedCut = trimAtCleanBoundary(sample, 176);
+    expect((trimmedCut.match(/'/g) || []).length % 2).toBe(0);
+    expect(trimmedCut).not.toMatch(/'El$/i);
+    expect(trimmedCut).toContain("p = 'La falta de espacios recreativos incrementa el consumo de alcohol'");
+
+    // Caso B: input YA impar/malformado tanto con corte como por debajo de maxLen
+    const alreadyOddInput =
+      "Analizas p = 'La falta de espacios recreativos' y q = 'El consumo de alcohol mejora el";
+    expect((alreadyOddInput.match(/'/g) || []).length % 2).toBe(1);
+    const trimmedOdd = trimAtCleanBoundary(alreadyOddInput, 200);
+    expect((trimmedOdd.match(/'/g) || []).length % 2).toBe(0);
+    expect(trimmedOdd).toBe("Analizas p = 'La falta de espacios recreativos'");
   });
 
   it('5. PDF (Typst 0.15.1) y DOCX eliminan prefijo redundante Sesión N: y duplicación título=objetivo en el Mapa de Sesiones', async () => {
@@ -233,8 +242,8 @@ describe('Editorial PDF & DOCX Quality Polish (PR #11)', () => {
     expect(pdfPage2).not.toContain('Sesión 1: Identificas');
   }, 30000);
 
-  it('6. composeStudentSessionsFromWorkbooks remapea "— Sesión 1:" en Bloque 2 al número global real de inicio', () => {
-    const makeBlockWb = (blockIdx: number) => ({
+  it('6. composeStudentSessionsFromWorkbooks remapea "— Sesión 1:" en Bloque 2 (start=25) y Bloque 3 (start=49)', () => {
+    const makeBlockWb = (blockIdx: number, sessionCount: number) => ({
       blockIndex: blockIdx,
       blockName: `Bloque ${blockIdx + 1}`,
       coverData: {
@@ -248,24 +257,27 @@ describe('Editorial PDF & DOCX Quality Polish (PR #11)', () => {
         {
           missionIndex: 1,
           title: `Misión 1: Fundamentación y Activación — Sesión 1: Tema del bloque ${blockIdx + 1}`,
-          coveredSessions: [1, 2],
-          sessionPlans: [1, 2].map((n) => ({
-            sessionNumber: n,
-            objetivo: `Analizas operaciones aritméticas y fracciones en contextos reales del bloque ${blockIdx + 1}, sesión ${n}.`,
-            saberesPrevios: 'Recuerdas el uso de números enteros, fracciones equivalentes y operaciones básicas en situaciones cotidianas.',
-            motivacion: 'En el entorno escolar de Puebla comparas mediciones reales de consumo de agua y tiempo de estudio.',
-            contenido:
-              'Las fracciones y los números reales permiten modelar proporciones, razones de cambio y mediciones precisas en situaciones comunitarias. Al simplificar razones mediante el máximo común divisor, obtienes representaciones equivalentes que facilitan la comparación objetiva de datos entre grupos escolares.',
-            ejemploResuelto:
-              'Planteamiento: En un taller escolar asisten 18 de 24 estudiantes. Paso 1: Expresas la razón como 18/24. Paso 2: Divides numerador y denominador entre 6. Resultado: 3/4 del grupo participa.',
-            practica: [
-              { enunciado: 'Simplifica 12/18 y represéntala en la recta numérica con justificación.', pista: 'Calcula el máximo común divisor de 12 y 18.' },
-              { enunciado: 'Compara 3/4 y 5/6 usando denominador común e interpreta cuál es mayor.', pista: 'Convierte ambas fracciones a doceavos.' },
-            ],
-            aplicacion: 'Registra en tu cuaderno dos proporciones observadas en tu plantel y exprésalas en forma irreducible.',
-            autoevaluacion: ['¿Simplifico fracciones correctamente?', '¿Verifico mis resultados numéricos?'],
-            recursos: [{ titulo: 'Khan Academy', url: 'https://es.khanacademy.org/math', tipo: 'web' }],
-          })),
+          coveredSessions: Array.from({ length: sessionCount }, (_, idx) => idx + 1),
+          sessionPlans: Array.from({ length: sessionCount }, (_, idx) => {
+            const n = idx + 1;
+            return {
+              sessionNumber: n,
+              objetivo: `Analizas operaciones aritméticas y fracciones en contextos reales del bloque ${blockIdx + 1}, sesión ${n}.`,
+              saberesPrevios: 'Recuerdas el uso de números enteros, fracciones equivalentes y operaciones básicas en situaciones cotidianas.',
+              motivacion: 'En el entorno escolar de Puebla comparas mediciones reales de consumo de agua y tiempo de estudio.',
+              contenido:
+                'Las fracciones y los números reales permiten modelar proporciones, razones de cambio y mediciones precisas en situaciones comunitarias. Al simplificar razones mediante el máximo común divisor, obtienes representaciones equivalentes que facilitan la comparación objetiva de datos entre grupos escolares.',
+              ejemploResuelto:
+                'Planteamiento: En un taller escolar asisten 18 de 24 estudiantes. Paso 1: Expresas la razón como 18/24. Paso 2: Divides numerador y denominador entre 6. Resultado: 3/4 del grupo participa.',
+              practica: [
+                { enunciado: 'Simplifica 12/18 y represéntala en la recta numérica con justificación.', pista: 'Calcula el máximo común divisor de 12 y 18.' },
+                { enunciado: 'Compara 3/4 y 5/6 usando denominador común e interpreta cuál es mayor.', pista: 'Convierte ambas fracciones a doceavos.' },
+              ],
+              aplicacion: 'Registra en tu cuaderno dos proporciones observadas en tu plantel y exprésalas en forma irreducible.',
+              autoevaluacion: ['¿Simplifico fracciones correctamente?', '¿Verifico mis resultados numéricos?'],
+              recursos: [{ titulo: 'Khan Academy', url: 'https://es.khanacademy.org/math', tipo: 'web' }],
+            };
+          }),
         },
       ],
     });
@@ -274,16 +286,20 @@ describe('Editorial PDF & DOCX Quality Polish (PR #11)', () => {
       uac_name: 'Pensamiento Matemático I. Pensamiento aritmético',
       semester: 1,
       workbooks_json: {
-        block_0: { current: makeBlockWb(0) },
-        block_1: { current: makeBlockWb(1) },
+        block_0: { current: makeBlockWb(0, 24) },
+        block_1: { current: makeBlockWb(1, 24) },
+        block_2: { current: makeBlockWb(2, 24) },
       },
     } as unknown as Parameters<typeof composeStudentSessionsFromWorkbooks>[0]);
 
-    expect(composed.missions.length).toBe(2);
+    expect(composed.missions.length).toBe(3);
     expect(composed.missions[0]!.startSession).toBe(1);
     expect(composed.missions[0]!.title).toContain('— Sesión 1:');
-    expect(composed.missions[1]!.startSession).toBe(3);
-    expect(composed.missions[1]!.title).toContain('— Sesión 3:');
+    expect(composed.missions[1]!.startSession).toBe(25);
+    expect(composed.missions[1]!.title).toContain('— Sesión 25:');
     expect(composed.missions[1]!.title).not.toContain('— Sesión 1:');
+    expect(composed.missions[2]!.startSession).toBe(49);
+    expect(composed.missions[2]!.title).toContain('— Sesión 49:');
+    expect(composed.missions[2]!.title).not.toContain('— Sesión 1:');
   });
 });

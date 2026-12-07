@@ -72,18 +72,27 @@ export function trimAtCleanBoundary(text: string, maxLen: number): string {
     return words.join(' ').replace(/[,;:\-–—=]+$/g, '').trim();
   };
 
+  const hasUnbalancedQuotes = (input: string): boolean =>
+    (input.split("'").length - 1) % 2 === 1 || (input.split('"').length - 1) % 2 === 1;
+
   if (cleaned.length <= maxLen) {
+    if (hasUnbalancedQuotes(cleaned)) {
+      return stripDanglingTail(cleaned);
+    }
     return cleaned.replace(/[,;:\-–—]+$/g, '').trim();
   }
 
   const windowSlice = cleaned.slice(0, maxLen);
 
-  // 1. Preferir cierre natural de oración dentro de la ventana
+  // 1. Preferir cierre natural de oración dentro de la ventana (solo si no deja comillas sin cerrar)
   const minSentenceIdx = Math.min(45, Math.floor(maxLen * 0.35));
   let bestSentenceEnd = -1;
   for (const m of windowSlice.matchAll(/[.!?](?=\s|$)/g)) {
     if (typeof m.index === 'number' && m.index >= minSentenceIdx) {
-      bestSentenceEnd = m.index + 1;
+      const candidate = windowSlice.slice(0, m.index + 1).trim();
+      if (!hasUnbalancedQuotes(candidate)) {
+        bestSentenceEnd = m.index + 1;
+      }
     }
   }
   if (bestSentenceEnd > 0) {

@@ -83,8 +83,9 @@
     breakable: breakable,
     [
       #if title != none [
-        #text(fill: border-color, weight: "bold", size: 9.3pt)[#title]
-        #v(1.5pt)
+        #block(sticky: true, below: 3.5pt)[
+          #align(left)[#text(fill: border-color, weight: "bold", size: 9.3pt)[#title]]
+        ]
       ]
       #text(fill: text-color, size: 8.8pt)[#body]
     ]
@@ -124,6 +125,7 @@
     inset: 6pt,
     spacing: 5pt,
     [
+      #set par(justify: false)
       #text(fill: c-accent.darken(20%), weight: "bold", size: 9.3pt, hyphenate: false)[#title]
       #v(1.5pt)
       #text(fill: c-slate-dark, size: 8.8pt)[#body]
@@ -141,6 +143,7 @@
       inset: 6pt,
       spacing: 5pt,
       [
+        #set par(justify: false)
         #text(fill: rgb("1d4ed8"), weight: "bold", size: 9.3pt)[Enlaces de Ampliación]
         #v(1.5pt)
         #for r in recursos [
