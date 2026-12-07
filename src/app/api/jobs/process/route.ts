@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { claimNextPendingJob, claimGenerationJob, JOB_LEASE_SECONDS, type GenerationJob } from '@/lib/db';
 import { processGenerationJob } from '@/lib/job-worker';
 import { logger } from '@/lib/logger';
-import { auth } from '@/lib/auth';
-import { isAdmin } from '@/lib/admin-unified';
+import { verifyCronBearerToken } from '@/lib/security/cron-auth';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 
 export const runtime = 'nodejs';
 // El pipeline editorial completo puede tardar 60-90 s; 60 s truncaba el worker.
@@ -11,39 +11,33 @@ export const runtime = 'nodejs';
 export const maxDuration = 300;
 
 /**
- * Worker Trigger Endpoint (para Vercel Cron Jobs o triggers asíncronos desacoplados)
+ * Worker Trigger Endpoint (POST /api/jobs/process)
  *
- * GET / POST /api/jobs/process
- * - Si se envía jobId: procesa específicamente ese trabajo.
- * - Si no: busca y procesa atómicamente el trabajo más antiguo pendiente o estancado.
+ * Seguridad S1 (A9):
+ * - Solo método POST (GET eliminado).
+ * - Verificación fail-closed timing-safe mediante `verifyCronBearerToken` o sesión activa de administrador no bloqueado.
+ * - Sin bypass por `NODE_ENV === 'test'`.
  */
-async function handleProcess(request: NextRequest) {
+export async function POST(request: NextRequest) {
   try {
-    // Verificación estricta de seguridad: Bearer CRON_SECRET o sesión de Administrador
     const authHeader = request.headers.get('authorization');
-    const cronSecret = process.env.CRON_SECRET;
-
-    let isAuthorized = false;
-
-    if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
-      isAuthorized = true;
-    }
+    let isAuthorized = verifyCronBearerToken(authHeader);
 
     if (!isAuthorized) {
-      const session = await auth();
-      if (session?.user?.email && (await isAdmin(session.user.email))) {
+      const authGuard = await guardActivePrincipal();
+      if (authGuard.ok && authGuard.principal.isAdmin) {
         isAuthorized = true;
       }
     }
 
-    if (!isAuthorized && process.env.NODE_ENV !== 'test') {
+    if (!isAuthorized) {
       return NextResponse.json({ error: 'No autorizado para ejecutar el worker' }, { status: 401 });
     }
 
     const url = new URL(request.url);
     let targetJobId = url.searchParams.get('jobId');
 
-    if (!targetJobId && request.method === 'POST') {
+    if (!targetJobId) {
       try {
         const body = await request.json();
         targetJobId = body?.jobId || null;
@@ -96,21 +90,12 @@ async function handleProcess(request: NextRequest) {
     });
   } catch (error: unknown) {
     logger.error('[api/jobs/process] Error al procesar trabajo:', error);
-    const message = error instanceof Error ? error.message : 'Error procesando trabajo';
     return NextResponse.json(
       {
         success: false,
-        error: message,
+        error: 'Error procesando trabajo',
       },
       { status: 500 }
     );
   }
-}
-
-export async function GET(request: NextRequest) {
-  return handleProcess(request);
-}
-
-export async function POST(request: NextRequest) {
-  return handleProcess(request);
 }

@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail, getPlanningById, sql } from '@/lib/db';
+import { getPlanningById, sql } from '@/lib/db';
 import { generateBundle, generateFullBundle } from '@/lib/bundle-generator';
 import type { GeneratedPlanningContent } from '@/types/planning';
 import { extractIdempotencyKey, createIdempotencyKey } from '@/lib/idempotency';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { logger } from '@/lib/logger';
 
 export async function POST(request: NextRequest) {
@@ -12,12 +13,14 @@ export async function POST(request: NextRequest) {
   let effectiveIdempotencyKey: string | null = null;
 
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) return NextResponse.json({ error: 'No encontrado' }, { status: 404 });
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher } = authGuard.principal;
+
+    const rateLimited = await enforceRateLimit(request, 'ai_generation', {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const body = await request.json().catch(() => ({}));
     const { planningId, type = 'guia' } = body;

@@ -1,19 +1,13 @@
 import { NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { ensureWelcomeSubscription, getTeacherByEmail } from '@/lib/db';
+import { ensureWelcomeSubscription } from '@/lib/db';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 import { logger } from '@/lib/logger';
 
 export async function POST() {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher } = authGuard.principal;
 
     const result = await ensureWelcomeSubscription(teacher.id as string);
     if (!result.subscription) {

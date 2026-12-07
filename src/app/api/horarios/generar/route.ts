@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { sql } from "@/lib/db";
 import { DIRECTIVO_ROLES, guardRole } from "@/lib/rbac";
 import { resolverHorario, SolverParams } from "@/lib/horarios/solver";
+import { enforceRateLimit } from "@/lib/security/rate-limiter";
 import { logger } from "@/lib/logger";
 
 export async function POST(req: NextRequest) {
@@ -14,6 +15,11 @@ export async function POST(req: NextRequest) {
     const guard = await guardRole(DIRECTIVO_ROLES);
     if (!guard.ok) return guard.response;
     const { teacher } = guard.context;
+
+    const rateLimited = await enforceRateLimit(req, "ai_generation", {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const body = await req.json();
     const rawParams = body.params || body;
@@ -172,13 +178,13 @@ export async function POST(req: NextRequest) {
       horario: horarioGenerado,
       resultado
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     logger.error("[api/horarios/generar] Error en POST:", error);
-    return NextResponse.json({ error: error.message || "Error al generar horario con IA" }, { status: 500 });
+    return NextResponse.json({ error: "Error al generar horario" }, { status: 500 });
   }
 }
 
-export async function DELETE(req: NextRequest) {
+export async function DELETE() {
   try {
     const guard = await guardRole(DIRECTIVO_ROLES);
     if (!guard.ok) return guard.response;

@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
 import { sql } from '@/lib/db';
-import { isAdmin } from '@/lib/admin-unified';
-
+import { adminForbidden, adminUnauthorized, requireAdmin } from '@/lib/admin-unified';
 import { logger } from '@/lib/logger';
+
 /**
  * POST /api/admin/migrate-roles
  * Consulta y valida el estado del esquema para el sistema de roles y personal por plantel.
@@ -12,14 +11,7 @@ import { logger } from '@/lib/logger';
  */
 export async function POST() {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-    const authorized = await isAdmin(session.user.email);
-    if (!authorized) {
-      return NextResponse.json({ error: 'Acceso restringido al superadmin' }, { status: 403 });
-    }
+    await requireAdmin();
 
     const db = sql();
 
@@ -66,8 +58,10 @@ export async function POST() {
         },
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    if (error instanceof Error && error.message === 'UNAUTHORIZED') return adminUnauthorized();
+    if (error instanceof Error && error.message === 'FORBIDDEN') return adminForbidden();
     logger.error('[admin/migrate-roles] Error:', error);
-    return NextResponse.json({ error: error.message || 'Error en verificación de migración' }, { status: 500 });
+    return NextResponse.json({ error: 'Error en verificación de migración' }, { status: 500 });
   }
 }

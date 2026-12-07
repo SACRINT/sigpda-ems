@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail, getPaecProjectById } from '@/lib/db';
+import { getPaecProjectById } from '@/lib/db';
 import { logger } from '@/lib/logger';
 import { extractIdempotencyKey, checkIdempotencyKey, createIdempotencyKey } from '@/lib/idempotency';
 import { isFeatureEnabled } from '@/lib/platform/feature-flags';
 import { paecOrchestrator, PaecOrchestratorError } from '@/lib/paec/orchestrator';
 import { executePaecStepGeneration } from '@/lib/paec/step-executor';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -15,15 +16,14 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher, email: principalEmail } = authGuard.principal;
 
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const rateLimited = await enforceRateLimit(request, 'ai_generation', {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const { id } = await params;
     const project = await getPaecProjectById(id, teacher.id);
@@ -63,7 +63,7 @@ export async function POST(
         const payload = await paecOrchestrator.generateProject({
           projectId: id,
           teacherId: teacher.id,
-          teacherEmail: session.user.email,
+          teacherEmail: principalEmail,
           step,
           allowPartialGeneration,
           project: project as unknown as Record<string, unknown>,
@@ -91,7 +91,7 @@ export async function POST(
     const result = await executePaecStepGeneration({
       projectId: id,
       teacherId: teacher.id,
-      teacherEmail: session.user.email,
+      teacherEmail: principalEmail,
       step,
       allowPartialGeneration,
       project: project as unknown as Record<string, unknown>,
@@ -113,7 +113,6 @@ export async function POST(
     return NextResponse.json(result.payload);
   } catch (error) {
     logger.error('PAEC Generation step error:', error);
-    const message = error instanceof Error ? error.message : 'Error desconocido';
-    return NextResponse.json({ error: message || 'Error al generar el paso' }, { status: 500 });
+    return NextResponse.json({ error: 'Error al generar el paso' }, { status: 500 });
   }
 }

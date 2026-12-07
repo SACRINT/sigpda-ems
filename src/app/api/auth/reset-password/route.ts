@@ -18,9 +18,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (newPassword.length < 6) {
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
       return NextResponse.json(
-        { error: 'La nueva contraseña debe tener al menos 6 caracteres.' },
+        { error: 'La nueva contraseña debe tener al menos 8 caracteres.' },
+        { status: 400 }
+      );
+    }
+
+    if (newPassword.length > 128) {
+      return NextResponse.json(
+        { error: 'La nueva contraseña no puede exceder los 128 caracteres.' },
         { status: 400 }
       );
     }

@@ -62,29 +62,55 @@ export function getFastFail503Threshold(): number {
   return FAST_FAIL_503_THRESHOLD;
 }
 
-// ── Encryption / Decryption ──────────────────────────────────────────────────
+// ── Encryption / Decryption (AES-256-GCM autenticado + retrocompatibilidad AES-256-CBC) ──
+
+const GCM_PREFIX = 'gcm:';
 
 function getEncKey(): Buffer {
   const key = process.env.ADMIN_ENCRYPTION_KEY;
-  if (!key || key.length !== 32) throw new Error('ADMIN_ENCRYPTION_KEY must be 32 characters');
-  return Buffer.from(key);
+  if (!key || Buffer.byteLength(key, 'utf8') !== 32) {
+    throw new Error('ADMIN_ENCRYPTION_KEY must be 32 bytes');
+  }
+  return Buffer.from(key, 'utf8');
 }
 
 export function encryptKey(plain: string): string {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { createCipheriv, randomBytes } = require('crypto');
-  const iv = randomBytes(16);
-  const cipher = createCipheriv('aes-256-cbc', getEncKey(), iv);
+  const iv = randomBytes(12); // Estándar NIST SP 800-38D para AES-256-GCM (96 bits)
+  const cipher = createCipheriv('aes-256-gcm', getEncKey(), iv);
   let enc = cipher.update(plain, 'utf8', 'hex');
   enc += cipher.final('hex');
-  return iv.toString('hex') + ':' + enc;
+  const authTag = cipher.getAuthTag().toString('hex');
+  return `${GCM_PREFIX}${iv.toString('hex')}:${authTag}:${enc}`;
 }
 
 export function decryptKey(encrypted: string): string {
   if (!encrypted || !encrypted.includes(':')) return encrypted;
+
+  // Formato autenticado AES-256-GCM: `gcm:<iv24hex>:<tag32hex>:<cipherHex>`
+  if (encrypted.startsWith(GCM_PREFIX)) {
+    const parts = encrypted.slice(GCM_PREFIX.length).split(':');
+    if (parts.length !== 3) {
+      throw new Error('Invalid AES-256-GCM encrypted key format');
+    }
+    const [ivHex, tagHex, dataHex] = parts;
+    if (ivHex.length !== 24 || tagHex.length !== 32) {
+      throw new Error('Invalid AES-256-GCM IV or authentication tag length');
+    }
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createDecipheriv } = require('crypto');
+    const decipher = createDecipheriv('aes-256-gcm', getEncKey(), Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    let decrypted = decipher.update(dataHex, 'hex', 'utf8');
+    decrypted += decipher.final('utf8');
+    return decrypted;
+  }
+
+  // Retrocompatibilidad de lectura para llaves legadas cifradas con AES-256-CBC (`<iv32hex>:<cipherHex>`)
   try {
     const [ivHex, data] = encrypted.split(':');
-    if (!ivHex || !data || ivHex.length !== 32) return encrypted;
+    if (!ivHex || !data || ivHex.length !== 32 || !/^[0-9a-f]+$/i.test(ivHex)) return encrypted;
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { createDecipheriv } = require('crypto');
     const iv = Buffer.from(ivHex, 'hex');

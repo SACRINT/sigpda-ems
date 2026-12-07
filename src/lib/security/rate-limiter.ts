@@ -63,16 +63,34 @@ export function resetRateLimitStoreForTests(): void {
   memoryBuckets.clear();
 }
 
+/**
+ * Extrae la IP real del cliente priorizando cabeceras autoritativas del proxy
+ * (`x-vercel-forwarded-for`, `x-real-ip`) sobre el encabezado `x-forwarded-for`,
+ * y en este último toma el salto más a la derecha (añadido por el proxy confiable)
+ * para evitar bypass de rate-limit mediante spoofing del primer elemento.
+ */
 export function extractClientIp(req: Request): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
+  const vercelForwarded = req.headers.get('x-vercel-forwarded-for');
+  if (vercelForwarded) {
+    const parts = vercelForwarded
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (parts.length > 0) return parts[0];
   }
+
   const realIp = req.headers.get('x-real-ip')?.trim();
   if (realIp) return realIp;
-  const vercelIp = req.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim();
-  if (vercelIp) return vercelIp;
+
+  const forwarded = req.headers.get('x-forwarded-for');
+  if (forwarded) {
+    const parts = forwarded
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+
   return 'unknown';
 }
 

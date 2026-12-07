@@ -15,21 +15,22 @@ import { NextRequest, NextResponse } from 'next/server';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail, getPlanningById } from '@/lib/db';
+import { getPlanningById } from '@/lib/db';
 import { featureFlags } from '@/lib/platform/feature-flags';
 import {
   getDownloadableEditorialBookForPlanning,
   getEditorialBookByPlanningAndHash,
   getEditorialBookById,
 } from '@/lib/editorial/editorial-db';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
 
 type RouteCtx = { params: Promise<{ id: string }> };
 
-const LOCAL_BLOB_DIR = path.join(os.tmpdir(), 'sigpda_editorial_blobs');
+const LOCAL_BLOB_DIR = path.resolve(os.tmpdir(), 'sigpda_editorial_blobs');
 
 export async function GET(request: NextRequest, { params }: RouteCtx) {
   try {
@@ -40,17 +41,29 @@ export async function GET(request: NextRequest, { params }: RouteCtx) {
       );
     }
 
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado', code: 'UNAUTHORIZED' }, { status: 401 });
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) {
+      return authGuard.response;
     }
+    const { principal } = authGuard;
 
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado', code: 'NOT_FOUND' }, { status: 404 });
-    }
+    const rateLimited = await enforceRateLimit(request, 'pdf_export', {
+      userIdentifier: principal.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const { id: planningId } = await params;
+
+    // A1: Verificar propiedad de la planeación ANTES de consultar editorial_books (sin oracle)
+    const planning = await getPlanningById(planningId);
+    const isOwner = planning?.teacher_id === principal.id;
+    if (!planning) {
+      return NextResponse.json({ error: 'Planeación no encontrada', code: 'NOT_FOUND' }, { status: 404 });
+    }
+    if (!isOwner && !principal.isAdmin) {
+      return NextResponse.json({ error: 'No autorizado para descargar este libro', code: 'FORBIDDEN' }, { status: 403 });
+    }
+
     const url = new URL(request.url);
     const contentHash = url.searchParams.get('contentHash');
     const bookId = url.searchParams.get('bookId');
@@ -58,6 +71,12 @@ export async function GET(request: NextRequest, { params }: RouteCtx) {
     let book = null;
     if (bookId) {
       book = await getEditorialBookById(bookId);
+      if (book && book.planning_id !== planningId) {
+        return NextResponse.json(
+          { error: 'No autorizado para descargar este libro', code: 'FORBIDDEN' },
+          { status: 403 },
+        );
+      }
     } else if (contentHash) {
       book = await getEditorialBookByPlanningAndHash(planningId, contentHash);
     } else {
@@ -73,19 +92,15 @@ export async function GET(request: NextRequest, { params }: RouteCtx) {
       );
     }
 
-    // Verificar que el libro pertenezca a una planeación del docente autenticado.
-    const planning = await getPlanningById(book.planning_id);
-    const isOwner = planning?.teacher_id === teacher.id;
-    if (!planning || !isOwner) {
-      return NextResponse.json({ error: 'No autorizado para descargar este libro', code: 'FORBIDDEN' }, { status: 403 });
-    }
-
     // El nombre visible en la descarga deriva del path persistido (UAC + bloque).
     const filename = path.basename(book.pdf_storage_path);
 
-    // 1. Fallback local (desarrollo/CI): servir el archivo desde el disco.
+    // 1. Fallback local (desarrollo/CI): servir el archivo desde el disco validando contención.
     if (book.pdf_storage_path.startsWith('local://')) {
-      const localFile = path.join(LOCAL_BLOB_DIR, filename);
+      const localFile = path.resolve(LOCAL_BLOB_DIR, filename);
+      if (!localFile.startsWith(LOCAL_BLOB_DIR + path.sep)) {
+        return NextResponse.json({ error: 'Ruta de archivo inválida', code: 'INVALID_PATH' }, { status: 400 });
+      }
       try {
         const buffer = await fs.promises.readFile(localFile);
         return new NextResponse(new Uint8Array(buffer), {
@@ -110,11 +125,20 @@ export async function GET(request: NextRequest, { params }: RouteCtx) {
       }
     }
 
-    // 2. Almacenamiento remoto (Vercel Blob): redirigir a la URL pública.
-    return NextResponse.redirect(book.pdf_storage_path, 302);
+    // 2. Almacenamiento remoto (Vercel Blob): validar protocolo HTTPS antes de redirigir.
+    let parsedTarget: URL;
+    try {
+      parsedTarget = new URL(book.pdf_storage_path);
+    } catch {
+      return NextResponse.json({ error: 'Enlace de descarga inválido', code: 'INVALID_STORAGE_URL' }, { status: 400 });
+    }
+    if (parsedTarget.protocol !== 'https:') {
+      return NextResponse.json({ error: 'Enlace de descarga no seguro', code: 'INVALID_STORAGE_URL' }, { status: 400 });
+    }
+
+    return NextResponse.redirect(parsedTarget.toString(), 302);
   } catch (error) {
     logger.error('[api/pdf/libro-editorial/download] Error:', { error });
-    const message = error instanceof Error ? error.message : 'Error descargando el libro editorial';
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    return NextResponse.json({ success: false, error: 'Error descargando el libro editorial' }, { status: 500 });
   }
 }

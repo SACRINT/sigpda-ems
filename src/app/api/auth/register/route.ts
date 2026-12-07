@@ -19,9 +19,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (password.length < 6) {
+    if (typeof password !== 'string' || password.length < 8) {
       return NextResponse.json(
-        { error: 'La contraseña debe tener al menos 6 caracteres.' },
+        { error: 'La contraseña debe tener al menos 8 caracteres.' },
+        { status: 400 }
+      );
+    }
+
+    if (password.length > 128) {
+      return NextResponse.json(
+        { error: 'La contraseña no puede exceder los 128 caracteres.' },
         { status: 400 }
       );
     }
@@ -77,10 +84,10 @@ export async function POST(req: NextRequest) {
         role: newTeacher.role,
       },
     }, { status: 201 });
-  } catch (error: any) {
+  } catch (error: unknown) {
     logger.error('Error en /api/auth/register:', error);
     return NextResponse.json(
-      { error: error.message || 'Error interno del servidor al registrar usuario.' },
+      { error: 'Error interno del servidor al registrar usuario.' },
       { status: 500 }
     );
   }

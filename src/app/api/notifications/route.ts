@@ -1,37 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { 
-  getTeacherIdByEmail,
-  getNotifications, 
-  getUnreadNotificationsCount, 
-  createNotification, 
-  markNotificationAsRead, 
-  markAllNotificationsAsRead, 
+import {
+  getNotifications,
+  getUnreadNotificationsCount,
+  createNotification,
+  markNotificationAsRead,
+  markAllNotificationsAsRead,
   deleteNotification,
-  NotificationItem
+  NotificationItem,
 } from '@/lib/db';
-
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 import { logger } from '@/lib/logger';
-
-async function resolveTeacherId(
-  session: { user?: { id?: string; email?: string | null } } | null
-): Promise<string | null> {
-  if (session?.user?.id) return session.user.id;
-  if (!session?.user?.email) return null;
-  return getTeacherIdByEmail(session.user.email);
-}
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const teacherId = await resolveTeacherId(session);
-    if (!teacherId) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const teacherId = authGuard.principal.id;
 
     const { searchParams } = new URL(request.url);
     const unreadOnly = searchParams.get('unreadOnly') === 'true';
@@ -44,23 +28,17 @@ export async function GET(request: NextRequest) {
       notifications,
       unreadCount,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     logger.error('GET /api/notifications error:', error);
-    return NextResponse.json({ error: error.message || 'Error al obtener notificaciones' }, { status: 500 });
+    return NextResponse.json({ error: 'Error al obtener notificaciones' }, { status: 500 });
   }
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const teacherId = await resolveTeacherId(session);
-    if (!teacherId) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { principal } = authGuard;
 
     const body: Partial<NotificationItem> = await request.json();
 
@@ -71,8 +49,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // A14: Un docente no puede inyectar notificaciones a terceros (solo a sí mismo, salvo admin)
+    const requestedRecipient = typeof body.user_id === 'string' ? body.user_id.trim() : '';
+    if (requestedRecipient && requestedRecipient !== principal.id && !principal.isAdmin) {
+      return NextResponse.json(
+        { error: 'No tienes permiso para enviar notificaciones a otro usuario', code: 'FORBIDDEN' },
+        { status: 403 }
+      );
+    }
+
+    const targetUserId = requestedRecipient && principal.isAdmin ? requestedRecipient : principal.id;
+
     const created = await createNotification({
-      user_id: body.user_id || teacherId,
+      user_id: targetUserId,
       type: body.type,
       title: body.title,
       message: body.message,
@@ -82,23 +71,17 @@ export async function POST(request: NextRequest) {
     });
 
     return NextResponse.json({ ok: true, notification: created });
-  } catch (error: any) {
+  } catch (error: unknown) {
     logger.error('POST /api/notifications error:', error);
-    return NextResponse.json({ error: error.message || 'Error al crear notificación' }, { status: 500 });
+    return NextResponse.json({ error: 'Error al crear notificación' }, { status: 500 });
   }
 }
 
 export async function PATCH(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const teacherId = await resolveTeacherId(session);
-    if (!teacherId) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const teacherId = authGuard.principal.id;
 
     const body = await request.json();
     const { id, markAll = false } = body;
@@ -114,23 +97,17 @@ export async function PATCH(request: NextRequest) {
 
     const updated = await markNotificationAsRead(id, teacherId);
     return NextResponse.json({ ok: true, notification: updated });
-  } catch (error: any) {
+  } catch (error: unknown) {
     logger.error('PATCH /api/notifications error:', error);
-    return NextResponse.json({ error: error.message || 'Error al actualizar notificación' }, { status: 500 });
+    return NextResponse.json({ error: 'Error al actualizar notificación' }, { status: 500 });
   }
 }
 
 export async function DELETE(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const teacherId = await resolveTeacherId(session);
-    if (!teacherId) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const teacherId = authGuard.principal.id;
 
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
@@ -141,8 +118,8 @@ export async function DELETE(request: NextRequest) {
 
     const deleted = await deleteNotification(id, teacherId);
     return NextResponse.json({ ok: true, deleted });
-  } catch (error: any) {
+  } catch (error: unknown) {
     logger.error('DELETE /api/notifications error:', error);
-    return NextResponse.json({ error: error.message || 'Error al eliminar notificación' }, { status: 500 });
+    return NextResponse.json({ error: 'Error al eliminar notificación' }, { status: 500 });
   }
 }

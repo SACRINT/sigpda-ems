@@ -1,18 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail, getPlanningById } from '@/lib/db';
+import { getPlanningById, sql } from '@/lib/db';
 import { signDocument, getVerificationUrl } from '@/lib/digital-signature';
-import { sql } from '@/lib/db';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 import { logger } from '@/lib/logger';
 
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) return NextResponse.json({ error: 'No encontrado' }, { status: 404 });
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher, email } = authGuard.principal;
 
     const body = await request.json();
     const { planningId, signerRole } = body;
@@ -34,7 +30,7 @@ export async function POST(request: NextRequest) {
     // Sign the document
     const signature = await signDocument(
       contentStr,
-      teacher.name || session.user.email,
+      teacher.name || email,
       signerRole || 'Docente',
       (planning.contentJson as any)?.sectionI?.cct || 'Sin CCT',
       'Planeación Didáctica',

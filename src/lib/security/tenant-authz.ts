@@ -183,6 +183,61 @@ export async function requireActivePrincipal(): Promise<ActivePrincipal> {
   };
 }
 
+export interface ActiveTeacherIdentity {
+  id: string;
+  email: string;
+  teacher: NonNullable<Awaited<ReturnType<typeof getTeacherByEmail>>>;
+}
+
+/**
+ * Guard ligero para rutas estrictamente personales (`WHERE teacher_id = teacher.id`)
+ * que no requieren consultar la tabla `admins`. Valida sesión activa y `is_blocked` en DB
+ * ahorrando round-trips SQL innecesarios.
+ */
+export async function guardActiveTeacher(): Promise<
+  | { ok: true; identity: ActiveTeacherIdentity }
+  | { ok: false; response: NextResponse }
+> {
+  const session = await auth();
+  if (!session?.user?.email) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'No autorizado', code: 'UNAUTHORIZED' }, { status: 401 }),
+    };
+  }
+
+  if (session.user.is_blocked) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'Cuenta bloqueada', code: 'FORBIDDEN' }, { status: 403 }),
+    };
+  }
+
+  const teacher = await getTeacherByEmail(session.user.email);
+  if (!teacher) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'Docente no encontrado', code: 'NOT_FOUND' }, { status: 404 }),
+    };
+  }
+
+  if (teacher.is_blocked) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'Cuenta bloqueada', code: 'FORBIDDEN' }, { status: 403 }),
+    };
+  }
+
+  return {
+    ok: true,
+    identity: {
+      id: String(teacher.id),
+      email: session.user.email,
+      teacher,
+    },
+  };
+}
+
 export async function guardActivePrincipal(): Promise<
   | { ok: true; principal: ActivePrincipal }
   | { ok: false; response: NextResponse }

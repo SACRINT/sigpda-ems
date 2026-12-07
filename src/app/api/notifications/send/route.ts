@@ -1,25 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
 import { sendNotification } from '@/lib/notifications';
-
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 import { logger } from '@/lib/logger';
+
 export async function POST(req: NextRequest) {
   try {
-    const session = await auth();
-    let currentUserId = (session?.user as any)?.id;
-
-    if (!currentUserId && session?.user?.email) {
-      const teacher = await getTeacherByEmail(session.user.email);
-      if (teacher) currentUserId = teacher.id;
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const targetUserId = authGuard.principal.id;
 
     const body = await req.json();
-    const targetUserId = currentUserId;
-
-    if (!targetUserId) {
-      return NextResponse.json({ error: 'No autorizado o usuario no identificado' }, { status: 401 });
-    }
 
     if (!body.title || !body.message) {
       return NextResponse.json({ error: 'title y message son requeridos' }, { status: 400 });
@@ -37,12 +27,12 @@ export async function POST(req: NextRequest) {
     });
 
     if (!result.success) {
-      return NextResponse.json({ error: result.error }, { status: 500 });
+      return NextResponse.json({ error: 'No se pudo enviar la notificación' }, { status: 500 });
     }
 
     return NextResponse.json({ success: true, notification: result.notification }, { status: 201 });
-  } catch (error: any) {
+  } catch (error: unknown) {
     logger.error('Error in POST /api/notifications/send:', error);
-    return NextResponse.json({ error: error.message || 'Error al enviar notificación' }, { status: 500 });
+    return NextResponse.json({ error: 'Error al enviar notificación' }, { status: 500 });
   }
 }

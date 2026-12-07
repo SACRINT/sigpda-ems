@@ -23,6 +23,8 @@ import {
 import { getTeacherByEmail, getPlanningById, sql } from '@/lib/db';
 import { getSubscriptionStatus } from '@/lib/subscription-gate';
 import { featureFlags } from '@/lib/platform/feature-flags';
+import { verifyCronBearerToken } from '@/lib/security/cron-auth';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import {
   createEditorialBook,
   getDownloadableEditorialBookForPlanning,
@@ -133,12 +135,30 @@ async function authorizeRequest(request: NextRequest): Promise<{
   let teacherZone: string | null = null;
 
   const session = await auth();
+  if (session?.user?.is_blocked) {
+    return {
+      authorized: false,
+      errorResponse: NextResponse.json(
+        { error: 'Cuenta bloqueada', code: 'ACCOUNT_BLOCKED' },
+        { status: 403 },
+      ),
+    };
+  }
   if (session?.user?.email) {
     teacherEmail = session.user.email;
     const teacher = await getTeacherByEmail(teacherEmail);
+    if (teacher?.is_blocked) {
+      return {
+        authorized: false,
+        errorResponse: NextResponse.json(
+          { error: 'Cuenta bloqueada', code: 'ACCOUNT_BLOCKED' },
+          { status: 403 },
+        ),
+      };
+    }
     if (teacher) {
       teacherId = teacher.id;
-      isSuperAdmin = teacher.role === 'administrador';
+      isSuperAdmin = teacher.role === 'administrador' || teacher.role === 'admin';
       teacherSchoolName = teacher.school_name ?? null;
       teacherCct = teacher.cct ?? null;
       // Zona escolar REAL del docente: Wizard de Configuración → horario_config
@@ -172,10 +192,9 @@ async function authorizeRequest(request: NextRequest): Promise<{
     }
   }
 
-  // Fallback de autorización para pruebas y cron triggers autorizados
+  // Fallback de autorización para pruebas y cron triggers autorizados (timing-safe, fail-closed)
   const authHeader = request.headers.get('authorization');
-  const cronSecret = process.env.CRON_SECRET;
-  if (!teacherId && cronSecret && authHeader === `Bearer ${cronSecret}`) {
+  if (!teacherId && verifyCronBearerToken(authHeader)) {
     return { authorized: true, isAdmin: true };
   }
 
@@ -233,6 +252,11 @@ export async function POST(
     if (!authResult.authorized || authResult.errorResponse) {
       return authResult.errorResponse!;
     }
+
+    const rateLimited = await enforceRateLimit(request, 'pdf_export', {
+      userIdentifier: authResult.teacherId ?? 'cron-admin',
+    });
+    if (rateLimited) return rateLimited;
 
     const { id: planningId } = await params;
     const rawPlanning = await getPlanningById(planningId);
@@ -666,10 +690,9 @@ export async function POST(
       editorialBook: completedRecord,
     });
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : 'Error interno en el pipeline editorial';
     logger.error('[api/pdf/libro-editorial] Excepción no controlada:', { error });
     return NextResponse.json(
-      { success: false, error: errorMsg, code: 'INTERNAL_ERROR' },
+      { success: false, error: 'Error interno en el pipeline editorial', code: 'INTERNAL_ERROR' },
       { status: 500 },
     );
   }
@@ -690,6 +713,24 @@ export async function GET(
     }
 
     const { id: planningId } = await params;
+
+    // A1: Validar propiedad de la planeación ANTES de consultar editorial_books (anti-IDOR)
+    if (!authResult.isAdmin) {
+      const planning = await getPlanningById(planningId);
+      if (!planning) {
+        return NextResponse.json(
+          { error: 'Planeación no encontrada', code: 'NOT_FOUND' },
+          { status: 404 },
+        );
+      }
+      if (!authResult.teacherId || planning.teacher_id !== authResult.teacherId) {
+        return NextResponse.json(
+          { error: 'No tienes permiso para consultar el libro de esta planeación', code: 'FORBIDDEN' },
+          { status: 403 },
+        );
+      }
+    }
+
     const url = new URL(request.url);
     const contentHash = url.searchParams.get('contentHash');
     const bookId = url.searchParams.get('bookId');
@@ -697,6 +738,12 @@ export async function GET(
     let book = null;
     if (bookId) {
       book = await getEditorialBookById(bookId);
+      if (book && book.planning_id !== planningId) {
+        return NextResponse.json(
+          { error: 'No tienes permiso para consultar este libro editorial', code: 'FORBIDDEN' },
+          { status: 403 },
+        );
+      }
     } else if (contentHash) {
       book = await getEditorialBookByPlanningAndHash(planningId, contentHash);
     } else {
@@ -746,10 +793,9 @@ export async function GET(
       spineWidthMm: book.spine_width_mm,
     });
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : 'Error consultando libro editorial';
     logger.error('[api/pdf/libro-editorial] Error en GET:', { error });
     return NextResponse.json(
-      { success: false, error: errorMsg },
+      { success: false, error: 'Error consultando libro editorial' },
       { status: 500 },
     );
   }
