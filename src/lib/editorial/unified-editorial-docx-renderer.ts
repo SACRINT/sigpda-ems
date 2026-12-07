@@ -136,6 +136,27 @@ const docxV2SceneFileExists = createNodeSceneFileExists();
 const docxV2SceneDataUriReader = createNodeSceneDataUriReader();
 const docxV2CroppedSceneCache = new Map<string, Buffer>();
 
+function stripLeadingSessionPrefix(raw: string): string {
+  const cleaned = cleanText(raw)
+    .replace(/^Sesi[oó]n\s*\d+\s*[:.\-–—]\s*/i, '')
+    .trim();
+  return cleaned || cleanText(raw);
+}
+
+function isSameNormalizedSentence(a: string, b: string): boolean {
+  const norm = (v: string) =>
+    v
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[.,;:\s]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const na = norm(a);
+  const nb = norm(b);
+  return Boolean(na) && na === nb;
+}
+
 export interface UnifiedDocxBlockDividerSpec {
   blockNumber: number;
   blockName: string;
@@ -933,16 +954,25 @@ function buildV2PreliminarySection(
             shading: { fill: rowFill, type: ShadingType.CLEAR },
             borders: uniformBorders(COLORS.borderSoft, 4),
             margins: { top: 40, bottom: 40, left: 100, right: 100 },
-            children: [
-              new Paragraph({
-                spacing: { before: 0, after: 15, line: 240 },
-                children: [new TextRun({ text: cleanText(s.titulo), bold: true, size: 17, color: COLORS.slateDark, font: BODY_FONT })],
-              }),
-              new Paragraph({
-                spacing: { before: 0, after: 0, line: 236 },
-                children: [new TextRun({ text: cleanText(s.objetivo), size: 15, color: COLORS.slateMuted, font: BODY_FONT })],
-              }),
-            ],
+            children: (() => {
+              const tocTitle = stripLeadingSessionPrefix(s.titulo);
+              const tocObj = cleanText(s.objetivo);
+              const showObj = Boolean(tocObj) && !isSameNormalizedSentence(tocTitle, tocObj);
+              return [
+                new Paragraph({
+                  spacing: { before: 0, after: showObj ? 15 : 0, line: 240 },
+                  children: [new TextRun({ text: tocTitle, bold: true, size: 17, color: COLORS.slateDark, font: BODY_FONT })],
+                }),
+                ...(showObj
+                  ? [
+                      new Paragraph({
+                        spacing: { before: 0, after: 0, line: 236 },
+                        children: [new TextRun({ text: tocObj, size: 15, color: COLORS.slateMuted, font: BODY_FONT })],
+                      }),
+                    ]
+                  : []),
+              ];
+            })(),
           }),
         ],
       });
@@ -1500,7 +1530,7 @@ async function buildV2SessionSection(
                   keepNext: true,
                   children: [
                     new TextRun({
-                      text: cleanText(s.titulo),
+                      text: stripLeadingSessionPrefix(s.titulo),
                       bold: true,
                       size: 21, // 10.5 pt
                       color: COLORS.white,

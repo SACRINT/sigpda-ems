@@ -52,6 +52,15 @@
 // Cajas Pedagógicas y Componentes de Retícula (En modo Markup)
 // ============================================================================
 
+#let strip-leading-session-prefix(raw) = {
+  let cleaned = str(raw).replace(regex("(?i)^sesi[oó]n\\s*\\d+\\s*[:.\\-–—]\\s*"), "").trim()
+  if cleaned != "" { cleaned } else { str(raw).trim() }
+}
+
+#let normalize-dedupe-key(raw) = {
+  lower(str(raw)).replace(regex("[\\s.,;:]+$"), "").replace(regex("\\s+"), " ").trim()
+}
+
   #let callout-box(
   title: none,
   // icon: reservado por compatibilidad; NO se imprime: Liberation Sans carece de
@@ -60,6 +69,7 @@
   bg-color: c-bg-card,
   border-color: c-primary,
   text-color: c-slate-dark,
+  breakable: true,
   body
 ) = [
   #block(
@@ -70,10 +80,12 @@
     width: 100%,
     outset: 0pt,
     spacing: 2pt,
+    breakable: breakable,
     [
       #if title != none [
-        #text(fill: border-color, weight: "bold", size: 9.3pt)[#title]
-        #v(1.5pt)
+        #block(sticky: true, below: 3.5pt)[
+          #align(left)[#text(fill: border-color, weight: "bold", size: 9.3pt)[#title]]
+        ]
       ]
       #text(fill: text-color, size: 8.8pt)[#body]
     ]
@@ -113,7 +125,8 @@
     inset: 6pt,
     spacing: 5pt,
     [
-      #text(fill: c-accent.darken(20%), weight: "bold", size: 9.3pt)[#title]
+      #set par(justify: false)
+      #text(fill: c-accent.darken(20%), weight: "bold", size: 9.3pt, hyphenate: false)[#title]
       #v(1.5pt)
       #text(fill: c-slate-dark, size: 8.8pt)[#body]
     ]
@@ -130,6 +143,7 @@
       inset: 6pt,
       spacing: 5pt,
       [
+        #set par(justify: false)
         #text(fill: rgb("1d4ed8"), weight: "bold", size: 9.3pt)[Enlaces de Ampliación]
         #v(1.5pt)
         #for r in recursos [
@@ -305,6 +319,7 @@
       // Franja superior institucional
       #grid(
         columns: (1fr, auto),
+        column-gutter: 10pt,
         align(left)[
           #text(fill: c-secondary, weight: "bold", size: 8.5pt)[
             GOBIERNO DEL ESTADO DE PUEBLA · SECRETARÍA DE EDUCACIÓN PÚBLICA
@@ -456,7 +471,7 @@
           )
         ],
         align(horizon)[
-          #text(fill: white, weight: "bold", size: 11.4pt)[#s.titulo]
+          #text(fill: white, weight: "bold", size: 11.4pt)[#strip-leading-session-prefix(s.titulo)]
         ]
       )
     ]
@@ -655,6 +670,7 @@
       title: "Caso Aplicado Resuelto",
       bg-color: rgb("ecfdf5"),
       border-color: rgb("059669"),
+      breakable: false,
       [
         #text(weight: "bold", size: 8.9pt, fill: rgb("065f46"))[#s.aplicacionResuelta.planteamiento]
         #v(1.5pt)
@@ -1022,6 +1038,8 @@
       #v(0.4cm)
 
       #for s in frontmatter-sessions [
+        #let toc-title = strip-leading-session-prefix(s.titulo)
+        #let show-toc-objetivo = normalize-dedupe-key(s.objetivo) != "" and normalize-dedupe-key(s.objetivo) != normalize-dedupe-key(toc-title)
         #grid(
           columns: (40pt, 1fr),
           gutter: 8pt,
@@ -1035,8 +1053,10 @@
             )
           ],
           align(top)[
-            #text(weight: "bold", size: 8.8pt)[#s.titulo]\
-            #text(fill: c-slate-muted, size: 7.8pt)[#s.objetivo]
+            #text(weight: "bold", size: 8.8pt)[#toc-title]
+            #if show-toc-objetivo [
+              \ #text(fill: c-slate-muted, size: 7.8pt)[#s.objetivo]
+            ]
             #v(1.5pt)
           ]
         )

@@ -18,6 +18,7 @@
  */
 
 import type { KeyActivityPlan, GeneratedPlanningContent } from '@/types/planning';
+import { dedupeMiddleDotSegments } from '@/lib/editorial/text-normalization';
 import {
   BLOCKS_PER_SEMESTER,
   type ResolvableHoursPlanning,
@@ -361,10 +362,12 @@ export function resolveCurricularBlocks(
 
     const title = `Bloque ${corteNumber} (${corteLabel}): ${blockName}`;
 
-    const contenidoFormativo = acts
-      .map((a) => a.contenidoFormativo)
-      .filter((cf): cf is string => Boolean(cf && cf.trim()))
-      .join(' · ');
+    const contenidoFormativo = dedupeMiddleDotSegments(
+      acts
+        .map((a) => a.contenidoFormativo)
+        .filter((cf): cf is string => Boolean(cf && cf.trim()))
+        .join(' · ')
+    );
 
     const methodology =
       acts[0]?.methodology || s1?.metodologiaActiva || 'Aprendizaje Basado en Proyectos (ABP)';
@@ -376,9 +379,9 @@ export function resolveCurricularBlocks(
     const saberes =
       saberParts.length > 0 || saberHacerParts.length > 0 || saberSerParts.length > 0
         ? {
-            saber: saberParts.join(' · '),
-            saberHacer: saberHacerParts.join(' · '),
-            saberSer: saberSerParts.join(' · '),
+            saber: dedupeMiddleDotSegments(saberParts.join(' · ')),
+            saberHacer: dedupeMiddleDotSegments(saberHacerParts.join(' · ')),
+            saberSer: dedupeMiddleDotSegments(saberSerParts.join(' · ')),
           }
         : undefined;
 
@@ -386,7 +389,7 @@ export function resolveCurricularBlocks(
       .map((idx) => contentJson?.sectionII?.learningOutcomes?.[idx])
       .filter(Boolean) as string[];
     const learningOutcome =
-      learningOutcomes.join(' · ') || contentJson?.sectionII?.purpose || '';
+      dedupeMiddleDotSegments(learningOutcomes.join(' · ')) || contentJson?.sectionII?.purpose || '';
 
     return {
       blockIndex: bIdx,

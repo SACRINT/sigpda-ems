@@ -719,7 +719,7 @@ function renderVectorWidePage(doc: jsPDF, spec: SacrintInfographicSpec) {
   let ly = topY + 4.5;
   if (primaryFormula) {
     drawCard(doc, margin + 3.5, ly, leftW - 7, 13.5, [241, 245, 249], accent, 1.5);
-    drawFittedVectorText(doc, 'MODELO Y FORMULA CENTRAL', margin + 6, ly + 4, leftW - 12, 3.8, {
+    drawFittedVectorText(doc, 'MODELO Y FÓRMULA CENTRAL', margin + 6, ly + 4, leftW - 12, 3.8, {
       fontSize: 6.8,
       bold: true,
       color: accent2,
@@ -835,7 +835,7 @@ function renderVectorWidePage(doc: jsPDF, spec: SacrintInfographicSpec) {
       ex?.interpretation ? `Resultado: ${ex.interpretation}` : '',
     ]
       .filter(Boolean)
-      .join(' | ');
+      .join(' · ');
     drawFittedVectorText(doc, exText, margin + 6, ly + 9.5, leftW - 12, exH - 12, {
       fontSize: 7.4,
       minFontSize: 6.2,
@@ -1076,7 +1076,7 @@ function renderVectorLetterPage(doc: jsPDF, spec: SacrintInfographicSpec) {
       ex?.interpretation ? `Resultado: ${ex.interpretation}` : '',
     ]
       .filter(Boolean)
-      .join(' | ');
+      .join(' · ');
     drawFittedVectorText(doc, exBody, margin + 3.5, y + 11.5, contentW - 7, exH - 13, { fontSize: 7.6, minFontSize: 6.4, color: slateDark });
     y += exH + 4;
   }

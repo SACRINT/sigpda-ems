@@ -812,6 +812,69 @@ export function normalizeExtraTitle(rawTitle: string): string {
 }
 
 /**
+ * Deduplica fragmentos repetidos separados por punto medio (`·`), p. ej.:
+ * "Lógica proposicional. · Lógica proposicional. · Lógica proposicional." → "Lógica proposicional."
+ * Preserva el orden y formato de la primera ocurrencia.
+ */
+export function dedupeMiddleDotSegments(raw: string | undefined | null): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed.includes('·')) return trimmed;
+
+  const prefixMatch = /^(Demuestra:\s*)(.+)$/i.exec(trimmed);
+  const prefix = prefixMatch ? prefixMatch[1] : '';
+  const body = prefixMatch ? prefixMatch[2] : trimmed;
+
+  const parts = body
+    .split(/\s*·\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) return trimmed;
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const part of parts) {
+    const key = part
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[.,;:\s]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(part);
+  }
+  return `${prefix}${unique.join(' · ')}`.trim();
+}
+
+/**
+ * Recorta un título/encabezado en frontera de palabra evitando cortes a media palabra
+ * o paréntesis abiertos sin cerrar (ej. "(todos" o "Compilado Semest").
+ */
+export function truncateAtWordBoundary(raw: string, maxLen: number): string {
+  const clean = (raw || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+
+  const slice = clean.slice(0, maxLen);
+  const lastSpace = slice.lastIndexOf(' ');
+  let candidate = lastSpace >= Math.floor(maxLen * 0.5) ? slice.slice(0, lastSpace).trim() : slice.trim();
+
+  // Si quedó un paréntesis abierto sin cerrar (ej. "72 documentos (todos"), cortar antes del '('
+  const openParens = (candidate.match(/\(/g) || []).length;
+  const closeParens = (candidate.match(/\)/g) || []).length;
+  if (openParens > closeParens) {
+    const lastOpen = candidate.lastIndexOf('(');
+    if (lastOpen >= Math.floor(maxLen * 0.35)) {
+      candidate = candidate.slice(0, lastOpen).trim();
+    }
+  }
+
+  candidate = candidate.replace(/[\s·\-–—,:;]+$/g, '').trim();
+  return candidate ? `${candidate}…` : clean.slice(0, maxLen).trim();
+}
+
+/**
  * Corrige artefactos editoriales, contaminación cruzada entre sesiones, ejercicios sin cálculo
  * y etiquetas mal formadas presentes tanto en `workbooks_json` como en `planning_extras` almacenados.
  */
@@ -821,6 +884,11 @@ export function repairExtraPedagogicalArtifacts(
 ): string {
   if (!rawText) return '';
   let out = rawText
+    // Deduplicar ítems de saberes repetidos en listas de cotejo ("Demuestra: X. · X. · X.")
+    .replace(
+      /(Demuestra:\s*[^|\n]+)/gi,
+      (match) => dedupeMiddleDotSegments(match)
+    )
     // Normalizar doble numeración de ejercicios (**Ejercicio 1.** Ejercicio 1: -> **Ejercicio 1:** )
     .replace(/(\*\*Ejercicio\s+(\d+))\.\*\*\s*Ejercicio\s+\2\s*[:.]\s*/gi, '$1:** ')
     .replace(/(^|\n)[ \t]*\d+\.\s*\*\*Ejercicio\s+(\d+)\s*:\s*/gi, '$1**Ejercicio $2:** ')
