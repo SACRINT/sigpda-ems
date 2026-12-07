@@ -25,6 +25,7 @@ import { getMaterial, getMaterialImagePaths } from '@/lib/materials/materials-ca
 import { normalizeUnicode } from '@/lib/utils/normalize';
 import { normalizeBlockTitle } from '@/lib/document-branding';
 import {
+  dedupeMiddleDotSegments,
   diversifyLessonOpeningActivity,
   normalizeEditorialText,
   normalizeSessionDescriptorTense,
@@ -1044,7 +1045,7 @@ function buildListaCotejoMarkdown(workbook: ActiveWorkTextbook): string {
     parts.push('| Categoría | Indicador / Criterio de Verificación | Cumple (Sí/No) | Observaciones |');
     parts.push('|---|---|---|---|');
     for (const item of evalSec.checklist) {
-      parts.push(`| ${item.category} | ${item.item} | [ ] Sí  [ ] No | |`);
+      parts.push(`| ${item.category} | ${dedupeMiddleDotSegments(item.item)} | [ ] Sí  [ ] No | |`);
     }
     parts.push('\n');
   }
@@ -1098,7 +1099,7 @@ function buildInstrumentosEvaluacionMarkdown(workbook: ActiveWorkTextbook): stri
     parts.push('| Categoría | Indicador / Criterio de Verificación | Cumple (Sí/No) | Observaciones |');
     parts.push('|---|---|---|---|');
     for (const item of evalSec.checklist) {
-      parts.push(`| ${item.category} | ${item.item} | [ ] Sí  [ ] No | |`);
+      parts.push(`| ${item.category} | ${dedupeMiddleDotSegments(item.item)} | [ ] Sí  [ ] No | |`);
     }
     parts.push('\n');
   }

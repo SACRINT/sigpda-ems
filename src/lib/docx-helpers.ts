@@ -41,7 +41,11 @@ import { getRuntimePlatformName } from '@/lib/platform/platform-name-shared';
 import { getExtraContentForRender } from '@/lib/materials/material-tokens';
 import { parseInlineMarkdownSegments } from '@/lib/utils/inline-markdown';
 import { resolveBlockNumber } from '@/lib/curricular-blocks';
-import { normalizeEditorialText } from '@/lib/editorial/text-normalization';
+import {
+  normalizeEditorialText,
+  repairExtraPedagogicalArtifacts,
+  truncateAtWordBoundary,
+} from '@/lib/editorial/text-normalization';
 
 // ── Paleta de Colores Institucionales DOCX (Hexadecimal sin #) ──────────────
 export const DOCX_COLORS = {
@@ -532,7 +536,10 @@ function buildExtraDocxBody(
   layout: ExtraDocxLayout
 ): ExtraDocxBody {
   const title = normalizeEditorialText(extra.title || 'Recurso Didáctico Oficial') || 'Recurso Didáctico Oficial';
-  const rawContent = getExtraContentForRender(extra);
+  const rawContent = repairExtraPedagogicalArtifacts(getExtraContentForRender(extra), {
+    type: extra.type,
+    title,
+  });
   const lines = rawContent.split('\n');
 
   const branding = resolveHeaderBranding(extra.type, context);
@@ -724,7 +731,7 @@ export async function buildExtraDocx(
                       branding.shortLabel,
                       extra.type === 'lesson_plan'
                         ? (extra.keyIndex != null ? `Bloque ${resolveBlockNumber(extra.keyIndex)}` : '')
-                        : title.substring(0, 45),
+                        : truncateAtWordBoundary(title, 68),
                     ].filter(Boolean).join(' | '),
                     size: 14,
                     color: '777777',
@@ -907,7 +914,7 @@ export async function buildCombinedExtraDocx(
                 border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: C.accent, space: 1 } },
                 children: [
                   new TextRun({
-                    text: [firstBranding.topSup, firstBranding.shortLabel, docTitle.substring(0, 45)]
+                    text: [firstBranding.topSup, firstBranding.shortLabel, truncateAtWordBoundary(docTitle, 68)]
                       .filter(Boolean)
                       .join(' | '),
                     size: 14,

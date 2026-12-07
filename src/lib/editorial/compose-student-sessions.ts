@@ -661,7 +661,15 @@ export function composeStudentSessionsFromWorkbooks(
     const blockNumber = range.blockIndex + 1;
     const missionIndex = rawMission?.missionIndex || range.missionPos + 1;
     const cleanMission = rawMission ? stripMaterialTokensDeep(rawMission) : undefined;
-    const title = (cleanMission?.title || `Misión ${missionIndex}`).trim();
+    const rawTitle = (cleanMission?.title || `Misión ${missionIndex}`).trim();
+    const title =
+      range.start > 1
+        ? rawTitle.replace(
+            /(—\s*Sesi[oó]n\s+)(\d+)(\s*:)/i,
+            (match, prefix: string, numStr: string, suffix: string) =>
+              Number(numStr) < range.start ? `${prefix}${range.start}${suffix}` : match
+          )
+        : rawTitle;
     const stageLabel = MISSION_STAGE_LABELS[range.missionPos % MISSION_STAGE_LABELS.length];
     const missionTopicText = extractMissionPrimaryTopicForScene({
       title,

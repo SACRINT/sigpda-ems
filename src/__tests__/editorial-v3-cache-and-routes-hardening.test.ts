@@ -358,6 +358,10 @@ describe('Hardening PR #10: libro-editorial v3, caché v3 verificado, timeout li
 
       expect(res72.status).toBe(200);
       expect(body72.pageCount).toBe(60);
+      expect(body72.compileMode).toBe('chunked');
+      expect(body72.chunkCount).toBe(3);
+      expect(res72.headers.get('X-Editorial-Compile-Mode')).toBe('chunked');
+      expect(res72.headers.get('X-Editorial-Chunk-Count')).toBe('3');
       // 3 chunks de 24 sesiones, NO 1 llamada single-pass de 72 sesiones
       expect(mockDispatchToEditorialWorker).toHaveBeenCalledTimes(3);
       const firstCallOpts = mockDispatchToEditorialWorker.mock.calls[0]![1] as {

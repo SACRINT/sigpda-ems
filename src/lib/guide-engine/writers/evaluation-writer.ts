@@ -40,6 +40,7 @@ import {
   type SessionShardContext,
 } from './session-shard';
 import { logger } from '@/lib/logger';
+import { dedupeMiddleDotSegments } from '@/lib/editorial/text-normalization';
 import { countSessionPlanWords } from '../content-budget';
 import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
 import {
@@ -112,7 +113,10 @@ export function ensureChecklistCoversSaberes(
     planningActivities?.saberes?.saber,
     planningActivities?.saberes?.saberHacer,
     planningActivities?.saberes?.saberSer,
-  ].filter((value): value is string => typeof value === 'string' && value.trim().length >= 12);
+  ]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length >= 12)
+    .map((value) => dedupeMiddleDotSegments(value))
+    .filter((value) => value.length >= 12);
   if (saberes.length === 0) return checklist;
 
   const existing = normalizeAlignmentText(

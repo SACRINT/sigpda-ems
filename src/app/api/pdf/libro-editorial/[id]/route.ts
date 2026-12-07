@@ -44,6 +44,7 @@ import {
 } from '@/lib/editorial/worker-client';
 import {
   compileChapterWithOptionalChunking,
+  EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
   EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
   EditorialWorkerCapabilitiesUnavailableError,
   isCachedEditorialRecordV3Verified,
@@ -83,6 +84,7 @@ export const maxDuration = 300; // Permite 72 sesiones por bloques (chunked <= 5
  * extendido (280 s dentro de maxDuration=300 s) con compilación secuencial por bloques.
  */
 const EDITORIAL_REPAIR_DEADLINE_MS = 24_000;
+const EDITORIAL_SINGLE_BLOCK_V3_MAX_BUDGET_MS = 115_000;
 const EDITORIAL_MULTI_BLOCK_MAX_BUDGET_MS = 280_000;
 
 export { EDITORIAL_TEMPLATE_VERSION_FALLBACK, resolveEditorialTemplateVersion };
@@ -555,16 +557,35 @@ export async function POST(
       existingV3Verified
     ) {
       logger.info(`[api/pdf/libro-editorial] Libro en caché detectado para hash ${contentHash}`);
-      return NextResponse.json({
-        success: true,
-        cached: true,
-        editorialBookId: existing.id,
-        status: 'completed',
-        downloadUrl: existing.pdf_storage_path,
-        pageCount: existing.page_count,
-        spineWidthMm: existing.spine_width_mm,
-        contentHash,
-      });
+      const cachedMeta = (existing.metadata && typeof existing.metadata === 'object'
+        ? existing.metadata
+        : {}) as Record<string, unknown>;
+      const cachedCompileMode =
+        typeof cachedMeta.compileMode === 'string' ? cachedMeta.compileMode : compileModeResolution.mode;
+      const cachedChunkCount =
+        typeof cachedMeta.chunkCount === 'number' && Number.isFinite(cachedMeta.chunkCount)
+          ? cachedMeta.chunkCount
+          : 1;
+      return NextResponse.json(
+        {
+          success: true,
+          cached: true,
+          editorialBookId: existing.id,
+          status: 'completed',
+          downloadUrl: existing.pdf_storage_path,
+          pageCount: existing.page_count,
+          spineWidthMm: existing.spine_width_mm,
+          compileMode: cachedCompileMode,
+          chunkCount: cachedChunkCount,
+          contentHash,
+        },
+        {
+          headers: {
+            'X-Editorial-Compile-Mode': cachedCompileMode,
+            'X-Editorial-Chunk-Count': String(cachedChunkCount),
+          },
+        },
+      );
     }
 
     if (existing && existing.status === 'completed' && !existingServable) {
@@ -620,7 +641,9 @@ export async function POST(
     const elapsedMs = Date.now() - requestStartTime;
     const effectiveMaxBudgetMs = isMultiBlock
       ? EDITORIAL_MULTI_BLOCK_MAX_BUDGET_MS
-      : EDITORIAL_WORKER_MAX_BUDGET_MS;
+      : effectiveScopeIsV3
+        ? EDITORIAL_SINGLE_BLOCK_V3_MAX_BUDGET_MS
+        : EDITORIAL_WORKER_MAX_BUDGET_MS;
     const remainingBudgetMs = effectiveMaxBudgetMs - elapsedMs;
     const MIN_REQUIRED_BUDGET_MS = 13000;
 
@@ -646,7 +669,9 @@ export async function POST(
     const reserveForUploadMs = isMultiBlock ? 10000 : 5000;
     const workerTimeoutCapMs = isMultiBlock
       ? EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS
-      : EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS;
+      : effectiveScopeIsV3
+        ? EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS
+        : EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS;
     const dynamicTimeoutMs = Math.min(workerTimeoutCapMs, remainingBudgetMs - reserveForUploadMs);
 
     logger.info(
@@ -786,18 +811,28 @@ export async function POST(
       },
     });
 
-    return NextResponse.json({
-      success: true,
-      cached: false,
-      editorialBookId: bookRecord.id,
-      status: 'completed',
-      downloadUrl: uploadResult.url,
-      pageCount: workerResponse.pageCount,
-      spineWidthMm,
-      typstPeakMemoryMb: workerResponse.typstPeakMemoryMb,
-      sha256: workerResponse.sha256,
-      editorialBook: completedRecord,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        cached: false,
+        editorialBookId: bookRecord.id,
+        status: 'completed',
+        downloadUrl: uploadResult.url,
+        pageCount: workerResponse.pageCount,
+        spineWidthMm,
+        compileMode: compileModeResolution.mode,
+        chunkCount,
+        typstPeakMemoryMb: workerResponse.typstPeakMemoryMb,
+        sha256: workerResponse.sha256,
+        editorialBook: completedRecord,
+      },
+      {
+        headers: {
+          'X-Editorial-Compile-Mode': compileModeResolution.mode,
+          'X-Editorial-Chunk-Count': String(chunkCount),
+        },
+      },
+    );
   } catch (error) {
     logger.error('[api/pdf/libro-editorial] Excepción no controlada:', { error });
     return NextResponse.json(

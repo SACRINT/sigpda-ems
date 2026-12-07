@@ -45,11 +45,22 @@ export function trimAtCleanBoundary(text: string, maxLen: number): string {
   if (!cleaned) return '';
 
   const stripDanglingTail = (input: string): string => {
-    const words = input.replace(/[,;:\-–—]+$/g, '').trim().split(/\s+/).filter(Boolean);
+    let working = input.replace(/[,;:\-–—]+$/g, '').trim();
+    // Si hay comillas simples o dobles impares (ej. "y q = 'El"), recortar antes de la comilla abierta
+    for (const quoteChar of ["'", '"']) {
+      const count = working.split(quoteChar).length - 1;
+      if (count % 2 === 1) {
+        const lastQuoteIdx = working.lastIndexOf(quoteChar);
+        if (lastQuoteIdx >= 20) {
+          working = working.slice(0, lastQuoteIdx).replace(/[,;:\-–—=]+$/g, '').trim();
+        }
+      }
+    }
+    const words = working.split(/\s+/).filter(Boolean);
     while (words.length > 3) {
       const lastRaw = words[words.length - 1];
-      const lastClean = lastRaw.replace(/[,;:\-–—.!?]+$/g, '').toLowerCase();
-      if (!lastClean || DANGLING_TRAILING_WORDS.has(lastClean)) {
+      const lastClean = lastRaw.replace(/^['"¿¡([{\s]+|[,;:\-–—.!?'")\]}\s]+$/g, '').toLowerCase();
+      if (!lastClean || lastClean.length <= 1 || DANGLING_TRAILING_WORDS.has(lastClean)) {
         words.pop();
         continue;
       }
@@ -58,7 +69,7 @@ export function trimAtCleanBoundary(text: string, maxLen: number): string {
       }
       break;
     }
-    return words.join(' ').replace(/[,;:\-–—]+$/g, '').trim();
+    return words.join(' ').replace(/[,;:\-–—=]+$/g, '').trim();
   };
 
   if (cleaned.length <= maxLen) {

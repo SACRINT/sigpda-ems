@@ -33,8 +33,11 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Calculadora gráfica, geometría analítica y álgebra simbólica interactiva.',
     platforms: ['Web', 'Android', 'iOS', 'Offline'],
     requiresAccount: false,
-    subjectAffinity: ['matemáticas', 'pensamiento matemático', 'física', 'cálculo', 'geometría'],
-    relevanceKeywords: ['función', 'gráfica', 'recta', 'parábola', 'vector', 'ángulo', 'triángulo', 'cónica', 'plano', 'derivada', 'integral', 'geometría'],
+    subjectAffinity: ['matemáticas', 'pensamiento matemático', 'física', 'cálculo', 'geometría', 'álgebra', 'aritmética'],
+    relevanceKeywords: [
+      'función', 'gráfica', 'recta', 'parábola', 'vector', 'ángulo', 'triángulo', 'cónica', 'plano', 'derivada', 'integral', 'geometría',
+      'lógica', 'proposición', 'fracción', 'fracciones', 'potencia', 'potencias', 'raíz', 'aritmética', 'porcentaje', 'proporción', 'notación científica', 'números', 'enteros', 'racionales',
+    ],
   },
   {
     id: 'desmos',
@@ -43,8 +46,8 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Trazador gráfico de alta precisión para modelación matemática y curvas.',
     platforms: ['Web', 'Android', 'iOS'],
     requiresAccount: false,
-    subjectAffinity: ['matemáticas', 'pensamiento matemático', 'cálculo', 'estadística'],
-    relevanceKeywords: ['regresión', 'dispersión', 'curva', 'ecuación', 'desigualdad', 'tablas de valores', 'polinomio'],
+    subjectAffinity: ['matemáticas', 'pensamiento matemático', 'cálculo', 'estadística', 'probabilidad'],
+    relevanceKeywords: ['regresión', 'dispersión', 'curva', 'ecuación', 'desigualdad', 'tablas de valores', 'polinomio', 'tabulación', 'proporción', 'porcentaje', 'notación científica'],
   },
   {
     id: 'phet',
@@ -53,8 +56,9 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Laboratorio de simulaciones interactivas para física, química y biología.',
     platforms: ['Web', 'Android', 'iOS', 'Offline'],
     requiresAccount: false,
-    subjectAffinity: ['física', 'química', 'biología', 'materia y energía', 'ciencias naturales'],
+    subjectAffinity: ['física', 'química', 'biología', 'materia y energía', 'ciencias naturales', 'ciencias experimentales'],
     relevanceKeywords: ['fuerza', 'movimiento', 'energía', 'circuito', 'átomo', 'molécula', 'densidad', 'gravedad', 'ondas', 'luz', 'calor', 'ph', 'presión'],
+    requireSubjectAffinity: true,
   },
   {
     id: 'phyphox',
@@ -63,8 +67,9 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Convierte el teléfono inteligente en un laboratorio con sensores de física.',
     platforms: ['Android', 'iOS', 'Offline'],
     requiresAccount: false,
-    subjectAffinity: ['física', 'materia y energía', 'experimentación'],
+    subjectAffinity: ['física', 'materia y energía', 'experimentación', 'ciencias naturales'],
     relevanceKeywords: ['acelerómetro', 'giroscopio', 'sensor', 'péndulo', 'frecuencia', 'sonido', 'campo magnético', 'presión barométrica', 'laboratorio móvil'],
+    requireSubjectAffinity: true,
   },
   {
     id: 'tinkercad',
@@ -73,8 +78,10 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Simulador de circuitos electrónicos, Arduino y modelado tridimensional.',
     platforms: ['Web'],
     requiresAccount: true,
-    subjectAffinity: ['laboral', 'tecnología', 'física', 'electrónica', 'robótica', 'diseño'],
+    subjectAffinity: ['laboral', 'tecnología', 'física', 'electrónica', 'robótica', 'diseño', 'mecatrónica', 'electricidad'],
     relevanceKeywords: ['circuito', 'resistencia', 'led', 'arduino', 'voltaje', 'corriente', 'sensor', 'protoboard', '3d', 'componentes'],
+    requireSubjectAffinity: true,
+    excludedSubjects: ['matemáticas', 'pensamiento matemático', 'historia', 'filosofía', 'lengua', 'literatura', 'humanidades'],
   },
   {
     id: 'molview',
@@ -83,8 +90,10 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Modelador interactivo de moléculas en 3D y propiedades espectrales.',
     platforms: ['Web'],
     requiresAccount: false,
-    subjectAffinity: ['química', 'reacciones químicas', 'biología', 'bioquímica'],
+    subjectAffinity: ['química', 'reacciones químicas', 'biología', 'bioquímica', 'materia y energía'],
     relevanceKeywords: ['molécula', 'enlace', 'átomo', 'estructura', 'isómero', 'química orgánica', 'estequiometría', 'espectro'],
+    requireSubjectAffinity: true,
+    excludedSubjects: ['matemáticas', 'pensamiento matemático', 'cultura digital', 'informática', 'historia', 'filosofía', 'lengua', 'humanidades'],
   },
   {
     id: 'scratch',
@@ -93,8 +102,9 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Entorno de programación por bloques para desarrollo del pensamiento algorítmico.',
     platforms: ['Web', 'Offline'],
     requiresAccount: false,
-    subjectAffinity: ['cultura digital', 'informática', 'informatica', 'programación', 'programacion', 'matemáticas', 'pensamiento algorítmico'],
+    subjectAffinity: ['cultura digital', 'informática', 'programación', 'pensamiento algorítmico', 'robótica', 'computación'],
     relevanceKeywords: ['algoritmo', 'bucle', 'variable', 'condicional', 'programa', 'código', 'lógica', 'animación', 'interactivo', 'software', 'hardware', 'digital', 'diagrama de flujo', 'pseudocódigo'],
+    requireSubjectAffinity: true,
   },
   {
     id: 'inegi_mapa',
@@ -105,6 +115,7 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     requiresAccount: false,
     subjectAffinity: ['ciencias sociales', 'geografía', 'paec', 'sociedad', 'economía'],
     relevanceKeywords: ['territorio', 'comunidad', 'demografía', 'censo', 'mapa', 'municipio', 'población', 'cartografía', 'puebla', 'recursos'],
+    requireSubjectAffinity: true,
   },
   {
     id: 'canva_edu',
@@ -113,8 +124,9 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Diseño colaborativo de infografías, carteles de divulgación y presentaciones.',
     platforms: ['Web', 'Android', 'iOS'],
     requiresAccount: true,
-    subjectAffinity: ['lengua y comunicación', 'humanidades', 'ciencias sociales', 'comunicación'],
+    subjectAffinity: ['lengua y comunicación', 'humanidades', 'ciencias sociales', 'comunicación', 'artes', 'diseño'],
     relevanceKeywords: ['infografía', 'cartel', 'divulgación', 'presentación', 'ensayo', 'tríptico', 'comunicación', 'diseño visual'],
+    requireSubjectAffinity: true,
   },
   {
     id: 'google_earth',
@@ -123,8 +135,9 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Exploración geoespacial en 3D para análisis de ecosistemas y relieve.',
     platforms: ['Web', 'Android', 'iOS'],
     requiresAccount: false,
-    subjectAffinity: ['geografía', 'biología', 'ecosistemas', 'ciencias naturales', 'conservación'],
+    subjectAffinity: ['geografía', 'biología', 'ecosistemas', 'ciencias naturales', 'conservación', 'ecología'],
     relevanceKeywords: ['relieve', 'ecosistema', 'cuenca', 'río', 'volcán', 'biodiversidad', 'deforestación', 'satélite'],
+    requireSubjectAffinity: true,
   },
   {
     id: 'stellarium',
@@ -133,8 +146,9 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Planetario interactivo para observación del cielo nocturno y mecánica celeste.',
     platforms: ['Web'],
     requiresAccount: false,
-    subjectAffinity: ['física', 'ciencias naturales', 'astronomía', 'matemáticas'],
+    subjectAffinity: ['física', 'ciencias naturales', 'astronomía', 'geografía'],
     relevanceKeywords: ['estrella', 'planeta', 'constelación', 'órbita', 'gravedad', 'luna', 'solar', 'astronomía'],
+    requireSubjectAffinity: true,
   },
   {
     id: 'biodigital',
@@ -179,8 +193,9 @@ export const MCCEMS_DIGITAL_TOOLS: DigitalTool[] = [
     description: 'Diseño asistido por computadora (CAD 2D) para planos técnicos, vistas diédricas y acotación.',
     platforms: ['Web', 'Offline'],
     requiresAccount: false,
-    subjectAffinity: ['dibujo técnico', 'geometría descriptiva', 'diseño', 'arquitectura'],
+    subjectAffinity: ['dibujo técnico', 'geometría descriptiva', 'diseño', 'arquitectura', 'construcción'],
     relevanceKeywords: ['plano', 'proyección', 'ortogonal', 'isométrico', 'escala', 'acotación', 'restirador', 'escuadra', 'trazo', 'vistas', 'alzado', 'planta'],
+    requireSubjectAffinity: true,
   },
 ];
 
@@ -220,16 +235,20 @@ export function resolveMultipleDigitalToolsForMission(
   missionText?: string,
   limit: number = 2
 ): DigitalTool[] {
-  const normSubject = (subjectName || '').toLowerCase();
-  const normTitle = (missionTitle || '').toLowerCase();
-  const normText = (missionText || '').toLowerCase();
+  const normalizeForMatch = (value: string): string =>
+    (value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
+  const normSubject = normalizeForMatch(subjectName);
+  const normTitle = normalizeForMatch(missionTitle);
+  const normText = normalizeForMatch(missionText || '');
   const fullText = `${normSubject} ${normTitle} ${normText}`;
 
   const isSportsOrPE =
     normSubject.includes('deport') ||
-    normSubject.includes('actividades físicas') ||
     normSubject.includes('actividades fisicas') ||
-    normSubject.includes('educación física') ||
     normSubject.includes('educacion fisica');
 
   const scoredTools: Array<{ tool: DigitalTool; score: number }> = [];
@@ -244,9 +263,9 @@ export function resolveMultipleDigitalToolsForMission(
     if (
       tool.excludedSubjects &&
       tool.excludedSubjects.some((ex) => {
-        const lowerEx = ex.toLowerCase();
-        // Evitar que 'física' en excludedSubjects bloquee 'educación física' o 'actividades físicas'
-        if ((lowerEx === 'física' || lowerEx === 'fisica') && isSportsOrPE) return false;
+        const lowerEx = normalizeForMatch(ex);
+        // Evitar que 'fisica' en excludedSubjects bloquee 'educacion fisica' o 'actividades fisicas'
+        if (lowerEx === 'fisica' && isSportsOrPE) return false;
         return normSubject.includes(lowerEx);
       })
     ) {
@@ -258,9 +277,9 @@ export function resolveMultipleDigitalToolsForMission(
 
     // Afinidad disciplinar (3 puntos)
     for (const affinity of tool.subjectAffinity) {
-      const lowerAff = affinity.toLowerCase();
-      // Evitar que 'física' matchee con 'actividades físicas' o 'educación física'
-      if ((lowerAff === 'física' || lowerAff === 'fisica') && isSportsOrPE) {
+      const lowerAff = normalizeForMatch(affinity);
+      // Evitar que 'fisica' matchee con 'actividades fisicas' o 'educacion fisica'
+      if (lowerAff === 'fisica' && isSportsOrPE) {
         continue;
       }
       if (normSubject.includes(lowerAff)) {
@@ -270,15 +289,15 @@ export function resolveMultipleDigitalToolsForMission(
       }
     }
 
-    // Si la herramienta exige afinidad disciplinar estricta (ej. tabata_timer, kinovea_sport, biodigital),
-    // impedir su selección únicamente por palabras genéricas como "tiempo", "activación" o "sistema".
+    // Si la herramienta exige afinidad disciplinar estricta (ej. molview, tinkercad, tabata_timer, kinovea_sport, biodigital),
+    // impedir su selección únicamente por palabras genéricas como "estructura", "componentes", "tiempo", "activación" o "sistema".
     if (tool.requireSubjectAffinity && !hasSubjectAffinity) {
       continue;
     }
 
     // Coincidencia de palabras clave en título (4 puntos) o texto (1 punto)
     for (const kw of tool.relevanceKeywords) {
-      const lowerKw = kw.toLowerCase();
+      const lowerKw = normalizeForMatch(kw);
       if (normTitle.includes(lowerKw)) {
         score += 4;
       } else if (fullText.includes(lowerKw)) {
