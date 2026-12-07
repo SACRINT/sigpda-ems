@@ -12,6 +12,8 @@ import {
 } from '@/lib/document-render';
 import { SCHOOL_YEAR } from '@/lib/config';
 import { logger } from '@/lib/logger';
+import { isFeatureEnabled } from '@/lib/platform/feature-flags';
+import { paecOrchestrator } from '@/lib/paec/orchestrator';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -79,7 +81,13 @@ export async function GET(
           ? buildPaecCurricularCoreModel(exportGate.projectForExport, { teacherName: teacher.name })
           : buildPaecFullDocumentModel(exportGate.projectForExport, { teacherName: teacher.name }),
       guards: PAEC_CONTENT_GUARDS,
-      legacyRender: () => generatePaecDocx(exportGate.projectForExport, teacher.name),
+      legacyRender: () =>
+        isFeatureEnabled('PAEC_ORCHESTRATOR_V2')
+          ? paecOrchestrator.renderDOCX(exportGate.projectForExport, {
+              teacherName: teacher.name,
+              enforceExportGate: false,
+            })
+          : generatePaecDocx(exportGate.projectForExport, teacher.name),
       extraHeaders: {
         'X-Quality-Warnings-Count': String(exportGate.warns.length),
       },

@@ -25,6 +25,15 @@ vi.mock('@/lib/cartografia-parser', () => ({
   parseCartografiaMatriz: vi.fn(),
 }));
 
+vi.mock('@/lib/ai-provider', () => ({
+  generateWithRotation: vi.fn(),
+  logActivity: vi.fn(),
+}));
+
+vi.mock('@/lib/context-extractor', () => ({
+  getUserLibraryContext: vi.fn().mockResolvedValue(''),
+}));
+
 vi.mock('@/lib/logger', () => ({
   logger: {
     error: vi.fn(),
@@ -34,7 +43,8 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
+import { getTeacherByEmail, sql } from '@/lib/db';
+import { generateWithRotation } from '@/lib/ai-provider';
 import { parseCartografiaMatriz } from '@/lib/cartografia-parser';
 import { POST as handlePipsParseExcelPost } from '@/app/api/pips/parse-excel/route';
 import {
@@ -153,30 +163,117 @@ describe('CartografiaContextProvider (Fase E — Piloto Nivel 1 & Strangler Fig)
     expect(metricsOn.flags).toEqual({ CARTOGRAFIA_ORCHESTRATOR_V2: true });
   });
 
-  it('4. Política B-001 (Zero Silent Stubs): Métodos no migrados lanzan 501 NOT_IMPLEMENTED ruidosamente', async () => {
+  it('4. Contrato N1 completo en CartografiaContextProvider: generateMomento(), generatePedagogicalMemory(), renderPDF() y exportContextForPmc() sin 501', async () => {
+    // 4a. Validación defensiva (400) cuando faltan parámetros obligatorios
     await expect(cartografiaContextProvider.generateMomento()).rejects.toBeInstanceOf(CartografiaContextProviderError);
-    await expect(cartografiaContextProvider.generateMomento()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
-    });
+    await expect(cartografiaContextProvider.generateMomento()).rejects.toMatchObject({ status: 400 });
+    await expect(cartografiaContextProvider.generatePedagogicalMemory()).rejects.toMatchObject({ status: 400 });
+    await expect(cartografiaContextProvider.renderPDF()).rejects.toMatchObject({ status: 400 });
+    await expect(cartografiaContextProvider.exportContextForPmc('')).rejects.toMatchObject({ status: 400 });
 
-    await expect(cartografiaContextProvider.generatePedagogicalMemory()).rejects.toBeInstanceOf(CartografiaContextProviderError);
-    await expect(cartografiaContextProvider.generatePedagogicalMemory()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
-    });
+    const mockPipsRow = {
+      id: '11111111-1111-1111-1111-111111111111',
+      teacher_id: 'supervisor-zona004-uuid',
+      zona_nombre: 'Zona Escolar 004',
+      zona_clave: '21FZP0004Z',
+      supervisor_name: 'Mtro. José Luis Benítez',
+      ciclo_escolar: '2026-2027',
+      subsistema: 'DBEPA',
+      status: 'completed',
+      planteles_json: [
+        {
+          no: 1,
+          cct: '21EBH0015A',
+          nombre: 'Bachillerato Venustiano Carranza',
+          localidad: 'Venustiano Carranza',
+          municipio: 'Venustiano Carranza',
+          turno: 'MATUTINO',
+          matricula: 240,
+          eficienciaTerminal: 90,
+          abandono: 5,
+          reprobacion: 8,
+          promedioGeneral: 8.5,
+        },
+      ],
+    };
 
-    await expect(cartografiaContextProvider.renderPDF()).rejects.toBeInstanceOf(CartografiaContextProviderError);
-    await expect(cartografiaContextProvider.renderPDF()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
-    });
+    // 4b. generateMomento('3') ejecuta IA con rotación, valida Zod y persiste checkpoint en BD
+    const mockDbMomento3 = vi.fn()
+      .mockResolvedValueOnce([mockPipsRow])
+      .mockResolvedValueOnce([]);
+    vi.mocked(sql).mockReturnValue(mockDbMomento3 as never);
+    vi.mocked(generateWithRotation).mockResolvedValueOnce(
+      JSON.stringify({
+        descripcionTerritorial: 'Territorio de la Sierra Norte de Puebla con 1 plantel prioritario.',
+        comunidadesProcedencia: ['Venustiano Carranza'],
+        movilidadTransporte: 'Transporte interurbano regional.',
+        conectividadInfraestructura: 'Conectividad satelital y fibra municipal.',
+        recursosAliados: [],
+        mapaContextual: 'Nodo escolar central vinculado con ejidos locales.',
+      })
+    );
 
-    await expect(cartografiaContextProvider.exportContextForPmc()).rejects.toBeInstanceOf(CartografiaContextProviderError);
-    await expect(cartografiaContextProvider.exportContextForPmc()).rejects.toMatchObject({
-      status: 501,
-      message: expect.stringContaining('no implementado'),
+    const m3Res = await cartografiaContextProvider.generateMomento({
+      projectId: '11111111-1111-1111-1111-111111111111',
+      teacherId: 'supervisor-zona004-uuid',
+      momento: '3',
     });
+    expect(m3Res.success).toBe(true);
+    expect(m3Res.momento).toBe('3');
+    expect((m3Res.data as { descripcionTerritorial: string }).descripcionTerritorial).toContain('Sierra Norte');
+
+    // 4c. generatePedagogicalMemory() delega al momento 'memoria', valida Zod y persiste
+    const mockDbMemoria = vi.fn()
+      .mockResolvedValueOnce([mockPipsRow])
+      .mockResolvedValueOnce([]);
+    vi.mocked(sql).mockReturnValue(mockDbMemoria as never);
+    vi.mocked(generateWithRotation).mockResolvedValueOnce(
+      JSON.stringify({
+        queLogramos: 'Reducción sostenida del abandono escolar en la Zona 004.',
+        comoLoLogramos: 'Acompañamiento colegiado y vinculación PAEC-PMC.',
+        queAprendimos: 'La contextualización territorial eleva la retención estudiantil.',
+        hojaDeRutaProximoCiclo: ['Consolidar redes de tutoría entre planteles'],
+      })
+    );
+
+    const memRes = await cartografiaContextProvider.generatePedagogicalMemory({
+      projectId: '11111111-1111-1111-1111-111111111111',
+      teacherId: 'supervisor-zona004-uuid',
+    });
+    expect(memRes.success).toBe(true);
+    expect(memRes.momento).toBe('memoria');
+    expect((memRes.data as { queLogramos: string }).queLogramos).toContain('Zona 004');
+
+    // 4d. renderPDF() genera un Buffer PDF oficial real (%PDF)
+    const pdfBuffer = await cartografiaContextProvider.renderPDF(
+      {
+        id: '11111111-1111-1111-1111-111111111111',
+        zonaNumero: '004',
+        zonaClave: '21FZP0004Z',
+        supervisorName: 'Mtro. José Luis Benítez',
+        municipioSede: 'Venustiano Carranza',
+        municipiosAtiende: ['Venustiano Carranza'],
+        subsistema: 'DBEPA',
+        cicloEscolar: '2026-2027',
+        atps: [],
+        momento1Conocer: mockMomento1,
+        momento2Organizar: mockMomento2,
+        status: 'completed',
+      } as never,
+      { enforceQualityGate: false, logos: {} }
+    );
+    expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+    expect(pdfBuffer.subarray(0, 4).toString()).toBe('%PDF');
+    expect(pdfBuffer.byteLength).toBeGreaterThan(2000);
+
+    // 4e. exportContextForPmc() consulta zone-sync-service por CCT y retorna contexto territorial
+    const mockDbZone = vi.fn().mockResolvedValueOnce([mockPipsRow]);
+    vi.mocked(sql).mockReturnValue(mockDbZone as never);
+    const pmcCtx = await cartografiaContextProvider.exportContextForPmc('21ebh0015a');
+    expect(pmcCtx.found).toBe(true);
+    expect(pmcCtx.cct).toBe('21EBH0015A');
+    expect(pmcCtx.plantel?.cct).toBe('21EBH0015A');
+    expect(pmcCtx.zona?.pipsProjectId).toBe('11111111-1111-1111-1111-111111111111');
   });
 
   it('5. ingestZoneMatrix procesa el buffer exitosamente y retorna los Momentos 1 y 2', async () => {

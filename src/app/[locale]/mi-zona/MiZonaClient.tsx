@@ -16,10 +16,19 @@ interface EscuelaItem {
 
 const SUBSISTEMAS = ['BGE', 'Bachillerato Tecnológico', 'CBTA', 'CBTIS', 'CECyTE', 'COBACH', 'COBAO', 'COLEGIO', 'OTRO'];
 
+interface SupervisorOption {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  school_name?: string | null;
+}
+
 interface MiZonaClientProps {
   supervisorName: string;
   zoneName: string;
   isAdmin: boolean;
+  currentUserId?: string;
 }
 
 interface FormState {
@@ -42,10 +51,17 @@ const EMPTY_FORM: FormState = {
   activa: true,
 };
 
-export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientProps) {
+export default function MiZonaClient({
+  supervisorName,
+  zoneName,
+  isAdmin,
+  currentUserId = '',
+}: MiZonaClientProps) {
   const [activeTab, setActiveTab] = useState<'semaforo' | 'planteles'>('semaforo');
   const [escuelas, setEscuelas] = useState<EscuelaItem[]>([]);
   const [dashboard, setDashboard] = useState<SupervisorDashboardData | null>(null);
+  const [supervisors, setSupervisors] = useState<SupervisorOption[]>([]);
+  const [selectedSupervisorId, setSelectedSupervisorId] = useState<string>(currentUserId);
   const [loading, setLoading] = useState(true);
   const [loadingDashboard, setLoadingDashboard] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -56,9 +72,19 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
+  const buildScopedQuery = useCallback(
+    (basePath: string) => {
+      if (isAdmin && selectedSupervisorId && selectedSupervisorId !== currentUserId) {
+        return `${basePath}?supervisorId=${encodeURIComponent(selectedSupervisorId)}`;
+      }
+      return basePath;
+    },
+    [isAdmin, selectedSupervisorId, currentUserId]
+  );
+
   const fetchEscuelas = useCallback(async () => {
     try {
-      const res = await fetch('/api/supervisor-escuelas');
+      const res = await fetch(buildScopedQuery('/api/supervisor-escuelas'));
       const data = await res.json();
       if (data.escuelas) setEscuelas(data.escuelas);
     } catch {
@@ -66,12 +92,12 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [buildScopedQuery]);
 
   const fetchDashboard = useCallback(async () => {
     setLoadingDashboard(true);
     try {
-      const res = await fetch('/api/supervisor-escuelas/dashboard');
+      const res = await fetch(buildScopedQuery('/api/supervisor-escuelas/dashboard'));
       if (res.ok) {
         const data = await res.json();
         setDashboard(data);
@@ -81,15 +107,36 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
     } finally {
       setLoadingDashboard(false);
     }
-  }, []);
+  }, [buildScopedQuery]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let mounted = true;
+    fetch('/api/admin/users')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!mounted || !data?.teachers) return;
+        const eligible = (data.teachers as SupervisorOption[]).filter(
+          (u) => u.role === 'supervisor' || u.role === 'administrador' || u.role === 'admin'
+        );
+        setSupervisors(eligible);
+      })
+      .catch(() => {
+        // fail-open: el selector de supervisores es auxiliar para admin
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [isAdmin]);
 
   useEffect(() => {
     let mounted = true;
     const init = async () => {
+      setLoading(true);
       try {
         const [escRes, dashRes] = await Promise.all([
-          fetch('/api/supervisor-escuelas'),
-          fetch('/api/supervisor-escuelas/dashboard'),
+          fetch(buildScopedQuery('/api/supervisor-escuelas')),
+          fetch(buildScopedQuery('/api/supervisor-escuelas/dashboard')),
         ]);
         if (!mounted) return;
         if (escRes.ok) {
@@ -108,9 +155,10 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
     };
     init();
     return () => { mounted = false; };
-  }, []);
+  }, [buildScopedQuery]);
 
   const openNew = () => {
+    if (!isAdmin) return;
     setEditId(null);
     setForm(EMPTY_FORM);
     setError('');
@@ -133,14 +181,33 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
   };
 
   const handleSave = async () => {
-    if (!form.nombre.trim() || !form.cct.trim()) {
-      setError('Nombre y CCT son requeridos.');
+    if (!editId && !isAdmin) {
+      setError('Solo un administrador puede asignar nuevos planteles a una zona.');
+      return;
+    }
+    if (!form.nombre.trim() || (isAdmin && !form.cct.trim())) {
+      setError(isAdmin ? 'Nombre y CCT son requeridos.' : 'El nombre del plantel es requerido.');
       return;
     }
     setSaving(true);
     setError('');
     try {
-      const body = editId ? { id: editId, ...form } : form;
+      // Supervisor no-admin: solo actualiza metadatos operativos (CCT y activa son exclusivos de admin)
+      const body = editId
+        ? isAdmin
+          ? { id: editId, ...form }
+          : {
+              id: editId,
+              nombre: form.nombre,
+              municipio: form.municipio,
+              subsistema: form.subsistema,
+              directorNombre: form.directorNombre,
+              directorEmail: form.directorEmail,
+            }
+        : {
+            ...form,
+            ...(selectedSupervisorId ? { supervisorId: selectedSupervisorId } : {}),
+          };
       const res = await fetch('/api/supervisor-escuelas', {
         method: editId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -148,7 +215,7 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
       });
       const data = await res.json();
       if (!res.ok) { setError(data.error || 'Error al guardar.'); return; }
-      setSuccess(editId ? 'Plantel actualizado.' : 'Plantel agregado a tu zona.');
+      setSuccess(editId ? 'Plantel actualizado.' : 'Plantel asignado a la zona escolar.');
       setShowModal(false);
       fetchEscuelas();
       fetchDashboard();
@@ -159,14 +226,18 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
   };
 
   const handleDelete = async (id: string) => {
+    if (!isAdmin) return;
     try {
       const res = await fetch(`/api/supervisor-escuelas?id=${id}`, { method: 'DELETE' });
       if (res.ok) {
         setEscuelas(prev => prev.filter(e => e.id !== id));
         setDeleteConfirm(null);
-        setSuccess('Plantel eliminado de tu zona.');
+        setSuccess('Plantel removido de la zona escolar.');
         fetchDashboard();
         setTimeout(() => setSuccess(''), 3000);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || 'No se pudo eliminar el plantel.');
       }
     } catch {
       setError('Error al eliminar.');
@@ -182,6 +253,54 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
 
   return (
     <div style={{ maxWidth: '1150px', margin: '0 auto' }}>
+
+      {/* SELECTOR ADMINISTRATIVO DE SUPERVISIÓN (solo admin) */}
+      {isAdmin && (
+        <div style={{
+          background: 'rgba(99, 102, 241, 0.1)',
+          border: '1px solid rgba(99, 102, 241, 0.35)',
+          borderRadius: '12px',
+          padding: '14px 18px',
+          marginBottom: '18px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '12px',
+        }}>
+          <div>
+            <div style={{ color: '#c7d2fe', fontWeight: 700, fontSize: '0.9rem' }}>
+              🛡️ Asignación Administrativa de Zonas Escolares
+            </div>
+            <div style={{ color: '#94a3b8', fontSize: '0.78rem', marginTop: '2px' }}>
+              Selecciona el supervisor cuya zona deseas administrar (alta, baja y CCT de planteles).
+            </div>
+          </div>
+          <select
+            aria-label="Supervisor objetivo"
+            value={selectedSupervisorId}
+            onChange={(e) => setSelectedSupervisorId(e.target.value)}
+            style={{
+              ...inputStyle,
+              width: 'auto',
+              minWidth: '280px',
+              padding: '8px 12px',
+              fontSize: '0.84rem',
+            }}
+          >
+            <option value={currentUserId}>
+              Mi cuenta ({supervisorName})
+            </option>
+            {supervisors
+              .filter((s) => s.id !== currentUserId)
+              .map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name || s.email} ({s.role}) {s.school_name ? `· ${s.school_name}` : ''}
+                </option>
+              ))}
+          </select>
+        </div>
+      )}
 
       {/* STATS DE CABECERA */}
       <div style={{
@@ -283,7 +402,7 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
           >
             {loadingDashboard ? '⏳ Actualizando...' : '🔄 Actualizar Semáforo'}
           </button>
-        ) : (
+        ) : isAdmin ? (
           <button
             onClick={openNew}
             style={{
@@ -299,7 +418,7 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
           >
             ＋ Agregar plantel
           </button>
-        )}
+        ) : null}
       </div>
 
       {/* FEEDBACK */}
@@ -506,6 +625,20 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
       {/* CONTENIDO PESTAÑA 2: GESTIÓN DE PLANTELES (CATÁLOGO EXISTENTE) */}
       {activeTab === 'planteles' && (
         <div>
+          {!isAdmin && (
+            <div style={{
+              background: 'rgba(245, 158, 11, 0.08)',
+              border: '1px solid rgba(245, 158, 11, 0.3)',
+              borderRadius: '10px',
+              padding: '12px 16px',
+              marginBottom: '16px',
+              color: '#fde68a',
+              fontSize: '0.82rem',
+              lineHeight: 1.5,
+            }}>
+              🔒 <strong>Gobernanza de zona escolar:</strong> El alta, baja o modificación de CCT/estatus de planteles la realiza exclusivamente un Administrador. Puedes editar los datos operativos (nombre, municipio, subsistema y dirección) de los planteles asignados a tu zona.
+            </div>
+          )}
           {loading ? (
             <div style={{ textAlign: 'center', color: '#94a3b8', padding: '60px' }}>Cargando planteles...</div>
           ) : escuelas.length === 0 ? (
@@ -516,7 +649,9 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
             }}>
               <div style={{ fontSize: '3rem', marginBottom: '12px' }}>🏫</div>
               <p style={{ color: '#94a3b8', margin: 0, fontSize: '1rem' }}>
-                Aún no has registrado planteles en tu zona. Haz clic en &quot;+ Agregar plantel&quot; para comenzar.
+                {isAdmin
+                  ? 'Aún no hay planteles asignados a esta supervisión. Haz clic en "+ Agregar plantel" para asignar uno.'
+                  : 'Aún no tienes planteles asignados en tu zona. Solicita a un Administrador la asignación oficial de tus CCTs.'}
               </p>
             </div>
           ) : (
@@ -576,16 +711,18 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
                         border: '1px solid #3b82f640', cursor: 'pointer',
                         fontSize: '0.8rem', fontWeight: 600,
                       }}
-                    >✏️ Editar</button>
-                    <button
-                      onClick={() => setDeleteConfirm(e.id)}
-                      style={{
-                        padding: '7px 12px', borderRadius: '8px',
-                        background: '#ef444420', color: '#f87171',
-                        border: '1px solid #ef444440', cursor: 'pointer',
-                        fontSize: '0.8rem',
-                      }}
-                    >🗑️</button>
+                    >✏️ {isAdmin ? 'Editar' : 'Editar datos operativos'}</button>
+                    {isAdmin && (
+                      <button
+                        onClick={() => setDeleteConfirm(e.id)}
+                        style={{
+                          padding: '7px 12px', borderRadius: '8px',
+                          background: '#ef444420', color: '#f87171',
+                          border: '1px solid #ef444440', cursor: 'pointer',
+                          fontSize: '0.8rem',
+                        }}
+                      >🗑️</button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -620,22 +757,27 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               {[
-                { label: 'Nombre del plantel *', key: 'nombre' as keyof FormState, placeholder: 'Ej. COBACH Plantel 15' },
-                { label: 'CCT *', key: 'cct' as keyof FormState, placeholder: 'Ej. 21EBH0015X' },
-                { label: 'Municipio', key: 'municipio' as keyof FormState, placeholder: 'Ej. Puebla' },
-                { label: 'Nombre del Director', key: 'directorNombre' as keyof FormState, placeholder: 'Ej. Juan Pérez García' },
-                { label: 'Email del Director', key: 'directorEmail' as keyof FormState, placeholder: 'director@plantel.edu.mx' },
-              ].map(({ label, key, placeholder }) => (
+                { label: 'Nombre del plantel *', key: 'nombre' as keyof FormState, placeholder: 'Ej. COBACH Plantel 15', locked: false },
+                { label: 'CCT *', key: 'cct' as keyof FormState, placeholder: 'Ej. 21EBH0015X', locked: Boolean(editId && !isAdmin) },
+                { label: 'Municipio', key: 'municipio' as keyof FormState, placeholder: 'Ej. Puebla', locked: false },
+                { label: 'Nombre del Director', key: 'directorNombre' as keyof FormState, placeholder: 'Ej. Juan Pérez García', locked: false },
+                { label: 'Email del Director', key: 'directorEmail' as keyof FormState, placeholder: 'director@plantel.edu.mx', locked: false },
+              ].map(({ label, key, placeholder, locked }) => (
                 <div key={key}>
                   <label style={{ color: '#94a3b8', fontSize: '0.82rem', fontWeight: 600, display: 'block', marginBottom: '5px' }}>
-                    {label}
+                    {label} {locked ? '(solo administrador)' : ''}
                   </label>
                   <input
                     type="text"
                     value={form[key] as string}
-                    onChange={e => setForm(prev => ({ ...prev, [key]: e.target.value }))}
+                    readOnly={locked}
+                    disabled={locked}
+                    onChange={e => !locked && setForm(prev => ({ ...prev, [key]: key === 'cct' ? e.target.value.toUpperCase() : e.target.value }))}
                     placeholder={placeholder}
-                    style={inputStyle}
+                    style={{
+                      ...inputStyle,
+                      ...(locked ? { opacity: 0.6, cursor: 'not-allowed' } : {}),
+                    }}
                   />
                 </div>
               ))}
@@ -653,7 +795,7 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
                 </select>
               </div>
 
-              {editId && (
+              {editId && isAdmin && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <input
                     id="activa-check"
@@ -663,7 +805,7 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
                     style={{ width: '18px', height: '18px', accentColor: '#8b5cf6', cursor: 'pointer' }}
                   />
                   <label htmlFor="activa-check" style={{ color: '#e2e8f0', fontSize: '0.9rem', cursor: 'pointer' }}>
-                    Plantel activo en mi zona
+                    Plantel activo en zona escolar
                   </label>
                 </div>
               )}
@@ -695,8 +837,8 @@ export default function MiZonaClient({ supervisorName, zoneName }: MiZonaClientP
         </div>
       )}
 
-      {/* MODAL CONFIRMAR ELIMINAR */}
-      {deleteConfirm && (
+      {/* MODAL CONFIRMAR ELIMINAR (solo admin) */}
+      {isAdmin && deleteConfirm && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 1100,
           background: '#00000090', display: 'flex',

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import SignOutButton from '@/components/layout/SignOutButton';
 import { signOutAction } from '@/lib/server-actions';
+import { buscarPlantelPorCct, CATALOGO_PUEBLA_FIJO } from '@/lib/catalogo-escuelas';
 
 // ── Descripción visual de roles ───────────────────────────────────────────────
 const ROLES_INFO = [
@@ -79,6 +80,9 @@ interface Props {
   platformName: string;
   teacherName: string;
   teacherEmail: string;
+  currentRole?: string;
+  schoolLocked?: boolean;
+  cctVerified?: boolean;
   currentData: {
     schoolName: string;
     municipality: string;
@@ -90,11 +94,22 @@ interface Props {
   editMode?: boolean;
 }
 
-export default function ConfigurarPerfilClient({ locale, platformName, teacherName, teacherEmail, currentData, editMode = false }: Props) {
+export default function ConfigurarPerfilClient({
+  locale,
+  platformName,
+  teacherName,
+  teacherEmail,
+  currentRole = 'docente',
+  schoolLocked = false,
+  cctVerified = false,
+  currentData,
+  editMode = false,
+}: Props) {
   const router = useRouter();
   const { update } = useSession();
-  const [step, setStep] = useState<1 | 2>(editMode ? 2 : 1);
-  const [selectedRole, setSelectedRole] = useState('');
+  const isCctLocked = Boolean(schoolLocked && currentData.cct);
+  const isCctPending = Boolean(currentData.cct && !cctVerified && !schoolLocked);
+  const selectedRole = currentRole || 'docente';
   const [form, setForm] = useState({
     schoolName: currentData.schoolName || '',
     municipality: currentData.municipality || '',
@@ -106,12 +121,6 @@ export default function ConfigurarPerfilClient({ locale, platformName, teacherNa
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-
-  const handleRoleContinue = () => {
-    if (!selectedRole) { setError('Por favor selecciona tu rol antes de continuar.'); return; }
-    setError('');
-    setStep(2);
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,11 +138,10 @@ export default function ConfigurarPerfilClient({ locale, platformName, teacherNa
           schoolName: form.schoolName.trim(),
           municipality: form.municipality.trim(),
           city: form.city.trim(),
-          cct: form.cct.trim(),
+          cct: (isCctLocked ? currentData.cct || form.cct : form.cct).trim().toUpperCase(),
           subsystem: form.subsystem,
           schoolZone: form.schoolZone.trim(),
           name: form.teacherFullName.trim(),
-          role: selectedRole,
         }),
       });
       if (!res.ok) {
@@ -152,7 +160,7 @@ export default function ConfigurarPerfilClient({ locale, platformName, teacherNa
     }
   };
 
-  const roleInfo = ROLES_INFO.find(r => r.value === selectedRole);
+  const roleInfo = ROLES_INFO.find(r => r.value === selectedRole) ?? ROLES_INFO[0];
 
   const inputStyle: React.CSSProperties = {
     width: '100%',
@@ -178,7 +186,7 @@ export default function ConfigurarPerfilClient({ locale, platformName, teacherNa
       padding: '24px 16px',
       fontFamily: 'Inter, sans-serif',
     }}>
-      <div style={{ width: '100%', maxWidth: step === 1 ? 760 : 560 }}>
+      <div style={{ width: '100%', maxWidth: 560 }}>
 
         {/* ── Header ── */}
         <div style={{ textAlign: 'center', marginBottom: 32, position: 'relative' }}>
@@ -187,148 +195,15 @@ export default function ConfigurarPerfilClient({ locale, platformName, teacherNa
           </div>
           <div style={{ fontSize: 48, marginBottom: 10 }}>📚</div>
           <h1 style={{ fontSize: 24, fontWeight: 800, color: '#f0f4ff', letterSpacing: '-0.5px', marginBottom: 6 }}>
-            {step === 1 ? `Bienvenido a ${platformName}` : 'Datos de tu Plantel'}
+            Datos de tu Plantel
           </h1>
           <p style={{ fontSize: 13, color: 'rgba(240,244,255,0.55)', lineHeight: 1.6, maxWidth: 500, margin: '0 auto' }}>
-            {step === 1
-              ? 'Selecciona tu rol en el sistema educativo. Esto define las herramientas disponibles en tu cuenta.'
-              : `Rol: ${roleInfo?.label} — Ahora ingresa los datos de tu plantel o zona.`}
+            Rol asignado: {roleInfo.label} — Los cambios de rol institucional (Director o Supervisor) los gestiona un administrador.
           </p>
-          {/* Steps */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 16 }}>
-            {(['Elige tu rol', 'Datos del plantel'] as const).map((label, i) => (
-              <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <div style={{
-                  width: 24, height: 24, borderRadius: '50%',
-                  background: i + 1 <= step ? '#6366f1' : 'rgba(255,255,255,0.1)',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: 11, fontWeight: 700, color: i + 1 <= step ? '#fff' : 'rgba(255,255,255,0.3)',
-                }}>
-                  {i + 1 < step ? '✓' : i + 1}
-                </div>
-                <span style={{ fontSize: 11, color: i + 1 <= step ? 'rgba(240,244,255,0.7)' : 'rgba(240,244,255,0.25)', fontWeight: i + 1 === step ? 700 : 400 }}>
-                  {label}
-                </span>
-                {i < 1 && <div style={{ width: 24, height: 1, background: step > i + 1 ? '#6366f1' : 'rgba(255,255,255,0.1)' }} />}
-              </div>
-            ))}
-          </div>
         </div>
 
-        {/* ── PASO 1: Selección de Rol ── */}
-        {step === 1 && (
-          <div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14, marginBottom: 20 }}>
-              {ROLES_INFO.map(role => {
-                const isSel = selectedRole === role.value;
-                return (
-                  <button
-                    key={role.value}
-                    type="button"
-                    onClick={() => { setSelectedRole(role.value); setError(''); }}
-                    style={{
-                      background: isSel ? role.colorBg : 'rgba(255,255,255,0.03)',
-                      border: `2px solid ${isSel ? role.color : 'rgba(255,255,255,0.08)'}`,
-                      borderRadius: 16,
-                      padding: '20px 16px',
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                      transition: 'all 0.2s',
-                      boxShadow: isSel ? `0 4px 28px ${role.colorBg}` : 'none',
-                    }}
-                  >
-                    <div style={{ fontSize: 30, marginBottom: 8 }}>
-                      {role.value === 'docente' ? '👨‍🏫' : role.value === 'director' ? '🏫' : '🔍'}
-                    </div>
-                    <div style={{ fontSize: 15, fontWeight: 700, color: isSel ? role.color : '#f0f4ff', marginBottom: 3 }}>
-                      {role.label}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'rgba(240,244,255,0.55)', lineHeight: 1.4, marginBottom: 14 }}>
-                      {role.descripcion}
-                    </div>
-                    <div style={{ borderTop: `1px solid ${isSel ? role.colorBorder : 'rgba(255,255,255,0.07)'}`, paddingTop: 12 }}>
-                      <div style={{ fontSize: 9, fontWeight: 800, color: isSel ? role.color : 'rgba(240,244,255,0.4)', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.7px' }}>
-                        ✓ Tienes acceso a:
-                      </div>
-                      {role.acceso.map(item => (
-                        <div key={item} style={{ fontSize: 11, color: isSel ? '#d1fae5' : '#cbd5e1', marginBottom: 3, display: 'flex', alignItems: 'flex-start', gap: 5, lineHeight: 1.3 }}>
-                          <span style={{ color: isSel ? '#34d399' : '#64748b', fontWeight: 700, flexShrink: 0, marginTop: 1 }}>✓</span>
-                          <span>{item}</span>
-                        </div>
-                      ))}
-                      {role.noAcceso.length > 0 && (
-                        <>
-                          <div style={{ fontSize: 9, fontWeight: 800, color: 'rgba(240,244,255,0.3)', marginTop: 10, marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.7px' }}>
-                            ✕ Sin acceso:
-                          </div>
-                          {role.noAcceso.map(item => (
-                            <div key={item} style={{ fontSize: 11, color: '#94a3b8', marginBottom: 2, display: 'flex', alignItems: 'flex-start', gap: 5, lineHeight: 1.3 }}>
-                              <span style={{ color: 'rgba(239,68,68,0.55)', fontWeight: 700, flexShrink: 0, marginTop: 1 }}>✕</span>
-                              <span>{item}</span>
-                            </div>
-                          ))}
-                        </>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Aviso de permanencia */}
-            <div style={{
-              background: 'rgba(245,158,11,0.08)',
-              border: '1px solid rgba(245,158,11,0.22)',
-              borderRadius: 10,
-              padding: '12px 16px',
-              marginBottom: 14,
-              display: 'flex',
-              gap: 10,
-              alignItems: 'flex-start',
-            }}>
-              <span style={{ flexShrink: 0, fontSize: 16 }}>⚠️</span>
-              <p style={{ fontSize: 12, color: '#fcd34d', lineHeight: 1.6, margin: 0 }}>
-                <strong>Importante:</strong> El rol que elijas es <strong>permanente</strong>. Si en el futuro necesitas cambiarlo,
-                deberás enviar un correo al administrador de la plataforma y podrías perder el trabajo guardado. Elige con cuidado.
-              </p>
-            </div>
-
-            {error && (
-              <div style={{ background: 'rgba(244,63,94,0.1)', border: '1px solid rgba(244,63,94,0.25)', borderRadius: 8, padding: '10px 16px', fontSize: 13, color: '#f87171', marginBottom: 12 }}>
-                {error}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleRoleContinue}
-              disabled={!selectedRole}
-              style={{
-                width: '100%',
-                padding: '14px',
-                background: selectedRole
-                  ? `linear-gradient(135deg, #6366f1, #818cf8)`
-                  : 'rgba(99,102,241,0.18)',
-                border: 'none',
-                borderRadius: 12,
-                color: selectedRole ? '#fff' : 'rgba(255,255,255,0.3)',
-                fontSize: 15,
-                fontWeight: 700,
-                cursor: selectedRole ? 'pointer' : 'not-allowed',
-                transition: 'all 0.25s',
-                boxShadow: selectedRole ? '0 4px 20px rgba(99,102,241,0.4)' : 'none',
-              }}
-            >
-              {selectedRole
-                ? `Continuar como ${ROLES_INFO.find(r => r.value === selectedRole)?.label} →`
-                : 'Selecciona tu rol para continuar'}
-            </button>
-          </div>
-        )}
-
-        {/* ── PASO 2: Datos del Plantel ── */}
-        {step === 2 && (
-          <form onSubmit={handleSubmit} style={{
+        {/* ── Formulario de Datos del Plantel ── */}
+        <form onSubmit={handleSubmit} style={{
             background: 'rgba(255,255,255,0.04)',
             border: `1px solid ${roleInfo?.colorBorder || 'rgba(255,255,255,0.1)'}`,
             borderRadius: 20,
@@ -365,7 +240,7 @@ export default function ConfigurarPerfilClient({ locale, platformName, teacherNa
             }}>
               <span style={{ fontSize: 14, flexShrink: 0 }}>⚠️</span>
               <p style={{ fontSize: 12, color: '#fcd34d', lineHeight: 1.5, margin: 0 }}>
-                Una vez guardado, tu <strong>rol</strong>, nombre de plantel y subsistema quedarán bloqueados permanentemente.
+                Tu <strong>CCT verificado</strong> quedará bloqueado al guardar. Para cambiar de plantel o rol institucional deberás solicitar aprobación administrativa.
               </p>
             </div>
 
@@ -455,18 +330,60 @@ export default function ConfigurarPerfilClient({ locale, platformName, teacherNa
             {/* CCT */}
             <div style={{ marginBottom: 16 }}>
               <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'rgba(240,244,255,0.6)', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                {selectedRole === 'supervisor' ? 'Clave de Supervisión *' : 'CCT del plantel *'}
+                {selectedRole === 'supervisor' ? 'CCT oficial de referencia *' : 'CCT oficial del plantel *'}
               </label>
               <input
                 type="text"
+                list="catalogo-cct-puebla-oficial"
                 value={form.cct}
-                onChange={e => setForm({ ...form, cct: e.target.value })}
-                placeholder={selectedRole === 'supervisor' ? 'Ej: 21S004' : 'Ej: 21EBH0000Z'}
+                onChange={e => {
+                  if (isCctLocked) return;
+                  const nextCct = e.target.value.toUpperCase();
+                  const match = buscarPlantelPorCct(nextCct);
+                  if (match) {
+                    setForm({
+                      ...form,
+                      cct: match.cct,
+                      schoolName: form.schoolName.trim() ? form.schoolName : match.nombre,
+                      municipality: form.municipality.trim() ? form.municipality : match.municipio,
+                      city: form.city.trim() ? form.city : match.localidad,
+                      schoolZone: form.schoolZone.trim() ? form.schoolZone : match.zonaEscolar,
+                    });
+                  } else {
+                    setForm({ ...form, cct: nextCct });
+                  }
+                }}
+                placeholder="Ej: 21EBH0200X"
+                readOnly={isCctLocked}
+                disabled={isCctLocked}
                 required
-                style={inputStyle}
+                style={{
+                  ...inputStyle,
+                  ...(isCctLocked ? { opacity: 0.65, cursor: 'not-allowed' } : {}),
+                }}
                 onFocus={e => (e.target.style.borderColor = '#6366f1')}
                 onBlur={e => (e.target.style.borderColor = 'rgba(255,255,255,0.15)')}
               />
+              <datalist id="catalogo-cct-puebla-oficial">
+                {CATALOGO_PUEBLA_FIJO.map((item) => (
+                  <option key={item.cct} value={item.cct}>
+                    {item.nombre} ({item.municipio})
+                  </option>
+                ))}
+              </datalist>
+              {isCctLocked ? (
+                <p style={{ fontSize: 11, color: '#34d399', marginTop: 6 }}>
+                  ✅ CCT verificado y bloqueado contra el catálogo oficial SEP. Para reasignar plantel solicita aprobación a un administrador.
+                </p>
+              ) : isCctPending ? (
+                <p style={{ fontSize: 11, color: '#fbbf24', marginTop: 6, lineHeight: 1.45 }}>
+                  ⏳ Tu CCT actual está <strong>pendiente de verificación administrativa</strong>. Puedes corregir el CCT si hubo un error de captura, o esperar a que un administrador lo valide para habilitar analítica y expedientes del plantel.
+                </p>
+              ) : (
+                <p style={{ fontSize: 11, color: 'rgba(240,244,255,0.45)', marginTop: 6, lineHeight: 1.45 }}>
+                  Catálogo oficial SEP Puebla integrado ({CATALOGO_PUEBLA_FIJO.length} planteles con verificación inmediata). Si tu plantel tiene formato oficial SEP pero aún no figura en el catálogo, podrás completar tu registro en estado <em>pendiente de verificación administrativa</em>.
+                </p>
+              )}
             </div>
 
             {/* Zona Escolar (precarga por defecto de los wizards; editable por documento) */}
@@ -502,25 +419,6 @@ export default function ConfigurarPerfilClient({ locale, platformName, teacherNa
 
             {/* Botones */}
             <div style={{ display: 'flex', gap: 10 }}>
-              {!editMode && (
-                <button
-                  type="button"
-                  onClick={() => { setStep(1); setError(''); }}
-                  style={{
-                    padding: '13px 20px',
-                    background: 'rgba(255,255,255,0.06)',
-                    border: '1px solid rgba(255,255,255,0.12)',
-                    borderRadius: 12,
-                    color: 'rgba(240,244,255,0.7)',
-                    fontSize: 14,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  ← Regresar
-                </button>
-              )}
               <button
                 type="submit"
                 disabled={saving}
@@ -542,7 +440,6 @@ export default function ConfigurarPerfilClient({ locale, platformName, teacherNa
               </button>
             </div>
           </form>
-        )}
 
         <p style={{ textAlign: 'center', marginTop: 20, fontSize: 11, color: 'rgba(240,244,255,0.2)' }}>
           {platformName} · MCCEMS Puebla 2026-2027

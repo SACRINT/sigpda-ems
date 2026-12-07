@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin, adminUnauthorized, adminForbidden } from '@/lib/admin-auth';
 import { parsePdfBuffer } from '@/lib/pdf-parser';
+import { assertUploadWithinLimit, MAX_PDF_UPLOAD_BYTES } from '@/lib/security/safe-excel';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 
 import { logger } from '@/lib/logger';
 export const runtime = 'nodejs';
@@ -8,7 +10,12 @@ export const maxDuration = 120; // 2 minutes max for PDF parsing + Gemini call
 
 export async function POST(request: NextRequest) {
   try {
-    await requireAdmin();
+    const adminEmail = await requireAdmin();
+
+    const rateLimited = await enforceRateLimit(request, 'parse_heavy', {
+      userIdentifier: adminEmail,
+    });
+    if (rateLimited) return rateLimited;
 
     const formData = await request.formData();
     const file = formData.get('file') as File | null;
@@ -22,6 +29,11 @@ export async function POST(request: NextRequest) {
 
     if (!file.name.toLowerCase().endsWith('.pdf')) {
       return NextResponse.json({ error: 'El archivo debe ser un documento PDF' }, { status: 400 });
+    }
+
+    const sizeCheck = assertUploadWithinLimit(file, MAX_PDF_UPLOAD_BYTES);
+    if (!sizeCheck.ok) {
+      return NextResponse.json({ error: sizeCheck.error }, { status: sizeCheck.status });
     }
 
     const arrayBuffer = await file.arrayBuffer();

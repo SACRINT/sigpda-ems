@@ -4,9 +4,55 @@ import Stripe from 'stripe';
 import { getStripe } from '@/lib/stripe';
 import { sql } from '@/lib/db';
 import { logger } from '@/lib/logger';
+import { resolveSubscriptionPlanForWebhook } from '@/lib/subscriptions/plans';
 
 // ─── Webhook de Stripe ────────────────────────────────────────────────────────
 // En App Router req.text() funciona correctamente para obtener el body raw sin config especial.
+
+/**
+ * Garantiza idempotencia de eventos Stripe por `event.id` para prevenir replay.
+ * Retorna `true` si el evento fue reclamado por primera vez; `false` si es duplicado.
+ */
+async function claimStripeWebhookEvent(eventId: string, eventType: string): Promise<boolean> {
+  const db = sql();
+  try {
+    const inserted = await db`
+      INSERT INTO stripe_webhook_events (event_id, event_type, processed_at)
+      VALUES (${eventId}, ${eventType}, NOW())
+      ON CONFLICT (event_id) DO NOTHING
+      RETURNING event_id
+    `;
+    return Array.isArray(inserted) && inserted.length > 0;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes('stripe_webhook_events')) {
+      // Compatibilidad defensiva si la migración DDL aún no ha sido aplicada en un entorno de staging
+      await db`
+        CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+          event_id TEXT PRIMARY KEY,
+          event_type TEXT NOT NULL,
+          processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      const inserted = await db`
+        INSERT INTO stripe_webhook_events (event_id, event_type, processed_at)
+        VALUES (${eventId}, ${eventType}, NOW())
+        ON CONFLICT (event_id) DO NOTHING
+        RETURNING event_id
+      `;
+      return Array.isArray(inserted) && inserted.length > 0;
+    }
+    throw err;
+  }
+}
+
+async function releaseStripeWebhookEvent(eventId: string): Promise<void> {
+  try {
+    await sql()`DELETE FROM stripe_webhook_events WHERE event_id = ${eventId}`;
+  } catch (err) {
+    logger.warn('[Webhook] No se pudo liberar claim de evento tras fallo:', { eventId, error: err });
+  }
+}
 
 export async function POST(req: Request) {
   const body = await req.text();
@@ -26,12 +72,26 @@ export async function POST(req: Request) {
   let event: Stripe.Event;
   try {
     event = getStripe().webhooks.constructEvent(body, sig, webhookSecret);
-  } catch (err: any) {
+  } catch (err: unknown) {
     logger.error('[Webhook] Signature verification failed:', err);
     return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });
   }
 
-  logger.info('[Webhook] Event received:', { type: event.type });
+  logger.info('[Webhook] Event received:', { id: event.id, type: event.type });
+
+  // C-2: Idempotencia por event.id para prevenir replay de webhooks
+  let claimed = false;
+  try {
+    claimed = await claimStripeWebhookEvent(event.id, event.type);
+  } catch (err: unknown) {
+    logger.error('[Webhook] Idempotency check failed:', err);
+    return NextResponse.json({ error: 'Idempotency check failed' }, { status: 500 });
+  }
+
+  if (!claimed) {
+    logger.info('[Webhook] Duplicate event ignored:', { id: event.id, type: event.type });
+    return NextResponse.json({ received: true, duplicate: true });
+  }
 
   try {
     switch (event.type) {
@@ -70,7 +130,8 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({ received: true });
-  } catch (err: any) {
+  } catch (err: unknown) {
+    await releaseStripeWebhookEvent(event.id);
     logger.error('[Webhook] Handler error:', err);
     return NextResponse.json({ error: 'Handler failed' }, { status: 500 });
   }
@@ -80,16 +141,47 @@ export async function POST(req: Request) {
 
 async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
   const teacherId = session.metadata?.teacher_id;
-  const planId = session.metadata?.plan_id;
-  const planSubjects = parseInt(session.metadata?.plan_subjects || '1', 10);
+  const rawPlanId = session.metadata?.plan_id;
   const stripeCustomerId = session.customer as string;
   const stripeSubscriptionId = session.subscription as string;
-  const stripePriceId = session.metadata?.stripe_price_id || null;
 
-  if (!teacherId || !planId) {
-    logger.error('[Webhook] Missing metadata in checkout session:', { sessionId: session.id });
+  // Extraer price_id real cobrado si viene en line_items o metadata
+  const lineItemPriceId =
+    (session as unknown as { line_items?: { data?: Array<{ price?: { id?: string } }> } })
+      .line_items?.data?.[0]?.price?.id ?? null;
+  const stripePriceId = lineItemPriceId || session.metadata?.stripe_price_id || null;
+
+  if (!teacherId) {
+    logger.error('[Webhook] Missing teacher_id in checkout session:', { sessionId: session.id });
     return;
   }
+
+  // C-2: Derivar plan y `plan_subjects` exclusivamente del catálogo server-side (nunca de metadata.plan_subjects)
+  const resolved = resolveSubscriptionPlanForWebhook({
+    planId: rawPlanId,
+    stripePriceId,
+  });
+
+  if (!resolved.plan) {
+    logger.error('[Webhook] Unrecognized plan in checkout session; refusing to grant subjects:', {
+      sessionId: session.id,
+      rawPlanId,
+      stripePriceId,
+    });
+    return;
+  }
+
+  if (resolved.mismatch) {
+    logger.warn('[Webhook] Metadata plan_id differed from billed stripePriceId; using billed price plan:', {
+      sessionId: session.id,
+      rawPlanId,
+      resolvedPlanId: resolved.plan.id,
+      stripePriceId,
+    });
+  }
+
+  const canonicalPlanId = resolved.plan.id;
+  const planSubjects = resolved.plan.subjects;
 
   // Upsert suscripción
   const existing = await sql()`
@@ -103,7 +195,7 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
         stripe_customer_id      = ${stripeCustomerId},
         stripe_subscription_id  = ${stripeSubscriptionId},
         stripe_price_id         = ${stripePriceId},
-        plan_name               = ${planId},
+        plan_name               = ${canonicalPlanId},
         plan_subjects           = ${planSubjects},
         status                  = 'active',
         updated_at              = NOW()
@@ -114,21 +206,20 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
       INSERT INTO subscriptions
         (teacher_id, stripe_customer_id, stripe_subscription_id, stripe_price_id, plan_name, plan_subjects, status)
       VALUES
-        (${teacherId}::uuid, ${stripeCustomerId}, ${stripeSubscriptionId}, ${stripePriceId}, ${planId}, ${planSubjects}, 'active')
+        (${teacherId}::uuid, ${stripeCustomerId}, ${stripeSubscriptionId}, ${stripePriceId}, ${canonicalPlanId}, ${planSubjects}, 'active')
     `;
   }
 
-  // Guardar materias seleccionadas si vienen en el metadata
+  // Guardar materias seleccionadas si vienen en el metadata (acotadas al límite oficial del catálogo)
   const selectedSubjectsRaw = session.metadata?.selected_subjects;
   if (selectedSubjectsRaw) {
     try {
-      const subjects = JSON.parse(selectedSubjectsRaw) as Array<{
+      const subjects = (JSON.parse(selectedSubjectsRaw) as Array<{
         uacName: string;
         semester: number;
         component: string;
-      }>;
+      }>).slice(0, planSubjects);
 
-      // Obtener subscription_id recién creada
       const subRows = await sql()`
         SELECT id FROM subscriptions WHERE teacher_id = ${teacherId}::uuid
         ORDER BY created_at DESC LIMIT 1
@@ -156,14 +247,14 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
     }
   }
 
-  logger.info(`[Webhook] Subscription activated for teacher ${teacherId}, plan: ${planId}`);
+  logger.info(`[Webhook] Subscription activated for teacher ${teacherId}, plan: ${canonicalPlanId} (${planSubjects} subjects, source=${resolved.source})`);
 }
 
 async function handleSubscriptionUpdated(sub: Stripe.Subscription) {
   const stripeSubscriptionId = sub.id;
-  const status = sub.status; // active | past_due | canceled | trialing | etc.
-  const rawPeriodEnd = (sub as any).current_period_end;
-  const rawPeriodStart = (sub as any).current_period_start;
+  const status = sub.status;
+  const rawPeriodEnd = (sub as unknown as { current_period_end?: number }).current_period_end;
+  const rawPeriodStart = (sub as unknown as { current_period_start?: number }).current_period_start;
 
   const currentPeriodEnd = typeof rawPeriodEnd === 'number' && !isNaN(rawPeriodEnd)
     ? new Date(rawPeriodEnd * 1000).toISOString()
@@ -171,18 +262,41 @@ async function handleSubscriptionUpdated(sub: Stripe.Subscription) {
   const currentPeriodStart = typeof rawPeriodStart === 'number' && !isNaN(rawPeriodStart)
     ? new Date(rawPeriodStart * 1000).toISOString()
     : null;
-  const cancelAtPeriodEnd = Boolean((sub as any).cancel_at_period_end);
+  const cancelAtPeriodEnd = Boolean((sub as unknown as { cancel_at_period_end?: boolean }).cancel_at_period_end);
 
-  await sql()`
-    UPDATE subscriptions
-    SET
-      status                = ${status},
-      current_period_start  = COALESCE(${currentPeriodStart}, current_period_start),
-      current_period_end    = COALESCE(${currentPeriodEnd}, current_period_end),
-      cancel_at_period_end  = ${cancelAtPeriodEnd},
-      updated_at            = NOW()
-    WHERE stripe_subscription_id = ${stripeSubscriptionId}
-  `;
+  // Sincronizar también plan/subjects desde el catálogo si Stripe actualizó el price_id
+  const updatedPriceId = sub.items?.data?.[0]?.price?.id ?? null;
+  const resolved = resolveSubscriptionPlanForWebhook({
+    planId: sub.metadata?.plan_id,
+    stripePriceId: updatedPriceId,
+  });
+
+  if (resolved.plan) {
+    await sql()`
+      UPDATE subscriptions
+      SET
+        status                = ${status},
+        stripe_price_id       = COALESCE(${updatedPriceId}, stripe_price_id),
+        plan_name             = ${resolved.plan.id},
+        plan_subjects         = ${resolved.plan.subjects},
+        current_period_start  = COALESCE(${currentPeriodStart}, current_period_start),
+        current_period_end    = COALESCE(${currentPeriodEnd}, current_period_end),
+        cancel_at_period_end  = ${cancelAtPeriodEnd},
+        updated_at            = NOW()
+      WHERE stripe_subscription_id = ${stripeSubscriptionId}
+    `;
+  } else {
+    await sql()`
+      UPDATE subscriptions
+      SET
+        status                = ${status},
+        current_period_start  = COALESCE(${currentPeriodStart}, current_period_start),
+        current_period_end    = COALESCE(${currentPeriodEnd}, current_period_end),
+        cancel_at_period_end  = ${cancelAtPeriodEnd},
+        updated_at            = NOW()
+      WHERE stripe_subscription_id = ${stripeSubscriptionId}
+    `;
+  }
 
   logger.info(`[Webhook] Subscription ${stripeSubscriptionId} updated: ${status}`);
 }

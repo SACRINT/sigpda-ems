@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
-import { sql, getTeacherByEmail } from "@/lib/db";
-
+import { sql } from "@/lib/db";
 import { logger } from '@/lib/logger';
+import {
+  assertTargetTeacherScopeAccess,
+  guardActivePrincipal,
+} from "@/lib/security/tenant-authz";
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(
@@ -10,30 +13,21 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: "No autorizado" }, { status: 401 });
-    }
-
-    const currentTeacher = await getTeacherByEmail(session.user.email);
-    if (!currentTeacher) {
-      return NextResponse.json({ error: "Docente no encontrado" }, { status: 404 });
-    }
+    const guard = await guardActivePrincipal();
+    if (!guard.ok) return guard.response;
+    const { principal } = guard;
 
     const params = await context.params;
-    let targetTeacherId = params?.id;
+    const rawId = params?.id;
+    let targetTeacherId = principal.id;
 
-    // Si el ID no es UUID válido o el usuario no es admin, usar el teacher.id autenticado
-    if (!targetTeacherId || !UUID_REGEX.test(targetTeacherId)) {
-      targetTeacherId = currentTeacher.id;
-    } else if (
-      currentTeacher.role !== "administrador" &&
-      currentTeacher.role !== "admin" &&
-      currentTeacher.role !== "supervision" &&
-      targetTeacherId !== currentTeacher.id
-    ) {
-      // Directores y docentes solo configuran su propio plantel
-      targetTeacherId = currentTeacher.id;
+    // B-1 / A-1: Corrige typo "supervision" -> "supervisor" y valida scope real del supervisor sobre su zona
+    if (rawId && UUID_REGEX.test(rawId) && rawId !== principal.id) {
+      const targetScope = await assertTargetTeacherScopeAccess(principal, rawId);
+      if (!targetScope.authorized) {
+        return NextResponse.json({ error: targetScope.error }, { status: targetScope.status });
+      }
+      targetTeacherId = targetScope.targetTeacherId;
     }
 
     const body = await req.json();
@@ -165,28 +159,20 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: "No autorizado" }, { status: 401 });
-    }
-
-    const currentTeacher = await getTeacherByEmail(session.user.email);
-    if (!currentTeacher) {
-      return NextResponse.json({ error: "Docente no encontrado" }, { status: 404 });
-    }
+    const guard = await guardActivePrincipal();
+    if (!guard.ok) return guard.response;
+    const { principal } = guard;
 
     const params = await context.params;
-    let targetTeacherId = params?.id;
+    const rawId = params?.id;
+    let targetTeacherId = principal.id;
 
-    if (!targetTeacherId || !UUID_REGEX.test(targetTeacherId)) {
-      targetTeacherId = currentTeacher.id;
-    } else if (
-      currentTeacher.role !== "administrador" &&
-      currentTeacher.role !== "admin" &&
-      currentTeacher.role !== "supervision" &&
-      targetTeacherId !== currentTeacher.id
-    ) {
-      targetTeacherId = currentTeacher.id;
+    if (rawId && UUID_REGEX.test(rawId) && rawId !== principal.id) {
+      const targetScope = await assertTargetTeacherScopeAccess(principal, rawId);
+      if (!targetScope.authorized) {
+        return NextResponse.json({ error: targetScope.error }, { status: targetScope.status });
+      }
+      targetTeacherId = targetScope.targetTeacherId;
     }
 
     // 1. Desmarcar bandera en horario_config

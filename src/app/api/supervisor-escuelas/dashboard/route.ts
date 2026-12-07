@@ -1,35 +1,44 @@
-import { NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
-import { isAdmin } from '@/lib/admin-unified';
+import { NextRequest, NextResponse } from 'next/server';
 import { getZoneSupervisorDashboard } from '@/lib/zone-sync-service';
 import { logger } from '@/lib/logger';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 
 export const runtime = 'nodejs';
 
-export async function GET() {
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function GET(req?: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
+    const guard = await guardActivePrincipal();
+    if (!guard.ok) return guard.response;
+    const { principal } = guard;
 
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 404 });
-    }
-
-    const isUserAdmin = await isAdmin(session.user.email, teacher.role);
-    const isSupervisor = isUserAdmin || teacher.role === 'supervisor';
-
-    if (!isSupervisor) {
+    if (!principal.isAdmin && principal.role !== 'supervisor') {
       return NextResponse.json(
         { error: 'Acceso reservado a Supervisores Escolares y Administradores' },
         { status: 403 }
       );
     }
 
-    const dashboard = await getZoneSupervisorDashboard(teacher.id);
+    const requestedSupervisorId = req
+      ? new URL(req.url).searchParams.get('supervisorId')?.trim()
+      : null;
+
+    let targetSupervisorId = principal.id;
+    if (requestedSupervisorId && requestedSupervisorId !== principal.id) {
+      if (!principal.isAdmin) {
+        return NextResponse.json(
+          { error: 'No puedes consultar el tablero de otra supervisión escolar.' },
+          { status: 403 }
+        );
+      }
+      if (!UUID_REGEX.test(requestedSupervisorId)) {
+        return NextResponse.json({ error: 'supervisorId UUID inválido' }, { status: 400 });
+      }
+      targetSupervisorId = requestedSupervisorId;
+    }
+
+    const dashboard = await getZoneSupervisorDashboard(targetSupervisorId);
 
     return NextResponse.json(dashboard, { status: 200 });
   } catch (error) {

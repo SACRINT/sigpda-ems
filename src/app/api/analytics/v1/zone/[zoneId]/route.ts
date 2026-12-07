@@ -5,11 +5,12 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
-import { isAdmin } from '@/lib/admin-unified';
 import { getZoneAnalytics, getZoneTrendData } from '@/lib/analytics/aggregations';
 import { logger } from '@/lib/logger';
+import {
+  assertZoneScopeAccess,
+  guardActivePrincipal,
+} from '@/lib/security/tenant-authz';
 
 export const runtime = 'nodejs';
 
@@ -18,36 +19,25 @@ export async function GET(
   { params }: { params: Promise<{ zoneId: string }> }
 ) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 404 });
-    }
-
-    const isUserAdmin = await isAdmin(session.user.email, teacher.role);
-    const isSupervisor = isUserAdmin || teacher.role === 'supervisor';
-
-    if (!isSupervisor) {
-      return NextResponse.json(
-        { error: 'Acceso reservado a Supervisores Escolares y Administradores' },
-        { status: 403 }
-      );
-    }
+    const guard = await guardActivePrincipal();
+    if (!guard.ok) return guard.response;
+    const { principal } = guard;
 
     const { zoneId } = await params;
-    // Si zoneId es 'current', usar el ID del supervisor actual
-    const targetSupervisorId = zoneId === 'current' ? teacher.id : zoneId;
+
+    // C-3: Un supervisor solo puede consultar su propia zona ('current' o su propio ID).
+    // Cualquier otro `zoneId` retorna 403 salvo para administradores.
+    const zoneScope = assertZoneScopeAccess(principal, zoneId);
+    if (!zoneScope.authorized) {
+      return NextResponse.json({ error: zoneScope.error }, { status: zoneScope.status });
+    }
 
     const { searchParams } = new URL(request.url);
-    const days = parseInt(searchParams.get('days') || '30', 10);
+    const days = Math.min(365, Math.max(1, parseInt(searchParams.get('days') || '30', 10) || 30));
 
     const [zoneData, trends] = await Promise.all([
-      getZoneAnalytics(targetSupervisorId),
-      getZoneTrendData(targetSupervisorId, days),
+      getZoneAnalytics(zoneScope.targetSupervisorId),
+      getZoneTrendData(zoneScope.targetSupervisorId, days),
     ]);
 
     return NextResponse.json(

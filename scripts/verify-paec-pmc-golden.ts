@@ -33,6 +33,40 @@ import { auditPaecPlan, auditPmcProject, type PmcProjectLike } from '@/lib/qa/pa
 const GOLDEN_DIR = path.resolve(process.cwd(), 'tests/fixtures/paec-pmc-golden');
 const BASELINE_PATH = path.join(GOLDEN_DIR, 'baseline.golden.json');
 
+/**
+ * Reloj determinista de referencia (fecha de congelación del baseline en commit cc28fdfe).
+ * Evita falsas derivas de hash PDF cuando cambia la longitud del mes en español
+ * (ej. "24 de noviembre de 2026" vs "6 de diciembre de 2026"), que desplaza `/Length`,
+ * offsets `xref` y coordenadas centradas de jsPDF sin alterar ningún contenido real.
+ */
+export const GOLDEN_REFERENCE_DATE_ISO = '2026-11-24T20:57:43-06:00';
+
+async function withDeterministicGoldenClock<T>(fn: () => Promise<T>): Promise<T> {
+  const OriginalDate = globalThis.Date;
+  const fixedMs = new OriginalDate(GOLDEN_REFERENCE_DATE_ISO).getTime();
+
+  class DeterministicGoldenDate extends OriginalDate {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) {
+        super(fixedMs);
+      } else {
+        super(...(args as [number]));
+      }
+    }
+
+    static now(): number {
+      return fixedMs;
+    }
+  }
+
+  globalThis.Date = DeterministicGoldenDate as unknown as DateConstructor;
+  try {
+    return await fn();
+  } finally {
+    globalThis.Date = OriginalDate;
+  }
+}
+
 function sha256(value: unknown): string {
   return crypto.createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 }
@@ -134,71 +168,73 @@ export interface PaecPmcGoldenBaseline {
 }
 
 export async function computeCurrentPaecPmcGolden(): Promise<PaecPmcGoldenBaseline> {
-  // ── 1. PMC ──────────────────────────────────────────────────────────────────
-  const pmcSemantic = auditPmcProject(GOLDEN_PMC_PROJECT as unknown as PmcProjectLike, { strict: false });
-  const pmcAudit = calculateGlobalPmcScore(GOLDEN_PMC_PROJECT);
-  const [pmcDocxBuf, pmcMaestroBuf, pmcPdfBuf] = await Promise.all([
-    generatePmcDocx(GOLDEN_PMC_PROJECT as Parameters<typeof generatePmcDocx>[0]),
-    generatePmcDocxMaestro(GOLDEN_PMC_MAESTRO_PROJECT, GOLDEN_PMC_MAESTRO_OPTIONS),
-    generatePmcPDF(GOLDEN_PMC_PROJECT, {}),
-  ]);
+  return withDeterministicGoldenClock(async () => {
+    // ── 1. PMC ──────────────────────────────────────────────────────────────────
+    const pmcSemantic = auditPmcProject(GOLDEN_PMC_PROJECT as unknown as PmcProjectLike, { strict: false });
+    const pmcAudit = calculateGlobalPmcScore(GOLDEN_PMC_PROJECT);
+    const [pmcDocxBuf, pmcMaestroBuf, pmcPdfBuf] = await Promise.all([
+      generatePmcDocx(GOLDEN_PMC_PROJECT as Parameters<typeof generatePmcDocx>[0]),
+      generatePmcDocxMaestro(GOLDEN_PMC_MAESTRO_PROJECT, GOLDEN_PMC_MAESTRO_OPTIONS),
+      generatePmcPDF(GOLDEN_PMC_PROJECT, {}),
+    ]);
 
-  const [pmcDocxSnap, pmcMaestroSnap] = await Promise.all([
-    computeNormalizedDocxSnapshot(pmcDocxBuf),
-    computeNormalizedDocxSnapshot(pmcMaestroBuf),
-  ]);
-  const pmcPdfSnap = computeNormalizedPdfSnapshot(pmcPdfBuf);
+    const [pmcDocxSnap, pmcMaestroSnap] = await Promise.all([
+      computeNormalizedDocxSnapshot(pmcDocxBuf),
+      computeNormalizedDocxSnapshot(pmcMaestroBuf),
+    ]);
+    const pmcPdfSnap = computeNormalizedPdfSnapshot(pmcPdfBuf);
 
-  // ── 2. PAEC ─────────────────────────────────────────────────────────────────
-  const mapeoCatalog = (GOLDEN_PAEC_PROJECT.fase2Mapeo ?? []).map((m) => ({
-    uacName: m.uacName,
-    semester: Number(m.semester),
-    component: '',
-  }));
-  const paecQaA = auditPaecPlan(GOLDEN_PAEC_PROJECT.fase3PlanOperativoA ?? [], mapeoCatalog, {
-    parity: 1,
-    cicloEscolar: '2026-2027',
-    strict: true,
+    // ── 2. PAEC ─────────────────────────────────────────────────────────────────
+    const mapeoCatalog = (GOLDEN_PAEC_PROJECT.fase2Mapeo ?? []).map((m) => ({
+      uacName: m.uacName,
+      semester: Number(m.semester),
+      component: '',
+    }));
+    const paecQaA = auditPaecPlan(GOLDEN_PAEC_PROJECT.fase3PlanOperativoA ?? [], mapeoCatalog, {
+      parity: 1,
+      cicloEscolar: '2026-2027',
+      strict: true,
+    });
+    const paecQaB = auditPaecPlan(GOLDEN_PAEC_PROJECT.fase3PlanOperativoB ?? [], mapeoCatalog, {
+      parity: 0,
+      cicloEscolar: '2026-2027',
+      strict: true,
+    });
+    const paecAudit = calculateGlobalPaecScore(GOLDEN_PAEC_PROJECT);
+    const [paecDocxBuf, paecPdfBuf] = await Promise.all([
+      generatePaecDocx(GOLDEN_PAEC_PROJECT, 'Mtra. Elena Morales Castro'),
+      generatePaecPDF(GOLDEN_PAEC_PROJECT, 'Mtra. Elena Morales Castro', {}),
+    ]);
+
+    const paecDocxSnap = await computeNormalizedDocxSnapshot(paecDocxBuf);
+    const paecPdfSnap = computeNormalizedPdfSnapshot(paecPdfBuf);
+
+    return {
+      version: 1,
+      pmc: {
+        semanticQaPassed: pmcSemantic.passed,
+        semanticFails: pmcSemantic.fails,
+        semanticWarns: pmcSemantic.warns,
+        qualityGatePercentage: pmcAudit.percentage,
+        qualityGateStatus: pmcAudit.overallStatus,
+        criteriaSnapshot: pmcAudit.criteria.map((c) => ({ id: c.id, status: c.status, score: c.score })),
+        docx: pmcDocxSnap,
+        docxMaestro: pmcMaestroSnap,
+        pdf: pmcPdfSnap,
+      },
+      paec: {
+        semAPassed: paecQaA.passed,
+        semAFails: paecQaA.fails,
+        semBPassed: paecQaB.passed,
+        semBFails: paecQaB.fails,
+        qualityGateScore: paecAudit.score,
+        qualityGateStatus: paecAudit.estatus,
+        criteriaSnapshot: paecAudit.criterios.map((c) => ({ id: c.id, status: c.status, score: c.score })),
+        docx: paecDocxSnap,
+        pdf: paecPdfSnap,
+      },
+    };
   });
-  const paecQaB = auditPaecPlan(GOLDEN_PAEC_PROJECT.fase3PlanOperativoB ?? [], mapeoCatalog, {
-    parity: 0,
-    cicloEscolar: '2026-2027',
-    strict: true,
-  });
-  const paecAudit = calculateGlobalPaecScore(GOLDEN_PAEC_PROJECT);
-  const [paecDocxBuf, paecPdfBuf] = await Promise.all([
-    generatePaecDocx(GOLDEN_PAEC_PROJECT, 'Mtra. Elena Morales Castro'),
-    generatePaecPDF(GOLDEN_PAEC_PROJECT, 'Mtra. Elena Morales Castro', {}),
-  ]);
-
-  const paecDocxSnap = await computeNormalizedDocxSnapshot(paecDocxBuf);
-  const paecPdfSnap = computeNormalizedPdfSnapshot(paecPdfBuf);
-
-  return {
-    version: 1,
-    pmc: {
-      semanticQaPassed: pmcSemantic.passed,
-      semanticFails: pmcSemantic.fails,
-      semanticWarns: pmcSemantic.warns,
-      qualityGatePercentage: pmcAudit.percentage,
-      qualityGateStatus: pmcAudit.overallStatus,
-      criteriaSnapshot: pmcAudit.criteria.map((c) => ({ id: c.id, status: c.status, score: c.score })),
-      docx: pmcDocxSnap,
-      docxMaestro: pmcMaestroSnap,
-      pdf: pmcPdfSnap,
-    },
-    paec: {
-      semAPassed: paecQaA.passed,
-      semAFails: paecQaA.fails,
-      semBPassed: paecQaB.passed,
-      semBFails: paecQaB.fails,
-      qualityGateScore: paecAudit.score,
-      qualityGateStatus: paecAudit.estatus,
-      criteriaSnapshot: paecAudit.criterios.map((c) => ({ id: c.id, status: c.status, score: c.score })),
-      docx: paecDocxSnap,
-      pdf: paecPdfSnap,
-    },
-  };
 }
 
 export function diffGoldenSnapshots(expected: unknown, actual: unknown, prefix = ''): string[] {

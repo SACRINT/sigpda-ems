@@ -24,6 +24,12 @@ import {
 } from '@/lib/prompts/cartografia-prompts';
 import { buildCartografiaBaseContext } from '@/lib/cartografia-context-builder';
 import { logger } from '@/lib/logger';
+import { isFeatureEnabled } from '@/lib/platform/feature-flags';
+import {
+  cartografiaContextProvider,
+  CartografiaContextProviderError,
+  type CartografiaMomentoKey,
+} from '@/lib/cartografia/context-provider';
 
 export const runtime = 'nodejs';
 export const maxDuration = 180;
@@ -58,6 +64,43 @@ export async function POST(req: NextRequest, { params }: RouteCtx) {
         { error: `Momento "${momento}" no válido. Valores permitidos: 3, 4, 5, memoria.` },
         { status: 400 }
       );
+    }
+
+    if (isFeatureEnabled('CARTOGRAFIA_ORCHESTRATOR_V2')) {
+      try {
+        const orchResult =
+          momento === 'memoria'
+            ? await cartografiaContextProvider.generatePedagogicalMemory({
+                projectId: id,
+                teacherId: teacher.id,
+                teacher,
+              })
+            : await cartografiaContextProvider.generateMomento({
+                projectId: id,
+                teacherId: teacher.id,
+                teacher,
+                momento: momento as CartografiaMomentoKey,
+              });
+        await logActivity({
+          teacherEmail: teacher.email,
+          action: 'generate_cartografia_momento',
+          entityType: 'cartografia_momento',
+          entityId: `${id}:${momento}`,
+        });
+        return NextResponse.json({
+          success: true,
+          momento: orchResult.momento,
+          data: orchResult.data,
+        });
+      } catch (orchErr) {
+        if (orchErr instanceof CartografiaContextProviderError) {
+          return NextResponse.json(
+            { error: orchErr.message, ...(orchErr.details ?? {}) },
+            { status: orchErr.status }
+          );
+        }
+        throw orchErr;
+      }
     }
 
     const db = sql();

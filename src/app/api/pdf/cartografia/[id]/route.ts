@@ -9,6 +9,11 @@ import {
 } from '@/lib/cartografia-context-builder';
 import type { CartografiaZonaProject } from '@/types/cartografia';
 import { logger } from '@/lib/logger';
+import { isFeatureEnabled } from '@/lib/platform/feature-flags';
+import {
+  cartografiaContextProvider,
+  CartografiaContextProviderError,
+} from '@/lib/cartografia/context-provider';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -92,7 +97,26 @@ export async function GET(_req: NextRequest, { params }: RouteCtx) {
       );
     }
 
-    const buffer = await generateCartografiaPDF(cartografiaProject);
+    let buffer: Buffer;
+    if (isFeatureEnabled('CARTOGRAFIA_ORCHESTRATOR_V2')) {
+      try {
+        buffer = await cartografiaContextProvider.renderPDF(cartografiaProject, {
+          teacherId: teacher.id,
+          teacher,
+          enforceQualityGate: false,
+        });
+      } catch (orchErr) {
+        if (orchErr instanceof CartografiaContextProviderError) {
+          return NextResponse.json(
+            { error: orchErr.message, ...(orchErr.details ?? {}) },
+            { status: orchErr.status }
+          );
+        }
+        throw orchErr;
+      }
+    } else {
+      buffer = await generateCartografiaPDF(cartografiaProject);
+    }
 
     const zonaSanitized = (cartografiaProject.zonaNumero || '004').replace(/\s+/g, '_');
     const cicloSanitized = (cartografiaProject.cicloEscolar || '2026-2027').replace(/\s+/g, '_');

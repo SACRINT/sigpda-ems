@@ -29,6 +29,16 @@ CREATE TABLE IF NOT EXISTS subscription_subjects (
   UNIQUE(teacher_id, subscription_id, uac_name, semester)
 );
 
+-- Tabla de idempotencia de eventos Stripe Webhook (C-2 anti-replay)
+CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+  event_id            TEXT PRIMARY KEY,
+  event_type          TEXT NOT NULL,
+  processed_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_stripe_webhook_events_processed_at
+  ON stripe_webhook_events (processed_at DESC);
+
 -- Trigger to update updated_at
 DROP TRIGGER IF EXISTS subscriptions_updated_at ON subscriptions;
 CREATE TRIGGER subscriptions_updated_at

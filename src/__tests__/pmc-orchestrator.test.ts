@@ -37,7 +37,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
+import { getTeacherByEmail, sql } from '@/lib/db';
 import { generateWithRotation, resolveUserIsPremium } from '@/lib/ai-provider';
 import { ingestDocument } from '@/lib/document-ingestion';
 import { POST as handleF11Post } from '@/app/api/pmc/f11/route';
@@ -404,17 +404,88 @@ describe('PmcOrchestrator (Piloto Nivel 1 & Strangler Fig)', () => {
     expect(json.data.staffData[0].metas_individuales[0].categoria).toBe('Gestión y administración escolar');
   });
 
-  it('10. Métodos no implementados en orquestador PMC lanzan PmcOrchestratorError con HTTP 501', async () => {
-    await expect(pmcOrchestrator.generate()).rejects.toThrow(PmcOrchestratorError);
-    await expect(pmcOrchestrator.importPaec()).rejects.toThrow(PmcOrchestratorError);
-    await expect(pmcOrchestrator.renderDOCX()).rejects.toThrow(PmcOrchestratorError);
+  it('10. Contrato N1 completo en PmcOrchestrator: generate(), importPaec() y renderDOCX() ejecutan lógica real sin 501', async () => {
+    // 10a. Validación defensiva (400) cuando faltan parámetros obligatorios
+    await expect(pmcOrchestrator.generate('', 'normativa')).rejects.toMatchObject({
+      name: 'PmcOrchestratorError',
+      status: 400,
+    });
+    await expect(pmcOrchestrator.importPaec('')).rejects.toMatchObject({
+      name: 'PmcOrchestratorError',
+      status: 400,
+    });
+    await expect(pmcOrchestrator.renderDOCX('')).rejects.toMatchObject({
+      name: 'PmcOrchestratorError',
+      status: 400,
+    });
 
-    try {
-      await pmcOrchestrator.generate();
-    } catch (err) {
-      expect(err).toBeInstanceOf(PmcOrchestratorError);
-      expect((err as PmcOrchestratorError).status).toBe(501);
-    }
+    // 10b. generate('normativa') ejecuta flujo real de generación y persiste en BD
+    const mockDbFn = vi.fn()
+      .mockResolvedValueOnce([{ id: 'pmc-n1-1', teacher_id: mockTeacher.id, school_name: 'Bachillerato Héroes', current_step: 1 }])
+      .mockResolvedValueOnce([{ id: 'pmc-n1-1', teacher_id: mockTeacher.id, current_step: 2 }]);
+    vi.mocked(sql).mockReturnValue(mockDbFn as never);
+
+    const genRes = await pmcOrchestrator.generate('pmc-n1-1', 'normativa', {
+      teacherId: mockTeacher.id,
+    });
+    expect(genRes.success).toBe(true);
+    expect(genRes.projectId).toBe('pmc-n1-1');
+    expect(genRes.step).toBe('normativa');
+    expect(genRes.data).toBeDefined();
+
+    // 10c. importPaec() fusiona contexto comunitario + plantel vía paec-diagnostic-fusion
+    const mockPaecDb = vi.fn().mockResolvedValueOnce([
+      {
+        id: 'paec-n1-1',
+        teacher_id: mockTeacher.id,
+        project_name: 'Cuidado del Agua Comunitaria',
+        problem_statement: 'Escasez hídrica en la junta auxiliar',
+        school_context: { schoolName: 'Bachillerato Héroes', cct: '21EBH0200X', schoolZone: '004' },
+        community_context: {
+          context: 'Comunidad semiurbana en sierra norte',
+          location: 'Venustiano Carranza, Puebla',
+          problematics: 'Baja captación pluvial',
+        },
+      },
+    ]);
+    vi.mocked(sql).mockReturnValue(mockPaecDb as never);
+
+    const importRes = await pmcOrchestrator.importPaec('paec-n1-1', {
+      teacherId: mockTeacher.id,
+      existingDiagnostic: 'Diagnóstico base del plantel.',
+    });
+    expect(importRes.success).toBe(true);
+    expect(importRes.paecId).toBe('paec-n1-1');
+    expect(importRes.diagnosticParts.length).toBeGreaterThanOrEqual(3);
+    expect(importRes.mergedDiagnostic).toContain('Diagnóstico base del plantel.');
+    expect(importRes.mergedDiagnostic).toContain('--- Integrado desde PAEC ---');
+    expect(importRes.summary.isSuccess).toBe(true);
+
+    // 10d. importPaec() retorna 404 cuando el proyecto PAEC no existe
+    vi.mocked(sql).mockReturnValue(vi.fn().mockResolvedValueOnce([]) as never);
+    await expect(
+      pmcOrchestrator.importPaec('paec-inexistente', { teacherId: mockTeacher.id })
+    ).rejects.toMatchObject({ status: 404 });
+
+    // 10e. renderDOCX() genera un Buffer OOXML (.docx) real con cabecera ZIP PK
+    const docxBuffer = await pmcOrchestrator.renderDOCX(
+      {
+        id: 'pmc-n1-docx',
+        school_name: 'Bachillerato General Héroes de la Patria',
+        school_cct: '21EBH0200X',
+        school_zone: '004',
+        municipality: 'Venustiano Carranza',
+        locality: 'Venustiano Carranza',
+        director_name: 'Mtra. Elena Garro',
+        ciclo_escolar: '2026-2027',
+        diagnostico_comunidad: 'Contexto comunitario escolar con enfoque NEM.',
+        indicadores_academicos: { aprobacion_ant: 86, reprobacion_ant: 14, abandono_ant: 4, et_ant: 89 },
+      } as never,
+      { enforceSemanticQa: false }
+    );
+    expect(Buffer.isBuffer(docxBuffer)).toBe(true);
+    expect(docxBuffer.subarray(0, 2).toString()).toBe('PK');
+    expect(docxBuffer.byteLength).toBeGreaterThan(2000);
   });
 
   it('11. Mapea fallos de upstream de IA (503 UNAVAILABLE / All providers exhausted) a HTTP 503 en vez de 400 o 500', async () => {

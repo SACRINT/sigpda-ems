@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { parsePmcStatistics } from '../lib/pmc-statistics-parser';
+import { parsePmcStatisticsFromWorkbook } from '../lib/pmc-statistics-parser';
 import { buildPmcDiagnosticoPrompt } from '../lib/prompts/pmc-prompts';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import type { PmcProject } from '../types/pmc';
 
 describe('pmc-statistics-parser — Zona Mixta y Eficiencia Terminal Ausente (H-054)', () => {
-  it('no fabrica prioridad ALTA ni inyecta "undefined%" cuando el plantel objetivo carece de columna ET', () => {
+  it('no fabrica prioridad ALTA ni inyecta "undefined%" cuando el plantel objetivo carece de columna ET', async () => {
     // Fila 1: encabezados con Matrícula, Abandono, Reprobación pero SIN Eficiencia Terminal para el plantel objetivo
     // Se simula matriz donde Plantel A no tiene ET o viene vacía, pero Plantel B tiene 85%
     const wsData = [
@@ -14,14 +14,18 @@ describe('pmc-statistics-parser — Zona Mixta y Eficiencia Terminal Ausente (H-
       ['BACHILLERATO GENERAL PLANTEL B', '21EBH0002B', 150, 2.0, 3.5, 85.0], // Con ET
     ];
 
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.aoa_to_sheet(wsData);
-    XLSX.utils.book_append_sheet(wb, ws, 'ESTADISTICA');
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('ESTADISTICA');
+    for (const row of wsData) {
+      ws.addRow(row);
+    }
+    const rawBuffer = await wb.xlsx.writeBuffer();
+    const buffer = Buffer.from(rawBuffer as ArrayBuffer);
 
-    const result = parsePmcStatistics(buffer, {
+    const result = await parsePmcStatisticsFromWorkbook(buffer, {
       targetCct: '21EBH0001A',
       zonaNumero: '004',
+      filename: 'estadistica.xlsx',
     });
 
     expect(result.success).toBe(true);

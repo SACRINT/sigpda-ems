@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { DIRECTIVO_ROLES, guardRole } from '@/lib/rbac';
 import { getZoneContextForSchool } from '@/lib/zone-sync-service';
 import { logger } from '@/lib/logger';
+import { isFeatureEnabled } from '@/lib/platform/feature-flags';
+import { cartografiaContextProvider } from '@/lib/cartografia/context-provider';
 
 export const runtime = 'nodejs';
 
@@ -21,7 +23,9 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const zoneContext = await getZoneContextForSchool(cct);
+    const zoneContext = isFeatureEnabled('CARTOGRAFIA_ORCHESTRATOR_V2')
+      ? await cartografiaContextProvider.exportContextForPmc(cct)
+      : await getZoneContextForSchool(cct);
 
     if (!zoneContext.found) {
       return NextResponse.json({

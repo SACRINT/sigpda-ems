@@ -27,6 +27,10 @@ export default async function ConfigurarPerfilPage({
   const schoolZone = await getTeacherSchoolZone(teacher.id);
   const platformName = await getPlatformName();
 
+  const rawCctVerified = (teacher as { cct_verified?: boolean | null }).cct_verified;
+  const isCctVerified =
+    rawCctVerified === false ? false : Boolean(teacher.school_locked || (rawCctVerified === true && teacher.cct));
+
   return (
     <ConfigurarPerfilClient
       locale={locale}
@@ -34,6 +38,9 @@ export default async function ConfigurarPerfilPage({
       teacherName={session.user.name || session.user.email}
       teacherEmail={session.user.email}
       editMode={Boolean(teacher.profile_completed)}
+      currentRole={(teacher.role as string) || 'docente'}
+      schoolLocked={Boolean(teacher.school_locked)}
+      cctVerified={isCctVerified}
       currentData={{
         schoolName: (teacher.school_name as string) || '',
         municipality: (teacher.municipality as string) || '',
