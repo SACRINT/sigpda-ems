@@ -173,6 +173,8 @@ function buildJudgePrompts(plan: SessionPlan, uacName: string): {
     '3. independenciaAplicacionResuelta (0-20): resuelve un caso situado/comunitario DISTINTO al ejemploResuelto, con 3 pasos concretos, resultado y verificación.',
     '4. calidadPracticaYPrivacidad (0-20): las 2 prácticas son resolvibles con datos claros y pistas que orientan sin revelar la respuesta final.',
     '5. vozEstudianteYCeroRelleno (0-20): voz directa en "tú" al estudiante, cero instrucciones dirigidas al docente, cero clichés vacíos.',
+    'El campo "score" DEBE ser exactamente la suma de las 5 dimensiones (0-100); si la suma no coincide, corrige las dimensiones o el score antes de responder.',
+    'Una sesión que cumple todos los criterios de una dimensión debe recibir al menos 15/20 en esa dimensión; no inventes penalizaciones fuera de la rúbrica.',
   ].join('\n');
 
   const sanitizedForJudge = {

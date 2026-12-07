@@ -141,6 +141,16 @@ describe('Prompts V2 — adaptadores y contrato canónico', () => {
     expect(instructions).toContain('PROHIBIDO escribir "raiz(...)"');
     expect(instructions).toContain('"Paso 1:"');
     expect(instructions).toContain('PROHIBIDO remitir a otro ejercicio');
+    expect(instructions).toContain('una suma, resta o regla de tres aislada NO es suficiente');
+    expect(instructions).toContain('modelar ese fenómeno central');
+    expect(instructions).toContain('NO un mapa conceptual, folleto, reflexión genérica o lista');
+    expect(instructions).toContain('PROHIBIDO "portafolio de evidencias"');
+    expect(instructions).toContain('sin saltos lógicos');
+    expect(instructions).toContain('escala de datos comparable');
+    expect(instructions).toContain('PROHIBIDO reutilizar la misma secuencia de cálculo');
+    expect(instructions).toContain('unidades de estrés');
+    expect(instructions).toContain('expediente de bloque');
+    expect(instructions).toContain('Toda métrica o unidad debe estar definida operacionalmente');
 
     const example = JSON.parse(
       buildCanonicalSessionPlanJsonExample(adapter, 4)

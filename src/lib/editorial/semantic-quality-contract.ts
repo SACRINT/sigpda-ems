@@ -75,10 +75,10 @@ export interface DeterministicSemanticQualityResult {
   metrics: DeterministicSemanticQualityMetrics;
 }
 
-const EMPTY_APPLICATION_CLICHE_RE =
+export const EMPTY_APPLICATION_CLICHE_RE =
   /^\s*(?:reflexiona\s+con\s+tus\s+compa|comparte\s+en\s+plenaria|comenta\s+con\s+tu\s+grupo)/i;
 
-const WORKED_EXAMPLE_CLOSURE_RE =
+export const WORKED_EXAMPLE_CLOSURE_RE =
   /(?:paso\s*4\s*[:.\-–]?\s*(?:conclusi[oó]n|resultado|verificaci[oó]n|cierre)|conclusi[oó]n\s*:|resultado\s+final\s*:|verificaci[oó]n\s+final\s*:)/i;
 
 function safeStr(value: unknown): string {

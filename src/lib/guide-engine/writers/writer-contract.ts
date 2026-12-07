@@ -115,6 +115,11 @@ export interface WriterInput {
    */
   surgicalSessionTerms?: Map<number, string[]>;
   /**
+   * Directivas de reparación semántica por sesión (sessionNumber -> corrección exacta).
+   * Regenera solo esas sesiones y conserva intactas la narrativa y las demás sesiones.
+   */
+  surgicalSessionDirectives?: Map<number, string>;
+  /**
    * Bloque de contexto institucional SEP (Capa de Conocimiento). Solo dominios
    * metodológico/curricular; se inyecta como referencia, nunca como instrucción.
    * Vacío/undefined cuando `KNOWLEDGE_LAYER_ENABLED=false`.

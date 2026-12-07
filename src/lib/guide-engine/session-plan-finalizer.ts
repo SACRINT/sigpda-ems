@@ -40,9 +40,12 @@ export class SessionFinalizationDeficitError extends Error {
   }) {
     const shortfallWords = Math.max(0, params.targetMinWords - params.totalWords);
     const sessionsWithoutAplicacionResuelta = params.sessionsWithoutAplicacionResuelta ?? [];
-    const details: string[] = [
-      `[BlockIntegrity][SessionPlanFinalizer] Bloque por debajo del mínimo tras cierre editorial (${params.totalWords}/${params.targetMinWords} palabras; déficit: ${shortfallWords}).`,
-    ];
+    const details: string[] = [];
+    if (params.totalWords < params.targetMinWords) {
+      details.push(
+        `[BlockIntegrity][SessionPlanFinalizer] Bloque por debajo del mínimo tras cierre editorial (${params.totalWords}/${params.targetMinWords} palabras; déficit: ${shortfallWords}).`
+      );
+    }
     if (params.underTargetMissions.length > 0) {
       details.push(`Misiones deficientes: ${params.underTargetMissions.join(', ')}.`);
     }
@@ -54,7 +57,13 @@ export class SessionFinalizationDeficitError extends Error {
         `Sesiones v3 sin aplicacionResuelta válida: ${sessionsWithoutAplicacionResuelta.join(', ')}.`
       );
     }
-    super(details.join(' '));
+    const message =
+      params.totalWords < params.targetMinWords
+        ? details.join(' ')
+        : details.length > 0
+          ? `[BlockIntegrity][SessionPlanFinalizer] Fallo de contrato editorial (${params.totalWords}/${params.targetMinWords} palabras): ${details.join(' ')}`
+          : `[BlockIntegrity][SessionPlanFinalizer] Fallo en cierre editorial (${params.totalWords}/${params.targetMinWords} palabras).`;
+    super(message);
     this.name = 'SessionFinalizationDeficitError';
     this.totalWords = params.totalWords;
     this.targetMinWords = params.targetMinWords;
@@ -125,6 +134,7 @@ function finalizePlanText(plan: SessionPlan): number {
     },
     (next) => !(wc(plan.contenido) >= 300 && wc(next) < 300)
   );
+  const hadValidAplicacionResuelta = !hasInvalidAplicacionResuelta(plan);
   repairField(
     plan.ejemploResuelto,
     (next) => {
@@ -133,32 +143,64 @@ function finalizePlanText(plan: SessionPlan): number {
     (next) =>
       !(wc(plan.ejemploResuelto) >= 220 && wc(next) < 220) &&
       (!hasCompleteWorkedExampleClosure(plan.ejemploResuelto || '') ||
-        hasCompleteWorkedExampleClosure(next))
+        hasCompleteWorkedExampleClosure(next)) &&
+      (!hadValidAplicacionResuelta || !hasInvalidAplicacionResuelta({ ...plan, ejemploResuelto: next }))
   );
+  const tryApplyAplicacionResuelta = (
+    buildNext: (
+      current: NonNullable<SessionPlan['aplicacionResuelta']>
+    ) => NonNullable<SessionPlan['aplicacionResuelta']> | null
+  ) => {
+    const currentAr = plan.aplicacionResuelta;
+    if (!currentAr) return;
+    const nextAr = buildNext(currentAr);
+    if (!nextAr) return;
+    if (hasInvalidAplicacionResuelta({ ...plan, aplicacionResuelta: nextAr })) {
+      return;
+    }
+    plan.aplicacionResuelta = nextAr;
+    repaired++;
+  };
   if (plan.aplicacionResuelta) {
-    repairField(plan.aplicacionResuelta.planteamiento, (next) => {
-      if (plan.aplicacionResuelta) plan.aplicacionResuelta.planteamiento = next;
-    });
-    if (Array.isArray(plan.aplicacionResuelta.pasos)) {
-      plan.aplicacionResuelta.pasos = plan.aplicacionResuelta.pasos.map((step) => {
-        const res = repairText(step);
-        if (res.repaired) repaired++;
-        return res.value;
+    for (const key of ['planteamiento', 'resultado', 'verificacion'] as const) {
+      tryApplyAplicacionResuelta((currentAr) => {
+        const res = repairText(currentAr[key]);
+        if (!res.repaired) return null;
+        return { ...currentAr, [key]: res.value };
       });
     }
-    repairField(plan.aplicacionResuelta.resultado, (next) => {
-      if (plan.aplicacionResuelta) plan.aplicacionResuelta.resultado = next;
-    });
-    repairField(plan.aplicacionResuelta.verificacion, (next) => {
-      if (plan.aplicacionResuelta) plan.aplicacionResuelta.verificacion = next;
-    });
+    if (Array.isArray(plan.aplicacionResuelta.pasos)) {
+      for (let i = 0; i < plan.aplicacionResuelta.pasos.length; i++) {
+        tryApplyAplicacionResuelta((currentAr) => {
+          const res = repairText(currentAr.pasos[i]);
+          if (!res.repaired) return null;
+          const nextPasos = [...currentAr.pasos];
+          nextPasos[i] = res.value;
+          return { ...currentAr, pasos: nextPasos };
+        });
+      }
+    }
   }
-  repairField(plan.aplicacion, (next) => {
-    plan.aplicacion = next;
-  });
-  repairField(plan.productoIntegrador, (next) => {
-    plan.productoIntegrador = next;
-  });
+  repairField(
+    plan.aplicacion,
+    (next) => {
+      plan.aplicacion = next;
+    },
+    (next) => {
+      const minAplicacionWords = SESSION_PLAN_WORD_CONTRACT.fields.aplicacion.min;
+      return !(wc(plan.aplicacion) >= minAplicacionWords && wc(next) < minAplicacionWords);
+    }
+  );
+  repairField(
+    plan.productoIntegrador,
+    (next) => {
+      plan.productoIntegrador = next;
+    },
+    (next) => {
+      const minProductoWords = SESSION_PLAN_WORD_CONTRACT.fields.productoIntegrador.min;
+      return !(wc(plan.productoIntegrador) >= minProductoWords && wc(next) < minProductoWords);
+    }
+  );
 
   for (const item of plan.practica ?? []) {
     repairField(
@@ -166,9 +208,14 @@ function finalizePlanText(plan: SessionPlan): number {
       (next) => {
         item.enunciado = next;
       },
-      (next) =>
-        !(wc(item.enunciado) >= 28 && wc(next) < 28) &&
-        (!hasExplicitPracticeTask(item.enunciado || '') || hasExplicitPracticeTask(next))
+      (next) => {
+        const minPracticeWords =
+          SESSION_PLAN_WORD_CONTRACT.fields.practicaEnunciadoPerItem.min;
+        return (
+          !(wc(item.enunciado) >= minPracticeWords && wc(next) < minPracticeWords) &&
+          (!hasExplicitPracticeTask(item.enunciado || '') || hasExplicitPracticeTask(next))
+        );
+      }
     );
     repairField(item.pista, (next) => {
       item.pista = next;

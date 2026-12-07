@@ -140,6 +140,8 @@ export interface OrchestratorOptions {
   previousPartialNarratives?: Partial<Record<WriterOutput['type'], string>>;
   /** Directivas correctivas por redactor tras evicción (p. ej. términos ajenos o placeholders). */
   retryDirectivesByWriter?: Partial<Record<WriterOutput['type'], string>>;
+  /** Reparación semántica quirúrgica: regenera solo las sesiones indicadas por redactor. */
+  surgicalSessionDirectivesByWriter?: Partial<Record<WriterOutput['type'], Map<number, string>>>;
   /** Persiste el avance tras cada redactor, reintento o expansión. */
   onCheckpoint?: (writerOutputs: WriterOutput[]) => void | Promise<void>;
   /** Persiste el avance incremental por paquete de sesiones dentro de un redactor. */
@@ -457,6 +459,10 @@ export async function generateBlockWorkTextbook(
     targetWords: effectiveMissionBudgets[writerType].targetWords,
     requiredTerms,
     alignmentDirective: options.retryDirectivesByWriter?.[writerType],
+    previousOutput: options.surgicalSessionDirectivesByWriter?.[writerType]
+      ? writerOutputs.find((output) => output.type === writerType)
+      : undefined,
+    surgicalSessionDirectives: options.surgicalSessionDirectivesByWriter?.[writerType],
     cachedSessionPlans: options.previousPartialSessionPlans?.[writerType],
     onPartialSessionPlans: options.onPartialSessionPlansCheckpoint
       ? (plans) => options.onPartialSessionPlansCheckpoint!(writerType, plans)
@@ -488,10 +494,19 @@ export async function generateBlockWorkTextbook(
     },
   ];
 
+  const surgicalWriterTypes = new Set(
+    Object.entries(options.surgicalSessionDirectivesByWriter ?? {})
+      .filter(([, directives]) => directives && directives.size > 0)
+      .map(([type]) => type)
+  );
   const expandOnly = options.expandOnly === true && writerOutputs.length >= 4;
   const pendingWriterTasks = expandOnly
     ? []
-    : writerTasks.filter((task) => !writerOutputs.some((output) => output.type === task.type));
+    : writerTasks.filter(
+        (task) =>
+          surgicalWriterTypes.has(task.type) ||
+          !writerOutputs.some((output) => output.type === task.type)
+      );
 
   const WRITER_PROGRESS_STEPS = [35, 45, 55, 65] as const;
   const remainingTimeMs = MAX_ORCHESTRATOR_BUDGET_MS - (Date.now() - startTime);
@@ -1249,6 +1264,13 @@ async function runWriterSafely(
     return await fn();
   } catch (err: unknown) {
     logger.error(`[runWriterSafely] Falló el redactor ${type}:`, err);
+    if (err && typeof err === 'object') {
+      try {
+        (err as { writerType?: typeof type }).writerType = type;
+      } catch {
+        /* el error no es extensible; se conserva el original */
+      }
+    }
     throw err;
   }
 }
