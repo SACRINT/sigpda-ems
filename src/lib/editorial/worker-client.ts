@@ -63,6 +63,8 @@ export interface EditorialWorkerCapabilities {
   memoryLimitMb: number | null;
   typstVersion: string | null;
   compileTimeoutMs: number | null;
+  /** True solo cuando el worker anuncia soporte explícito de `chunkRender` en /health (anti deploy-skew). */
+  supportsChunkRender: boolean;
 }
 
 export interface TypstSourceCompileOptions extends WorkerCompileOptions {
@@ -284,6 +286,7 @@ export async function fetchEditorialWorkerCapabilities(
     memoryLimitMb: null,
     typstVersion: null,
     compileTimeoutMs: null,
+    supportsChunkRender: false,
   };
   const workerUrl = process.env.EDITORIAL_WORKER_URL;
   if (!workerUrl || workerUrl.trim().length === 0) {
@@ -300,6 +303,8 @@ export async function fetchEditorialWorkerCapabilities(
       memoryLimitMb?: unknown;
       typstVersion?: unknown;
       compileTimeoutMs?: unknown;
+      supportsChunkRender?: unknown;
+      capabilities?: { chunkRender?: unknown };
     };
     return {
       templateVersion:
@@ -318,6 +323,8 @@ export async function fetchEditorialWorkerCapabilities(
         typeof data.compileTimeoutMs === 'number' && Number.isFinite(data.compileTimeoutMs) && data.compileTimeoutMs > 0
           ? Math.round(data.compileTimeoutMs)
           : null,
+      supportsChunkRender:
+        data.supportsChunkRender === true || data.capabilities?.chunkRender === true,
     };
   } catch {
     return empty;

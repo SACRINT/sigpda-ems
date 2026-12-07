@@ -406,7 +406,7 @@ export async function compileUnifiedEditorialPdf(
       sesiones: enrichedSessions,
     });
 
-    // Anclar content_hash a la versión real de plantilla en Render y leer RAM real del worker en una sola llamada /health
+    // Anclar content_hash a la versión real de plantilla en Render y leer RAM/capacidades en una sola llamada /health
     const workerCapabilities: EditorialWorkerCapabilities =
       typeof workerClient.fetchEditorialWorkerCapabilities === 'function'
         ? await workerClient.fetchEditorialWorkerCapabilities()
@@ -415,6 +415,7 @@ export async function compileUnifiedEditorialPdf(
             memoryLimitMb: null,
             typstVersion: null,
             compileTimeoutMs: null,
+            supportsChunkRender: false,
           };
     const templateVersion = workerCapabilities.templateVersion ?? resolveEditorialTemplateVersion();
     const effectiveTimeoutMs = params.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS;
@@ -427,7 +428,18 @@ export async function compileUnifiedEditorialPdf(
       sessionCount: chapter.sesiones.length,
       workerMemoryLimitMb: workerCapabilities.memoryLimitMb,
       isRemoteWorker: hasRemoteWorker,
+      workerSupportsChunkRender: workerCapabilities.supportsChunkRender,
     });
+    if (compileModeResolution.reason === 'worker_missing_chunk_render_capability') {
+      logger.warn(
+        '[unified-editorial-compiler] Worker remoto aún no anuncia supportsChunkRender en /health (posible deploy skew); usando single-pass para evitar corrupción de paginación/portada:',
+        {
+          planningId: params.planningId,
+          scopeKey: scopeLabel,
+          templateVersion,
+        },
+      );
+    }
     const scopeKey = scopeLabel;
     const contentHash = crypto
       .createHash('sha256')
@@ -550,7 +562,9 @@ export async function compileUnifiedEditorialPdf(
     //   y une los PDFs preservando paginación corrida y Producer=Typst.
     // - Cuando el hosting tiene >= 1200 MB RAM (ej. VPS 4 GB, Fly 2 GB, Render Standard 2 GB),
     //   conmuta automáticamente a compilación de una sola pasada (`single`).
-    const verifyRenderedQueries = params.requiredContract === 'v3';
+    // Garantía no-tautológica v3: cuando el alcance es v3 o el llamador exige ?contract=v3,
+    // el worker DEBE certificar conteos reales con UNA consulta combinada Typst por compilación/chunk.
+    const verifyRenderedQueries = params.requiredContract === 'v3' || scopeIsV3;
     let workerResponse: WorkerCompileResponse;
     let chunkCount = 1;
 
@@ -558,6 +572,7 @@ export async function compileUnifiedEditorialPdf(
       const chunkRanges = computeChunkSessionRanges(
         chapter,
         compileModeResolution.maxSessionsPerChunk,
+        { splitOnBlockBoundariesWhenSmall: compileModeResolution.setting === 'chunked' },
       );
       chunkCount = chunkRanges.length;
       const chunkBuffers: Buffer[] = [];
@@ -569,6 +584,8 @@ export async function compileUnifiedEditorialPdf(
       let totalRenderedSessions = 0;
       let totalRenderedProductos = 0;
       let totalRenderedAplicaciones = 0;
+      let allChunksTypstVerified = true;
+      let anyChunkDeterministic = false;
       let lastBinaryVersion = 'typst 0.15.1';
       let lastSource: 'remote_worker' | 'local_fallback' = 'remote_worker';
 
@@ -627,6 +644,12 @@ export async function compileUnifiedEditorialPdf(
         if (typeof chunkRes.renderedAplicacionResueltaCount === 'number') {
           totalRenderedAplicaciones += chunkRes.renderedAplicacionResueltaCount;
         }
+        if (chunkRes.countsSource === 'deterministic_input') {
+          anyChunkDeterministic = true;
+          allChunksTypstVerified = false;
+        } else if (chunkRes.countsSource !== 'typst_query') {
+          allChunksTypstVerified = false;
+        }
         if (
           typeof chunkRes.typstPeakMemoryMb === 'number' &&
           Number.isFinite(chunkRes.typstPeakMemoryMb)
@@ -655,6 +678,11 @@ export async function compileUnifiedEditorialPdf(
         renderedSessionCount: totalRenderedSessions,
         renderedProductoIntegradorCount: totalRenderedProductos,
         renderedAplicacionResueltaCount: totalRenderedAplicaciones,
+        ...(allChunksTypstVerified
+          ? { countsSource: 'typst_query' as const }
+          : anyChunkDeterministic
+            ? { countsSource: 'deterministic_input' as const }
+            : {}),
         binaryVersion: lastBinaryVersion,
         pdfBuffer: merged.pdfBuffer,
         source: lastSource,
@@ -677,23 +705,27 @@ export async function compileUnifiedEditorialPdf(
     }
 
     // PR 4.7.3 (P1 fail-closed): en libros v3, el worker DEBE certificar el conteo real
-    // de bloques "Caso Aplicado Resuelto" renderizados; jamás aceptar 0, undefined o parcial.
+    // de bloques "Caso Aplicado Resuelto" renderizados vía verificación Typst (jamás tautológica ni 0/parcial).
     if (scopeIsV3) {
       const expectedAplicacionResueltaCount = Math.max(
         1,
         chapter.sesiones.filter((s) => Boolean(s.aplicacionResuelta)).length,
       );
       const renderedAplicacionResueltaCount = workerResponse.renderedAplicacionResueltaCount;
+      const tautologicalDeterministicCounts =
+        verifyRenderedQueries && workerResponse.countsSource === 'deterministic_input';
       if (
+        tautologicalDeterministicCounts ||
         typeof renderedAplicacionResueltaCount !== 'number' ||
         !Number.isFinite(renderedAplicacionResueltaCount) ||
         renderedAplicacionResueltaCount <= 0 ||
         renderedAplicacionResueltaCount < expectedAplicacionResueltaCount
       ) {
-        const reason =
-          `Render editorial v3 sin bloque Caso Aplicado Resuelto completo: ` +
-          `renderedAplicacionResueltaCount=${String(renderedAplicacionResueltaCount)} ` +
-          `(esperado >= ${expectedAplicacionResueltaCount})`;
+        const reason = tautologicalDeterministicCounts
+          ? 'Render editorial v3 rechazado: el worker devolvió conteos deterministas sin verificación Typst real (countsSource=deterministic_input)'
+          : `Render editorial v3 sin bloque Caso Aplicado Resuelto completo: ` +
+            `renderedAplicacionResueltaCount=${String(renderedAplicacionResueltaCount)} ` +
+            `(esperado >= ${expectedAplicacionResueltaCount})`;
         logger.error('[unified-editorial-compiler] ' + reason, {
           planningId: params.planningId,
           blockIndex: params.blockIndex,

@@ -32,7 +32,8 @@ function hashTypDir(dir, files) {
   const hash = crypto.createHash('sha256');
   for (const rel of files) {
     hash.update(rel);
-    hash.update(fs.readFileSync(path.join(dir, rel)));
+    const normalized = fs.readFileSync(path.join(dir, rel), 'utf8').replace(/\r\n/g, '\n');
+    hash.update(normalized, 'utf8');
   }
   return hash.digest('hex');
 }

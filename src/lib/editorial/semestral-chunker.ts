@@ -72,6 +72,12 @@ export function resolveSemestralCompileMode(params: {
   sessionCount: number;
   workerMemoryLimitMb: number | null;
   isRemoteWorker: boolean;
+  /**
+   * Indica si el worker remoto anunció soporte de `chunkRender` en `/health`.
+   * Cuando es `false` en un worker remoto (deploy skew con worker viejo), jamás envía
+   * chunks para evitar portadas/numeración corrupta y cae a `single`.
+   */
+  workerSupportsChunkRender?: boolean;
   localTotalMemoryMb?: number;
   env?: Record<string, string | undefined>;
 }): SemestralCompileModeResolution {
@@ -94,17 +100,30 @@ export function resolveSemestralCompileMode(params: {
     ? params.workerMemoryLimitMb
     : (params.localTotalMemoryMb ?? Math.round(os.totalmem() / (1024 * 1024)));
 
-  if (params.isSingleBlock || params.sessionCount <= maxSessionsPerChunk) {
+  if (params.isSingleBlock) {
     return {
       mode: 'single',
       setting,
-      reason: params.isSingleBlock ? 'single_block_scope' : 'within_single_chunk_threshold',
+      reason: 'single_block_scope',
       maxSessionsPerChunk,
       minSinglePassRamMb,
       effectiveMemoryLimitMb,
     };
   }
 
+  // Protección anti deploy-skew: jamás enviar chunkRender a un worker remoto viejo sin esa capacidad
+  if (params.isRemoteWorker && params.workerSupportsChunkRender === false) {
+    return {
+      mode: 'single',
+      setting,
+      reason: 'worker_missing_chunk_render_capability',
+      maxSessionsPerChunk,
+      minSinglePassRamMb,
+      effectiveMemoryLimitMb,
+    };
+  }
+
+  // Overrides explícitos respetados estrictamente (incluso con <= 24 sesiones si se fuerza `chunked`)
   if (setting === 'single') {
     return {
       mode: 'single',
@@ -121,6 +140,17 @@ export function resolveSemestralCompileMode(params: {
       mode: 'chunked',
       setting,
       reason: 'env_forced_chunked',
+      maxSessionsPerChunk,
+      minSinglePassRamMb,
+      effectiveMemoryLimitMb,
+    };
+  }
+
+  if (params.sessionCount <= maxSessionsPerChunk) {
+    return {
+      mode: 'single',
+      setting,
+      reason: 'within_single_chunk_threshold',
       maxSessionsPerChunk,
       minSinglePassRamMb,
       effectiveMemoryLimitMb,
@@ -160,11 +190,14 @@ export function resolveSemestralCompileMode(params: {
 export function computeChunkSessionRanges(
   chapter: StudentChapter,
   maxSessionsPerChunk = EDITORIAL_SEMESTRAL_DEFAULT_CHUNK_SIZE,
+  options: { splitOnBlockBoundariesWhenSmall?: boolean } = {},
 ): ChunkSessionRange[] {
   const total = chapter.sesiones.length;
   const safeMax = Math.max(1, Math.floor(maxSessionsPerChunk));
   if (total === 0) return [];
-  if (total <= safeMax) return [{ startIndex: 0, endIndex: total }];
+  if (total <= safeMax && !options.splitOnBlockBoundariesWhenSmall) {
+    return [{ startIndex: 0, endIndex: total }];
+  }
 
   const sessionNumberToIndex = new Map<number, number>();
   chapter.sesiones.forEach((s, idx) => {

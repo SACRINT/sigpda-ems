@@ -207,6 +207,20 @@ function readContainerMemoryLimitMb(options = {}) {
   const maxReasonableBytes = Math.min(1024 * 1024 * 1024 * 1024, Math.ceil(hostTotalBytes * 1.1));
 
   const cgroupPaths = ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes'];
+  try {
+    const procCgroup = String(readFile('/proc/self/cgroup', 'utf8'));
+    for (const line of procCgroup.split(/\r?\n/)) {
+      const m = /^0::(.+)$/.exec(line.trim());
+      if (m && m[1] && m[1] !== '/') {
+        const nested = path.posix.join('/sys/fs/cgroup', m[1], 'memory.max');
+        if (!cgroupPaths.includes(nested)) {
+          cgroupPaths.unshift(nested);
+        }
+      }
+    }
+  } catch {
+    // /proc/self/cgroup no disponible en esta plataforma
+  }
   for (const cgPath of cgroupPaths) {
     try {
       const raw = String(readFile(cgPath, 'utf8')).trim();
@@ -386,7 +400,8 @@ function getTemplateVersion() {
     const hash = crypto.createHash('sha256');
     for (const rel of typFiles) {
       hash.update(rel);
-      hash.update(fs.readFileSync(path.join(tplDir, rel)));
+      const normalized = fs.readFileSync(path.join(tplDir, rel), 'utf8').replace(/\r\n/g, '\n');
+      hash.update(normalized, 'utf8');
     }
     cachedTemplateVersion = `tpl:${hash.digest('hex').slice(0, 16)}`;
   } catch {
@@ -701,6 +716,11 @@ function handleRequest(req, res) {
         service: 'sigpda-editorial-worker',
         typstVersion,
         templateVersion: getTemplateVersion(),
+        supportsChunkRender: true,
+        capabilities: {
+          chunkRender: true,
+          combinedQueryVerify: true,
+        },
         memoryLimitMb: readContainerMemoryLimitMb(),
         compileTimeoutMs: resolveEffectiveCompileTimeoutMs(
           process.env.EDITORIAL_COMPILE_TIMEOUT_MS,

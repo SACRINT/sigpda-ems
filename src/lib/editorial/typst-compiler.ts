@@ -368,6 +368,7 @@ export async function compileStudentChapter(
       const fontsDir = path.join(/*turbopackIgnore: true*/ repoRoot, 'worker-editorial', 'fonts');
       const fontArgs = fs.existsSync(fontsDir) ? ['--font-path', fontsDir] : [];
       let queryItems: Array<{ label?: string }> | null = null;
+      let lastQueryErr: unknown = null;
       try {
         const { stdout: evalOut } = await execFileAsync(
           binary,
@@ -376,24 +377,37 @@ export async function compileStudentChapter(
         );
         const parsed = JSON.parse(evalOut);
         if (Array.isArray(parsed)) queryItems = parsed;
-      } catch {
-        const { stdout: queryOut } = await execFileAsync(
-          binary,
-          ['query', '--root', effectiveRootDir, ...fontArgs, typPath, selectorExpr],
-          { maxBuffer: 20 * 1024 * 1024 },
+      } catch (evalErr) {
+        lastQueryErr = evalErr;
+      }
+      if (queryItems === null) {
+        try {
+          const { stdout: queryOut } = await execFileAsync(
+            binary,
+            ['query', '--root', effectiveRootDir, ...fontArgs, typPath, selectorExpr],
+            { maxBuffer: 20 * 1024 * 1024 },
+          );
+          const parsed = JSON.parse(queryOut);
+          if (Array.isArray(parsed)) queryItems = parsed;
+        } catch (queryErr) {
+          lastQueryErr = queryErr;
+        }
+      }
+      // Fail-closed: cuando se solicita verificación explícita, JAMÁS caer silenciosamente a determinista
+      if (!Array.isArray(queryItems)) {
+        throw new Error(
+          `Verificación Typst query local falló (fail-closed): ${
+            lastQueryErr instanceof Error ? lastQueryErr.message : String(lastQueryErr || 'respuesta inválida')
+          }`,
         );
-        const parsed = JSON.parse(queryOut);
-        if (Array.isArray(parsed)) queryItems = parsed;
       }
-      if (Array.isArray(queryItems)) {
-        renderedSessionCount = queryItems.filter((i) => i?.label === '<rendered-session>').length;
-        renderedProductoIntegradorCount = queryItems.filter(
-          (i) => i?.label === '<rendered-producto-integrador>',
-        ).length;
-        renderedAplicacionResueltaCount = queryItems.filter(
-          (i) => i?.label === '<rendered-aplicacion-resuelta>',
-        ).length;
-      }
+      renderedSessionCount = queryItems.filter((i) => i?.label === '<rendered-session>').length;
+      renderedProductoIntegradorCount = queryItems.filter(
+        (i) => i?.label === '<rendered-producto-integrador>',
+      ).length;
+      renderedAplicacionResueltaCount = queryItems.filter(
+        (i) => i?.label === '<rendered-aplicacion-resuelta>',
+      ).length;
     }
 
     return {

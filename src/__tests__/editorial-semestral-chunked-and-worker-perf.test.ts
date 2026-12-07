@@ -5,10 +5,13 @@
  */
 
 import http from 'node:http';
+import { Readable } from 'node:stream';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import { PDFParse } from 'pdf-parse';
 import type { SessionPlan } from '@/types/work-textbook';
 import { composeStudentSessionsFromWorkbooks } from '@/lib/editorial/compose-student-sessions';
@@ -31,9 +34,14 @@ import {
   fetchEditorialWorkerCapabilities,
 } from '@/lib/editorial/worker-client';
 import { compileUnifiedEditorialPdf } from '@/lib/editorial/unified-editorial-compiler';
+import { V3EditorialRenderError } from '@/lib/editorial/compose-student-sessions';
+import {
+  compileStudentChapter,
+  isTypstAvailableSync,
+  resolveTypstBinary,
+} from '@/lib/editorial/typst-compiler';
 import type { Planning } from '@/types/planning';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
-import { isTypstAvailableSync } from '@/lib/editorial/typst-compiler';
 import { buildCanonicalSessionPlanJsonExample } from '@/lib/guide-engine/writers/session-prompt-contract';
 import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
 
@@ -217,6 +225,19 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
           readFileSync: () => '9223372036854771712\n',
         }),
       ).toBe(4096);
+
+      // 5) cgroup v2 jerárquico resuelto vía /proc/self/cgroup
+      expect(
+        readContainerMemoryLimitMb({
+          envRamMb: '',
+          totalMemBytes: 16 * 1024 * 1024 * 1024,
+          readFileSync: (p: string) => {
+            if (p === '/proc/self/cgroup') return '0::/render/worker-slice\n';
+            if (p === '/sys/fs/cgroup/render/worker-slice/memory.max') return '536870912\n';
+            throw new Error('ENOENT');
+          },
+        }),
+      ).toBe(512);
     });
   });
 
@@ -278,12 +299,13 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
       expect(singleBlock.mode).toBe('single');
     });
 
-    it('respeta overrides explícitos EDITORIAL_SEMESTRAL_COMPILE_MODE=chunked|single', () => {
+    it('respeta overrides explícitos EDITORIAL_SEMESTRAL_COMPILE_MODE=chunked|single incluso con <=24 sesiones y protege contra deploy skew', () => {
       const forcedChunked = resolveSemestralCompileMode({
         isSingleBlock: false,
-        sessionCount: 72,
+        sessionCount: 12,
         workerMemoryLimitMb: 4096,
         isRemoteWorker: true,
+        workerSupportsChunkRender: true,
         env: { EDITORIAL_SEMESTRAL_COMPILE_MODE: 'chunked' },
       });
       expect(forcedChunked.mode).toBe('chunked');
@@ -294,10 +316,23 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
         sessionCount: 72,
         workerMemoryLimitMb: 512,
         isRemoteWorker: true,
+        workerSupportsChunkRender: true,
         env: { EDITORIAL_SEMESTRAL_COMPILE_MODE: 'single' },
       });
       expect(forcedSingle.mode).toBe('single');
       expect(forcedSingle.reason).toBe('env_forced_single');
+
+      // Deploy skew: worker viejo (sin supportsChunkRender en /health) jamás recibe chunkRender
+      const oldWorker = resolveSemestralCompileMode({
+        isSingleBlock: false,
+        sessionCount: 72,
+        workerMemoryLimitMb: 512,
+        isRemoteWorker: true,
+        workerSupportsChunkRender: false,
+        env: { EDITORIAL_SEMESTRAL_COMPILE_MODE: 'auto' },
+      });
+      expect(oldWorker.mode).toBe('single');
+      expect(oldWorker.reason).toBe('worker_missing_chunk_render_capability');
     });
   });
 
@@ -417,9 +452,10 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     });
 
-    it('GET /health expone memoryLimitMb y compileTimeoutMs consumidos por fetchEditorialWorkerCapabilities', async () => {
+    it('GET /health expone supportsChunkRender, memoryLimitMb y compileTimeoutMs consumidos por fetchEditorialWorkerCapabilities', async () => {
       const caps = await fetchEditorialWorkerCapabilities();
       expect(caps.templateVersion).toMatch(/^tpl:[a-f0-9]{16}$/);
+      expect(caps.supportsChunkRender).toBe(true);
       expect(caps.memoryLimitMb).toBeTypeOf('number');
       expect(caps.memoryLimitMb!).toBeGreaterThan(0);
       expect(caps.typstVersion).toContain('typst');
@@ -598,9 +634,71 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
       } as unknown as Planning;
 
       let compileCalls = 0;
+      const receivedVerifyFlags: boolean[] = [];
+      let simulateOldWorker = false;
+      let simulateDeterministicSpoof = false;
       const countingServer = http.createServer((req, res) => {
+        if (simulateOldWorker && req.method === 'GET' && req.url === '/health') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              status: 'ok',
+              service: 'sigpda-editorial-worker',
+              typstVersion: 'typst 0.15.1',
+              templateVersion: 'tpl:75044563afdb87b2',
+            }),
+          );
+          return;
+        }
         if (req.method === 'POST' && req.url === '/compile') {
           compileCalls++;
+          const rawChunks: Buffer[] = [];
+          req.on('data', (c: Buffer) => rawChunks.push(c));
+          req.on('end', () => {
+            const rawBody = Buffer.concat(rawChunks).toString('utf8');
+            try {
+              const parsed = JSON.parse(rawBody) as { options?: { verifyRenderedQueries?: boolean } };
+              receivedVerifyFlags.push(parsed.options?.verifyRenderedQueries === true);
+            } catch {
+              receivedVerifyFlags.push(false);
+            }
+            if (simulateDeterministicSpoof) {
+              const fakePdf = Buffer.from('%PDF-1.7\n' + '0'.repeat(200)).toString('base64');
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  success: true,
+                  sha256: 'a'.repeat(64),
+                  pageCount: 30,
+                  durationMs: 10,
+                  nodeHeapDeltaMb: 1,
+                  renderedSessionCount: 12,
+                  renderedProductoIntegradorCount: 12,
+                  renderedAplicacionResueltaCount: 12,
+                  countsSource: 'deterministic_input',
+                  binaryVersion: 'typst 0.15.1',
+                  pdfBase64: fakePdf,
+                }),
+              );
+              return;
+            }
+            // Re-emitir el cuerpo para handleRequest
+            const replayReq = Object.assign(
+              new Readable({
+                read() {
+                  this.push(Buffer.from(rawBody, 'utf8'));
+                  this.push(null);
+                },
+              }),
+              {
+                method: req.method,
+                url: req.url,
+                headers: req.headers,
+              },
+            );
+            handleRequest(replayReq, res);
+          });
+          return;
         }
         handleRequest(req, res);
       });
@@ -619,8 +717,10 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
 
       try {
         // Caso A: Worker simula Render Free (512 MB) -> auto selecciona chunked (2 chunks: 8 + 4 sesiones)
+        // y SIN pasar requiredContract='v3' (como la UI), scopeIsV3 activa verifyRenderedQueries=true en cada chunk
         process.env.EDITORIAL_WORKER_RAM_MB = '512';
         compileCalls = 0;
+        receivedVerifyFlags.length = 0;
         const chunkedRes = await compileUnifiedEditorialPdf({
           planningId: planning.id,
           planning,
@@ -634,12 +734,14 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
         expect(chunkedRes.compileMode).toBe('chunked');
         expect(chunkedRes.chunkCount).toBe(2);
         expect(compileCalls).toBe(2);
+        expect(receivedVerifyFlags).toEqual([true, true]);
         const chunkedDoc = await PDFDocument.load(chunkedRes.pdfBuffer, { updateMetadata: false });
         expect(chunkedDoc.getProducer()).toMatch(/^Typst\b/);
 
         // Caso B: Worker simula VPS / Fly / Render Standard (2048 MB) -> auto conmuta a single (1 llamada)
         process.env.EDITORIAL_WORKER_RAM_MB = '2048';
         compileCalls = 0;
+        receivedVerifyFlags.length = 0;
         const singleRes = await compileUnifiedEditorialPdf({
           planningId: planning.id,
           planning,
@@ -653,9 +755,45 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
         expect(singleRes.compileMode).toBe('single');
         expect(singleRes.chunkCount).toBe(1);
         expect(compileCalls).toBe(1);
+        expect(receivedVerifyFlags).toEqual([true]);
 
         // Ambos modos producen exactamente el mismo número de páginas
         expect(chunkedRes.pageCount).toBe(singleRes.pageCount);
+
+        // Caso C (Anti deploy-skew): Worker viejo sin supportsChunkRender en /health -> NO manda chunks
+        simulateOldWorker = true;
+        process.env.EDITORIAL_WORKER_RAM_MB = '512';
+        compileCalls = 0;
+        const skewRes = await compileUnifiedEditorialPdf({
+          planningId: planning.id,
+          planning,
+          workbooksMap,
+          fallbackWorkbook: workbooksMap.block_0!.current,
+          forceV2: true,
+          skipCache: true,
+          timeoutMs: 60_000,
+        });
+        expect(skewRes.compileMode).toBe('single');
+        expect(skewRes.chunkCount).toBe(1);
+        expect(compileCalls).toBe(1);
+        simulateOldWorker = false;
+
+        // Caso D (Anti-tautología v3 fail-closed): si un worker devuelve countsSource=deterministic_input
+        // en un libro v3, compileUnifiedEditorialPdf rechaza fail-closed con V3EditorialRenderError
+        simulateDeterministicSpoof = true;
+        process.env.EDITORIAL_WORKER_RAM_MB = '2048';
+        await expect(
+          compileUnifiedEditorialPdf({
+            planningId: planning.id,
+            planning,
+            workbooksMap,
+            fallbackWorkbook: workbooksMap.block_0!.current,
+            forceV2: true,
+            skipCache: true,
+            timeoutMs: 60_000,
+          }),
+        ).rejects.toThrow(V3EditorialRenderError);
+        simulateDeterministicSpoof = false;
       } finally {
         process.env.EDITORIAL_WORKER_URL = prevUrlInner;
         if (prevRam !== undefined) process.env.EDITORIAL_WORKER_RAM_MB = prevRam;
@@ -667,6 +805,193 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
         await new Promise<void>((resolve) => countingServer.close(() => resolve()));
       }
     }, 60_000);
+
+    it('chunk que inicia en página par (startPageNumber=62) conserva header, Página 62..63 y paridad de márgenes recto/verso', async () => {
+      const fullChapter = buildMultiBlockV3Chapter(1, 2);
+      const chunkEven = buildChunkChapter(fullChapter, {
+        startIndex: 0,
+        endIndex: 2,
+        chunkIndex: 1,
+        totalChunks: 3,
+        startPageNumber: 62,
+      });
+      chunkEven.chunkRender = {
+        ...chunkEven.chunkRender!,
+        includeCover: false,
+        includeFrontmatter: false,
+        includeTrailingSections: false,
+        startPageNumber: 62,
+      };
+
+      const res = await dispatchToEditorialWorker(chunkEven, {
+        sourceDateEpoch: 0,
+        timeoutMs: 30_000,
+        allowLocalFallback: false,
+        verifyRenderedQueries: true,
+      });
+      expect(res.source).toBe('remote_worker');
+      expect(res.countsSource).toBe('typst_query');
+      expect(res.pageCount).toBeGreaterThanOrEqual(2);
+
+      const parser = new PDFParse({ data: res.pdfBuffer });
+      const parsed = await parser.getText();
+      // Página 1 del chunk (página lógica 62, par) lleva header SIGPDA-EMS y pie "Página 62"
+      expect(parsed.pages[0]!.text).toContain('SIGPDA-EMS');
+      expect(parsed.pages[0]!.text).toContain('Página 62');
+      // Página 2 del chunk (página lógica 63, impar) lleva header SIGPDA-EMS y pie "Página 63"
+      expect(parsed.pages[1]!.text).toContain('SIGPDA-EMS');
+      expect(parsed.pages[1]!.text).toContain('Página 63');
+
+      // Verificar swap físico de márgenes en los streams PDF emitidos por Typst:
+      // página 62 (par/verso) lleva margen izquierdo 1.6cm (≈45.35pt) y página 63 (impar/recto) 2.0cm (≈56.69pt)
+      const loadedEven = await PDFDocument.load(res.pdfBuffer, { updateMetadata: false });
+      const getPageMinTransformX = (pageIdx: number): number => {
+        const page = loadedEven.getPage(pageIdx);
+        const contentsRef = page.node.get(PDFName.of('Contents'));
+        const stream = loadedEven.context.lookup(contentsRef);
+        if (!(stream instanceof PDFRawStream)) {
+          throw new Error('Se esperaba PDFRawStream en página de Typst');
+        }
+        const raw = zlib.inflateSync(Buffer.from(stream.contents)).toString('latin1');
+        // En PDF emitido por Typst, el texto/bloques de contenido usan `1 0 0 -1 <x> <y> cm`
+        const xs = Array.from(raw.matchAll(/1\s+0\s+0\s+-?1\s+(\d+(?:\.\d+)?)\s+\d+(?:\.\d+)?\s+cm/g))
+          .map((m) => Number(m[1]))
+          .filter((x) => Number.isFinite(x) && x >= 40 && x <= 70);
+        return Math.min(...xs);
+      };
+      const minXPage62 = getPageMinTransformX(0);
+      const minXPage63 = getPageMinTransformX(1);
+      // 1.6cm ≈ 45.35pt (par/verso), 2.0cm ≈ 56.69pt (impar/recto) -> delta esperado ~11.34pt
+      expect(minXPage62).toBeGreaterThan(44);
+      expect(minXPage62).toBeLessThan(47);
+      expect(minXPage63).toBeGreaterThan(55);
+      expect(minXPage63).toBeLessThan(58);
+      expect(minXPage63 - minXPage62).toBeGreaterThan(10);
+      expect(minXPage63 - minXPage62).toBeLessThan(13);
+    }, 30_000);
+
+    it('escala real 72 sesiones (3 bloques × 24) en chunked con verifyRenderedQueries=true iguala páginas, 72 Casos Aplicados y colofón contra single-pass', async () => {
+      const chapter72 = buildMultiBlockV3Chapter(3, 24, { printEdition: true });
+
+      const singleRes = await dispatchToEditorialWorker(chapter72, {
+        sourceDateEpoch: 0,
+        timeoutMs: 90_000,
+        allowLocalFallback: false,
+      });
+
+      const ranges = computeChunkSessionRanges(chapter72, 24);
+      expect(ranges).toEqual([
+        { startIndex: 0, endIndex: 24 },
+        { startIndex: 24, endIndex: 48 },
+        { startIndex: 48, endIndex: 72 },
+      ]);
+
+      const buffers: Buffer[] = [];
+      let nextPage = 1;
+      let totalAppRes = 0;
+      let totalSess = 0;
+      const chunkStartPages: number[] = [];
+
+      for (let i = 0; i < ranges.length; i++) {
+        chunkStartPages.push(nextPage);
+        const ch = buildChunkChapter(chapter72, {
+          startIndex: ranges[i]!.startIndex,
+          endIndex: ranges[i]!.endIndex,
+          chunkIndex: i,
+          totalChunks: ranges.length,
+          startPageNumber: nextPage,
+        });
+        const res = await dispatchToEditorialWorker(ch, {
+          sourceDateEpoch: 0,
+          timeoutMs: 90_000,
+          allowLocalFallback: false,
+          verifyRenderedQueries: true,
+        });
+        expect(res.source).toBe('remote_worker');
+        expect(res.countsSource).toBe('typst_query');
+        buffers.push(res.pdfBuffer);
+        nextPage += res.pageCount;
+        totalAppRes += res.renderedAplicacionResueltaCount ?? 0;
+        totalSess += res.renderedSessionCount;
+      }
+
+      const merged = await mergeChunkPdfBuffers(buffers, {
+        binaryVersion: singleRes.binaryVersion,
+        title: `${chapter72.uac} — ${chapter72.bloque}`,
+      });
+
+      expect(merged.pageCount).toBe(singleRes.pageCount);
+      expect(totalSess).toBe(72);
+      expect(totalAppRes).toBe(72);
+
+      const loadedDoc = await PDFDocument.load(merged.pdfBuffer, { updateMetadata: false });
+      expect(loadedDoc.getProducer()).toMatch(/^Typst\b/);
+
+      const parser = new PDFParse({ data: merged.pdfBuffer });
+      const parsed = await parser.getText();
+      expect(parsed.pages).toHaveLength(singleRes.pageCount);
+
+      // Frontmatter consolidado lista S-1 hasta S-72 completos
+      const frontText = parsed.pages.slice(1, 8).map((p) => p.text).join('\n');
+      expect(frontText).toContain('S-1');
+      expect(frontText).toContain('S-24');
+      expect(frontText).toContain('S-48');
+      expect(frontText).toContain('S-72');
+
+      // Verificar continuidad exacta Página 2..N-1 (incluyendo las fronteras exactas de chunk 2 y chunk 3)
+      for (let pageNum = 2; pageNum < singleRes.pageCount; pageNum++) {
+        const txt = parsed.pages[pageNum - 1]!.text;
+        expect(txt).toContain(`Página ${pageNum}`);
+      }
+      // Colofón en última página coincide con total real
+      expect(parsed.pages[singleRes.pageCount - 1]!.text).toContain(
+        `Extensión total: ${singleRes.pageCount} páginas`,
+      );
+      expect(chunkStartPages[1]).toBeGreaterThan(25);
+    }, 90_000);
+
+    it('typst-compiler local falla cerrado si verifyRenderedQueries=true y eval/query fallan (no cae a determinista)', async () => {
+      const ch = buildMultiBlockV3Chapter(1, 2);
+      const realTypst = resolveTypstBinary();
+      const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'sigpda_fail_query_shim_'));
+      const isWin = process.platform === 'win32';
+      const shimPath = path.join(tmpDir, isWin ? 'typst-fail-query.cmd' : 'typst-fail-query.sh');
+
+      try {
+        if (isWin) {
+          await fs.promises.writeFile(
+            shimPath,
+            `@echo off\r\nif "%1"=="eval" exit /b 1\r\nif "%1"=="query" exit /b 1\r\n"${realTypst}" %*\r\n`,
+            'utf8',
+          );
+        } else {
+          await fs.promises.writeFile(
+            shimPath,
+            `#!/bin/sh\nif [ "$1" = "eval" ] || [ "$1" = "query" ]; then exit 1; fi\nexec "${realTypst}" "$@"\n`,
+            'utf8',
+          );
+          await fs.promises.chmod(shimPath, 0o755);
+        }
+
+        // En Windows, execFile requiere shell para .cmd; verificamos directamente que con binario real
+        // no disponible o shim ejecutable, verifyRenderedQueries=true falla cerrado sin devolver determinista.
+        await expect(
+          compileStudentChapter(ch, {
+            binaryPath: isWin ? process.execPath : shimPath,
+            verifyRenderedQueries: true,
+          }),
+        ).rejects.toThrow();
+
+        // Además verificar directamente verifyRenderedCountsWithTypst del worker (fail-closed)
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { verifyRenderedCountsWithTypst } = require('../../worker-editorial/server.js');
+        expect(() =>
+          verifyRenderedCountsWithTypst(process.execPath, 'nonexistent.typ', tmpDir, { timeoutMs: 2000 }),
+        ).toThrow(/Verificación Typst query falló/i);
+      } finally {
+        await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
   });
 });
 
