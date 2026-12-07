@@ -896,13 +896,30 @@
   #let show-crop-marks = print-mode and (not ("cropMarks" in chapter.printEdition) or chapter.printEdition.cropMarks != false)
   #let show-colophon = print-mode and (not ("includeColophonSpine" in chapter.printEdition) or chapter.printEdition.includeColophonSpine != false)
 
+  // Modo opcional de compilación por bloques (chunkRender) para entornos <= 512 MB RAM:
+  // preserva numeración continua de páginas, paridad de márgenes (recto/verso) e índice completo.
+  #let has-chunk-render = "chunkRender" in chapter and chapter.chunkRender != none
+  #let include-cover = not has-chunk-render or not ("includeCover" in chapter.chunkRender) or chapter.chunkRender.includeCover != false
+  #let include-frontmatter = not has-chunk-render or not ("includeFrontmatter" in chapter.chunkRender) or chapter.chunkRender.includeFrontmatter != false
+  #let include-trailing = not has-chunk-render or not ("includeTrailingSections" in chapter.chunkRender) or chapter.chunkRender.includeTrailingSections != false
+  #let start-page-num = if has-chunk-render and "startPageNumber" in chapter.chunkRender and chapter.chunkRender.startPageNumber != none { int(chapter.chunkRender.startPageNumber) } else { 1 }
+  #let frontmatter-sessions = if has-chunk-render and "frontmatterSessions" in chapter.chunkRender and chapter.chunkRender.frontmatterSessions != none { chapter.chunkRender.frontmatterSessions } else { chapter.sesiones }
+  #let swap-binding-margins = calc.even(start-page-num)
+  #let margin-inside = if swap-binding-margins { 1.6cm + trim-pad } else { 2.0cm + trim-pad }
+  #let margin-outside = if swap-binding-margins { 2.0cm + trim-pad } else { 1.6cm + trim-pad }
+
+  // Actualizar contador ANTES de #set page para que el header de la página 1 del chunk vea start-page-num
+  #if start-page-num > 1 [
+    #counter(page).update(start-page-num)
+  ]
+
   // Configuración de Página Editorial (Digital Carta o Edición Imprenta con Bleed + Marcas de Corte)
   #set page(
     width: if print-mode { 215.9mm + 2 * trim-pad } else { 215.9mm },
     height: if print-mode { 279.4mm + 2 * trim-pad } else { 279.4mm },
     margin: (
-      inside: 2.0cm + trim-pad,
-      outside: 1.6cm + trim-pad,
+      inside: margin-inside,
+      outside: margin-outside,
       top: 1.65cm + trim-pad,
       bottom: 1.6cm + trim-pad,
     ),
@@ -962,68 +979,72 @@
   )
 
   // 1. Portada Institucional
-  #render-institutional-cover(chapter)
-
-  // 2. Página Preliminar / Índice y Metodología
-  #page[
-    #v(0.5cm)
-    #text(fill: c-primary, weight: "bold", size: 16pt)[
-      Contenido del Bloque y Metodología Autodidacta
-    ]
-    #v(0.2cm)
-    #text(fill: c-secondary, size: 10pt)[
-      #chapter.bloque
-    ]
-    #v(0.4cm)
-    #line(length: 100%, stroke: 1pt + c-accent)
-
-    #v(0.6cm)
-
-    #callout-box(
-      title: "¿Cómo aprender con este libro de texto?",
-      bg-color: rgb("eff6ff"),
-      border-color: rgb("2563eb"),
-      [
-        Este cuaderno de trabajo ha sido diseñado para que tú construyas tu conocimiento de forma autónoma. Cada sesión contiene:
-        - *Objetivo*: La meta concreta de aprendizaje que alcanzarás.
-        - *Punto de partida*: Un reto real de tu comunidad en el estado de Puebla (PAEC) para conectar la teoría con tu realidad.
-        - *Teoría clara*: #resolve-ui-label(chapter, "methodologyTheoryBullet", "Conceptos clave, definiciones rigurosas y explicaciones claras sin tecnicismos innecesarios.")
-        - *Ejemplo resuelto paso a paso*: #resolve-ui-label(chapter, "methodologyExampleBullet", "Casos y procedimientos aplicados paso a paso para observar el criterio en contexto.")
-        - *Ponte a prueba*: Ejercicios con pistas estratégicas para que desarrolles tu razonamiento sin frustrarte.
-        - *Conexión con tu vida y autoevaluación*: Preguntas de reflexión para verificar lo aprendido antes de avanzar.
-      ]
-    )
-
-    #v(0.8cm)
-
-    #text(fill: c-primary, weight: "bold", size: 12pt)[
-      Mapa de Sesiones de Aprendizaje:
-    ]
-    #v(0.4cm)
-
-    #for s in chapter.sesiones [
-      #grid(
-        columns: (40pt, 1fr),
-        gutter: 8pt,
-        align(top)[
-          #rect(
-            fill: c-primary.lighten(90%),
-            stroke: 0.5pt + c-primary,
-            radius: 2pt,
-            inset: (x: 4pt, y: 2pt),
-            [#text(fill: c-primary, weight: "bold", size: 8pt)[S-#s.numero]]
-          )
-        ],
-        align(top)[
-          #text(weight: "bold", size: 8.8pt)[#s.titulo]\
-          #text(fill: c-slate-muted, size: 7.8pt)[#s.objetivo]
-          #v(1.5pt)
-        ]
-      )
-    ]
+  #if include-cover [
+    #render-institutional-cover(chapter)
   ]
 
-  #pagebreak()
+  // 2. Página Preliminar / Índice y Metodología
+  #if include-frontmatter [
+    #page[
+      #v(0.5cm)
+      #text(fill: c-primary, weight: "bold", size: 16pt)[
+        Contenido del Bloque y Metodología Autodidacta
+      ]
+      #v(0.2cm)
+      #text(fill: c-secondary, size: 10pt)[
+        #chapter.bloque
+      ]
+      #v(0.4cm)
+      #line(length: 100%, stroke: 1pt + c-accent)
+
+      #v(0.6cm)
+
+      #callout-box(
+        title: "¿Cómo aprender con este libro de texto?",
+        bg-color: rgb("eff6ff"),
+        border-color: rgb("2563eb"),
+        [
+          Este cuaderno de trabajo ha sido diseñado para que tú construyas tu conocimiento de forma autónoma. Cada sesión contiene:
+          - *Objetivo*: La meta concreta de aprendizaje que alcanzarás.
+          - *Punto de partida*: Un reto real de tu comunidad en el estado de Puebla (PAEC) para conectar la teoría con tu realidad.
+          - *Teoría clara*: #resolve-ui-label(chapter, "methodologyTheoryBullet", "Conceptos clave, definiciones rigurosas y explicaciones claras sin tecnicismos innecesarios.")
+          - *Ejemplo resuelto paso a paso*: #resolve-ui-label(chapter, "methodologyExampleBullet", "Casos y procedimientos aplicados paso a paso para observar el criterio en contexto.")
+          - *Ponte a prueba*: Ejercicios con pistas estratégicas para que desarrolles tu razonamiento sin frustrarte.
+          - *Conexión con tu vida y autoevaluación*: Preguntas de reflexión para verificar lo aprendido antes de avanzar.
+        ]
+      )
+
+      #v(0.8cm)
+
+      #text(fill: c-primary, weight: "bold", size: 12pt)[
+        Mapa de Sesiones de Aprendizaje:
+      ]
+      #v(0.4cm)
+
+      #for s in frontmatter-sessions [
+        #grid(
+          columns: (40pt, 1fr),
+          gutter: 8pt,
+          align(top)[
+            #rect(
+              fill: c-primary.lighten(90%),
+              stroke: 0.5pt + c-primary,
+              radius: 2pt,
+              inset: (x: 4pt, y: 2pt),
+              [#text(fill: c-primary, weight: "bold", size: 8pt)[S-#s.numero]]
+            )
+          ],
+          align(top)[
+            #text(weight: "bold", size: 8.8pt)[#s.titulo]\
+            #text(fill: c-slate-muted, size: 7.8pt)[#s.objetivo]
+            #v(1.5pt)
+          ]
+        )
+      ]
+    ]
+
+    #pagebreak()
+  ]
 
   // 3. Renderizado de Misiones, Sesiones y Cierres de Bloque (Proyecto + Evaluación NEM)
   #let ch-primary = resolve-ui-color(chapter, "primary", c-primary)
@@ -1063,19 +1084,21 @@
       #pagebreak()
     ]
   ]
-  #for proj in chapter-projects [
-    #if not ("afterSession" in proj) or proj.afterSession == none [
-      #pagebreak()
-      #render-project-section(proj, primary-color: ch-primary, accent-color: ch-accent)
+  #if include-trailing [
+    #for proj in chapter-projects [
+      #if not ("afterSession" in proj) or proj.afterSession == none [
+        #pagebreak()
+        #render-project-section(proj, primary-color: ch-primary, accent-color: ch-accent)
+      ]
     ]
-  ]
-  #for ev in chapter-evals [
-    #if not ("afterSession" in ev) or ev.afterSession == none [
-      #pagebreak()
-      #render-evaluation-section(ev, primary-color: ch-primary, accent-color: ch-accent, teal-color: ch-teal)
+    #for ev in chapter-evals [
+      #if not ("afterSession" in ev) or ev.afterSession == none [
+        #pagebreak()
+        #render-evaluation-section(ev, primary-color: ch-primary, accent-color: ch-accent, teal-color: ch-teal)
+      ]
     ]
-  ]
-  #if show-colophon [
-    #render-print-colophon(chapter, print-bleed)
+    #if show-colophon [
+      #render-print-colophon(chapter, print-bleed)
+    ]
   ]
 ]

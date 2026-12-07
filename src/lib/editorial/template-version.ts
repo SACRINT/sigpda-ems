@@ -51,7 +51,8 @@ export function resolveEditorialTemplateVersion(): string {
     const hash = crypto.createHash('sha256');
     for (const rel of files) {
       hash.update(rel);
-      hash.update(fs.readFileSync(path.join(templateDir, rel)));
+      const normalized = fs.readFileSync(path.join(templateDir, rel), 'utf8').replace(/\r\n/g, '\n');
+      hash.update(normalized, 'utf8');
     }
     cachedTemplateVersion = `tpl:${hash.digest('hex').slice(0, 16)}`;
   } catch {

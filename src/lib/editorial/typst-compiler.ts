@@ -38,6 +38,7 @@ export interface TypstCompileOptions {
   workDir?: string;
   sourceDateEpoch?: number | string;
   keepTempFiles?: boolean;
+  verifyRenderedQueries?: boolean;
 }
 
 export interface TypstCompileResult {
@@ -57,6 +58,7 @@ export interface TypstCompileResult {
   renderedSessionCount?: number;
   renderedProductoIntegradorCount?: number;
   renderedAplicacionResueltaCount?: number;
+  countsSource?: 'typst_query' | 'deterministic_input';
   sha256: string;
   binaryVersion: string;
   stdout?: string;
@@ -349,48 +351,70 @@ export async function compileStudentChapter(
       workDir: tempDir,
     });
 
-    let renderedSessionCount: number | undefined;
-    let renderedProductoIntegradorCount: number | undefined;
-    let renderedAplicacionResueltaCount: number | undefined;
-    try {
+    const chapterHasV3 = chapter.sesiones.some(
+      (s) => s.contractVersion === 'v3' || Boolean(s.aplicacionResuelta),
+    );
+    // En capítulos v3 la verificación Typst es obligatoria e incondicional (ignora opt-out false)
+    const shouldVerifyQueries =
+      chapterHasV3 ||
+      options.verifyRenderedQueries === true ||
+      process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true';
+
+    let renderedSessionCount = chapter.sesiones.length;
+    let renderedProductoIntegradorCount = chapter.sesiones.filter(
+      (s) => typeof s.productoIntegrador === 'string' && s.productoIntegrador.length > 0,
+    ).length;
+    let renderedAplicacionResueltaCount = chapter.sesiones.filter(
+      (s) => Boolean(s.aplicacionResuelta),
+    ).length;
+
+    if (shouldVerifyQueries) {
       const binary = resolveTypstBinary(options.binaryPath);
-      const { stdout: queryOut } = await execFileAsync(binary, [
-        'query',
-        '--root',
-        effectiveRootDir,
-        typPath,
-        '<rendered-session>',
-      ]);
-      const parsed = JSON.parse(queryOut);
-      if (Array.isArray(parsed)) {
-        renderedSessionCount = parsed.length;
+      const selectorExpr =
+        'selector(<rendered-session>).or(<rendered-producto-integrador>).or(<rendered-aplicacion-resuelta>)';
+      const fontsDir = path.join(/*turbopackIgnore: true*/ repoRoot, 'worker-editorial', 'fonts');
+      const fontArgs = fs.existsSync(fontsDir) ? ['--font-path', fontsDir] : [];
+      let queryItems: Array<{ label?: string }> | null = null;
+      let lastQueryErr: unknown = null;
+      try {
+        const { stdout: evalOut } = await execFileAsync(
+          binary,
+          ['eval', `query(${selectorExpr})`, '--in', typPath, '--root', effectiveRootDir, ...fontArgs],
+          { maxBuffer: 20 * 1024 * 1024 },
+        );
+        const parsed = JSON.parse(evalOut);
+        if (Array.isArray(parsed)) queryItems = parsed;
+      } catch (evalErr) {
+        lastQueryErr = evalErr;
       }
-
-      const { stdout: prodOut } = await execFileAsync(binary, [
-        'query',
-        '--root',
-        effectiveRootDir,
-        typPath,
-        '<rendered-producto-integrador>',
-      ]);
-      const parsedProd = JSON.parse(prodOut);
-      if (Array.isArray(parsedProd)) {
-        renderedProductoIntegradorCount = parsedProd.length;
+      if (queryItems === null) {
+        try {
+          const { stdout: queryOut } = await execFileAsync(
+            binary,
+            ['query', '--root', effectiveRootDir, ...fontArgs, typPath, selectorExpr],
+            { maxBuffer: 20 * 1024 * 1024 },
+          );
+          const parsed = JSON.parse(queryOut);
+          if (Array.isArray(parsed)) queryItems = parsed;
+        } catch (queryErr) {
+          lastQueryErr = queryErr;
+        }
       }
-
-      const { stdout: appResOut } = await execFileAsync(binary, [
-        'query',
-        '--root',
-        effectiveRootDir,
-        typPath,
-        '<rendered-aplicacion-resuelta>',
-      ]);
-      const parsedAppRes = JSON.parse(appResOut);
-      if (Array.isArray(parsedAppRes)) {
-        renderedAplicacionResueltaCount = parsedAppRes.length;
+      // Fail-closed: cuando se solicita verificación explícita, JAMÁS caer silenciosamente a determinista
+      if (!Array.isArray(queryItems)) {
+        throw new Error(
+          `Verificación Typst query local falló (fail-closed): ${
+            lastQueryErr instanceof Error ? lastQueryErr.message : String(lastQueryErr || 'respuesta inválida')
+          }`,
+        );
       }
-    } catch {
-      // Fallback tolerante si la consulta no está soportada
+      renderedSessionCount = queryItems.filter((i) => i?.label === '<rendered-session>').length;
+      renderedProductoIntegradorCount = queryItems.filter(
+        (i) => i?.label === '<rendered-producto-integrador>',
+      ).length;
+      renderedAplicacionResueltaCount = queryItems.filter(
+        (i) => i?.label === '<rendered-aplicacion-resuelta>',
+      ).length;
     }
 
     return {
@@ -398,6 +422,7 @@ export async function compileStudentChapter(
       renderedSessionCount,
       renderedProductoIntegradorCount,
       renderedAplicacionResueltaCount,
+      countsSource: shouldVerifyQueries ? 'typst_query' : 'deterministic_input',
     };
   } finally {
     if (!options.keepTempFiles) {

@@ -19,6 +19,10 @@ import {
   V3ExportBlockedError,
 } from '@/lib/editorial/compose-student-sessions';
 import {
+  EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS,
+  EditorialWorkerCapabilitiesUnavailableError,
+} from '@/lib/editorial/semestral-chunker';
+import {
   buildSacrintDecksForWorkbook,
   buildSacrintInfographic,
   dedupeInfographicSpecs,
@@ -354,16 +358,25 @@ async function handleBulkPdf(request: NextRequest) {
       // propia tarjeta. Solo se incluye si se solicita explícitamente.
       const semestralPdfPromise: Promise<{
         pdf?: Buffer;
-        blockedError?: V3ExportBlockedError | V3ContractUpgradeRequiredError | V3EditorialRenderError;
+        blockedError?:
+          | V3ExportBlockedError
+          | V3ContractUpgradeRequiredError
+          | V3EditorialRenderError
+          | EditorialWorkerCapabilitiesUnavailableError;
       }> =
         includeSemestral
-          ? compileSemestralWorkbook(planning.id, planningObj, { format: 'pdf', requiredContract })
+          ? compileSemestralWorkbook(planning.id, planningObj, {
+              format: 'pdf',
+              requiredContract,
+              timeoutMs: EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS,
+            })
               .then(({ pdf }) => ({ pdf }))
               .catch((err) => {
                 if (
                   err instanceof V3ExportBlockedError ||
                   err instanceof V3ContractUpgradeRequiredError ||
-                  err instanceof V3EditorialRenderError
+                  err instanceof V3EditorialRenderError ||
+                  err instanceof EditorialWorkerCapabilitiesUnavailableError
                 ) {
                   return { blockedError: err };
                 }
@@ -434,16 +447,10 @@ async function handleBulkPdf(request: NextRequest) {
         }
       }
 
-      // 6. Libro de Texto Semestral Consolidado (PDF)
-      if (includeSemestral) {
-        const semestralRes = await semestralPdfPromise;
-        if (semestralRes.blockedError) {
-          throw semestralRes.blockedError;
-        }
-        if (semestralRes.pdf) {
-          zip.file(`06_Libro_Semestral_${subjectCode}.pdf`, semestralRes.pdf);
-        }
-      } else {
+      // 6. Libro de Texto Semestral Consolidado (PDF):
+      // Se espera AL FINAL de los pasos 7-9 para que corra en paralelo con TODOS los demás
+      // entregables (instrumentos, PPTX e infografías) y maximizar el margen dentro de maxDuration=300s.
+      if (!includeSemestral) {
         zip.file(
           '06_Libro_de_Texto_Semestral_LEEME.txt',
           'El libro semestral consolidado (159 páginas) se descarga por separado desde la tarjeta "Libros de Texto Activos" para evitar el timeout de 300 s de Vercel.\n'
@@ -550,6 +557,17 @@ async function handleBulkPdf(request: NextRequest) {
       } catch (err) {
         logger.warn('Error packaging Infographics for bulk zip:', { error: err });
       }
+
+      // Resolver el libro semestral al final para aprovechar paralelismo total con los pasos 1-5 y 7-9
+      if (includeSemestral) {
+        const semestralRes = await semestralPdfPromise;
+        if (semestralRes.blockedError) {
+          throw semestralRes.blockedError;
+        }
+        if (semestralRes.pdf) {
+          zip.file(`06_Libro_Semestral_${subjectCode}.pdf`, semestralRes.pdf);
+        }
+      }
     } else {
       // RAMA 2: DESCARGA INDIVIDUAL / POR BLOQUE ESPECÍFICO (Comportamiento habitual por bloque)
       const usedNames = new Set<string>();
@@ -639,6 +657,18 @@ async function handleBulkPdf(request: NextRequest) {
           dropped: error.dropped,
         },
         { status: 422 }
+      );
+    }
+    if (error instanceof EditorialWorkerCapabilitiesUnavailableError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: error.code,
+        },
+        {
+          status: error.statusCode,
+          headers: { 'Retry-After': String(error.retryAfterSeconds) },
+        },
       );
     }
     if (error instanceof V3EditorialRenderError) {

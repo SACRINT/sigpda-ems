@@ -39,12 +39,22 @@ import {
   type EditorialRolloutDecision,
 } from './rollout-policy';
 import { resolveEditorialTemplateVersion } from './template-version';
+import * as workerClient from './worker-client';
 import {
   dispatchToEditorialWorker,
   EditorialWorkerError,
   fetchEditorialWorkerTemplateVersion,
   EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
+  type EditorialWorkerCapabilities,
+  type WorkerCompileResponse,
 } from './worker-client';
+import {
+  compileChapterWithOptionalChunking,
+  EditorialWorkerCapabilitiesUnavailableError,
+  isCachedEditorialRecordV3Verified,
+  resolveSemestralCompileMode,
+  type ResolvedSemestralCompileMode,
+} from './semestral-chunker';
 import {
   createEditorialBook,
   getEditorialBookByPlanningAndHash,
@@ -132,6 +142,9 @@ export interface UnifiedEditorialCompileResult {
   contentHash?: string;
   pageCount?: number;
   source?: 'remote_worker' | 'local_fallback';
+  compileMode?: ResolvedSemestralCompileMode;
+  chunkCount?: number;
+  typstPeakMemoryMb?: number | null;
   fallbackReason?: string;
   rolloutDecision?: EditorialRolloutDecision;
   shadowValidated?: boolean;
@@ -139,9 +152,15 @@ export interface UnifiedEditorialCompileResult {
 }
 
 const HOT_EDITORIAL_CACHE_MAX = 200;
-const hotEditorialCache = new Map<string, { pdfStoragePath: string; pageCount?: number }>();
+const hotEditorialCache = new Map<
+  string,
+  { pdfStoragePath: string; pageCount?: number; v3Verified?: boolean }
+>();
 
-function rememberHotEditorialCache(key: string, entry: { pdfStoragePath: string; pageCount?: number }): void {
+function rememberHotEditorialCache(
+  key: string,
+  entry: { pdfStoragePath: string; pageCount?: number; v3Verified?: boolean },
+): void {
   if (hotEditorialCache.size >= HOT_EDITORIAL_CACHE_MAX) {
     const oldestKey = hotEditorialCache.keys().next().value;
     if (oldestKey) hotEditorialCache.delete(oldestKey);
@@ -393,43 +412,110 @@ export async function compileUnifiedEditorialPdf(
       sesiones: enrichedSessions,
     });
 
-    // Anclar content_hash a la versión real de plantilla en Render (o local si Render no responde)
-    const workerTemplateVersion = await fetchEditorialWorkerTemplateVersion();
-    const templateVersion = workerTemplateVersion ?? resolveEditorialTemplateVersion();
+    // Garantía no-tautológica v3: cuando el alcance es v3 o el llamador exige ?contract=v3,
+    // el worker DEBE certificar conteos reales con UNA consulta combinada Typst por compilación/chunk.
+    const verifyRenderedQueries = params.requiredContract === 'v3' || scopeIsV3;
+    const expectedAplicacionResueltaCount = scopeIsV3
+      ? Math.max(1, chapter.sesiones.filter((s) => Boolean(s.aplicacionResuelta)).length)
+      : 0;
+
+    // Anclar content_hash a la versión real de plantilla en Render y leer RAM/capacidades en una sola llamada /health
+    // (con reintentos acotados para dar margen a cold starts de Render en compendios semestrales).
+    const fetchCapsFn = Object.keys(workerClient).includes('fetchEditorialWorkerCapabilities')
+      ? workerClient.fetchEditorialWorkerCapabilities
+      : undefined;
+    const workerCapabilities: EditorialWorkerCapabilities =
+      typeof fetchCapsFn === 'function'
+        ? await fetchCapsFn(
+            isSingleBlock
+              ? { timeoutMs: 5000, maxRetries: 1, retryDelayMs: 500 }
+              : { timeoutMs: 8000, maxRetries: 2, retryDelayMs: 1000 },
+          )
+        : {
+            reachable: true,
+            templateVersion: await fetchEditorialWorkerTemplateVersion(),
+            memoryLimitMb: null,
+            typstVersion: null,
+            compileTimeoutMs: null,
+            supportsChunkRender: false,
+          };
+    const templateVersion = workerCapabilities.templateVersion ?? resolveEditorialTemplateVersion();
+    const effectiveTimeoutMs = params.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS;
+    const isRemoteCfgFn = Object.keys(workerClient).includes('isRemoteEditorialWorkerConfigured')
+      ? workerClient.isRemoteEditorialWorkerConfigured
+      : undefined;
+    const hasRemoteWorker =
+      typeof isRemoteCfgFn === 'function'
+        ? isRemoteCfgFn()
+        : Boolean(process.env.EDITORIAL_WORKER_URL?.trim());
+    const compileModeResolution = resolveSemestralCompileMode({
+      isSingleBlock,
+      sessionCount: chapter.sesiones.length,
+      workerMemoryLimitMb: workerCapabilities.memoryLimitMb,
+      isRemoteWorker: hasRemoteWorker,
+      workerHealthReachable: workerCapabilities.reachable,
+      workerSupportsChunkRender: workerCapabilities.supportsChunkRender,
+    });
+    if (compileModeResolution.reason === 'worker_missing_chunk_render_capability') {
+      logger.warn(
+        '[unified-editorial-compiler] Worker remoto aún no anuncia supportsChunkRender en /health (posible deploy skew); usando single-pass para evitar corrupción de paginación/portada:',
+        {
+          planningId: params.planningId,
+          scopeKey: scopeLabel,
+          templateVersion,
+        },
+      );
+    }
     const scopeKey = scopeLabel;
-    const contentHash = crypto
+    const contentHashBuilder = crypto
       .createHash('sha256')
       .update(scopeKey)
-      .update(templateVersion)
+      .update(templateVersion);
+    // Namespace dedicado para v3 verificado: impide colisiones con PDFs v3 cacheados antes de la verificación obligatoria
+    if (verifyRenderedQueries) {
+      contentHashBuilder.update('v3-typst-verified');
+    }
+    const contentHash = contentHashBuilder
       .update(JSON.stringify(chapter))
       .digest('hex');
 
     // 1. Revisar caché por content_hash antes de invocar Render/Typst (0 costo de compilación).
-    // Si Neon falla temporalmente, se respalda en `hotEditorialCache` + Blob para que un PDF
-    // ya cacheado responda 200 OK (nunca 503 por caída de BD).
+    // Para libros v3, exige además certificación explícita en metadata (`v3Verified`/`typst_query`)
+    // para que un cache-hit jamás se salte el guard v3.
     const hotKey = `${params.planningId}:${contentHash}`;
     if (!params.skipCache) {
       let cachedStoragePath: string | null = null;
       let cachedPageCount: number | undefined;
       try {
         const existing = await getEditorialBookByPlanningAndHash(params.planningId, contentHash);
-        if (existing?.status === 'completed' && existing.pdf_storage_path) {
+        const existingV3Valid =
+          !scopeIsV3 ||
+          isCachedEditorialRecordV3Verified(existing?.metadata, expectedAplicacionResueltaCount);
+        if (existing?.status === 'completed' && existing.pdf_storage_path && existingV3Valid) {
           cachedStoragePath = existing.pdf_storage_path;
           cachedPageCount = existing.page_count ?? undefined;
           rememberHotEditorialCache(hotKey, {
             pdfStoragePath: cachedStoragePath,
             pageCount: cachedPageCount,
+            v3Verified: scopeIsV3,
+          });
+        } else if (existing?.status === 'completed' && existing.pdf_storage_path && !existingV3Valid) {
+          logger.warn('[unified-editorial-compiler] Registro v3 en caché sin certificación typst_query; se recompila:', {
+            planningId: params.planningId,
+            scopeKey,
+            editorialBookId: existing.id,
           });
         }
       } catch (cacheLookupErr) {
         const hotHit = hotEditorialCache.get(hotKey);
-        if (hotHit) {
+        const hotHitValid = Boolean(hotHit && (!scopeIsV3 || hotHit.v3Verified === true));
+        if (hotHit && hotHitValid) {
           cachedStoragePath = hotHit.pdfStoragePath;
           cachedPageCount = hotHit.pageCount;
         }
         logger.warn('[unified-editorial-compiler] Neon no disponible al consultar caché editorial:', {
           planningId: params.planningId,
-          recoveredFromHotCache: Boolean(hotHit),
+          recoveredFromHotCache: hotHitValid,
           error: cacheLookupErr instanceof Error ? cacheLookupErr.message : String(cacheLookupErr),
         });
       }
@@ -474,6 +560,20 @@ export async function compileUnifiedEditorialPdf(
       }
     }
 
+    // 1a-bis. Si /health del worker remoto no fue alcanzable tras reintentos en un compendio semestral
+    // (> 24 sesiones), abortar con 503 explícito ANTES de consumir cuota o disparar un single-pass OOM.
+    if (compileModeResolution.capabilitiesUnavailable) {
+      logger.error(
+        '[unified-editorial-compiler] /health del worker remoto inaccesible tras reintentos; abortando con 503 WORKER_CAPABILITIES_UNAVAILABLE para evitar single-pass OOM:',
+        {
+          planningId: params.planningId,
+          scopeKey,
+          sessions: chapter.sesiones.length,
+        },
+      );
+      throw new EditorialWorkerCapabilitiesUnavailableError();
+    }
+
     // 1b. PR 4.2.1/4.2.2: En cache-miss real, aplicar lock de concurrencia ANTES de cuota con idempotencia
     if (params.quotaContext) {
       const lock = await acquireEditorialConcurrencyLock({
@@ -481,7 +581,7 @@ export async function compileUnifiedEditorialPdf(
         teacherEmail: params.quotaContext.teacherEmail,
         scope: 'pdf_compile',
         resourceId: `${params.planningId}:${scopeKey}`,
-        ttlSeconds: 180,
+        ttlSeconds: Math.max(180, Math.ceil(effectiveTimeoutMs / 1000) + 30),
       });
       if (!lock.acquired) {
         throw new QuotaExceededError({
@@ -512,11 +612,24 @@ export async function compileUnifiedEditorialPdf(
       consumedQuota = quota;
     }
 
-    // 2. Compilar en Render (o typst.exe local en desarrollo)
-    const workerResponse = await dispatchToEditorialWorker(chapter, {
-      timeoutMs: params.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
-      sourceDateEpoch: 0,
+    // 2. Compilar en Render (o typst.exe local en desarrollo) en modo single o chunked (<= 512 MB RAM)
+    const compileExec = await compileChapterWithOptionalChunking({
+      chapter,
+      compileModeResolution,
+      timeoutMs: effectiveTimeoutMs,
+      verifyRenderedQueries,
+      dispatch: (targetChapter, dispatchOpts) => dispatchToEditorialWorker(targetChapter, dispatchOpts),
+      createTimeoutError: (message) =>
+        new EditorialWorkerError(message, {
+          statusCode: 504,
+          isTimeout: true,
+          isTransient: true,
+          attempts: 1,
+        }),
+      logContext: { planningId: params.planningId, scopeKey },
     });
+    const workerResponse: WorkerCompileResponse = compileExec.workerResponse;
+    const chunkCount = compileExec.chunkCount;
 
     if (
       !workerResponse.success ||
@@ -527,24 +640,22 @@ export async function compileUnifiedEditorialPdf(
       throw new Error('Buffer PDF inválido devuelto por el worker editorial');
     }
 
-    // PR 4.7.3 (P1 fail-closed): en libros v3, el worker DEBE certificar el conteo real
-    // de bloques "Caso Aplicado Resuelto" renderizados; jamás aceptar 0, undefined o parcial.
+    // PR 4.7.3 (P1 fail-closed estricto): en libros v3, el worker DEBE certificar conteo completo
+    // Y `countsSource === 'typst_query'` (jamás aceptar deterministic_input, undefined, 0 o parcial).
     if (scopeIsV3) {
-      const expectedAplicacionResueltaCount = Math.max(
-        1,
-        chapter.sesiones.filter((s) => Boolean(s.aplicacionResuelta)).length,
-      );
       const renderedAplicacionResueltaCount = workerResponse.renderedAplicacionResueltaCount;
-      if (
+      const missingOrPartialCount =
         typeof renderedAplicacionResueltaCount !== 'number' ||
         !Number.isFinite(renderedAplicacionResueltaCount) ||
         renderedAplicacionResueltaCount <= 0 ||
-        renderedAplicacionResueltaCount < expectedAplicacionResueltaCount
-      ) {
-        const reason =
-          `Render editorial v3 sin bloque Caso Aplicado Resuelto completo: ` +
-          `renderedAplicacionResueltaCount=${String(renderedAplicacionResueltaCount)} ` +
-          `(esperado >= ${expectedAplicacionResueltaCount})`;
+        renderedAplicacionResueltaCount < expectedAplicacionResueltaCount;
+      const missingTypstQueryProof = workerResponse.countsSource !== 'typst_query';
+      if (missingOrPartialCount || missingTypstQueryProof) {
+        const reason = missingOrPartialCount
+          ? `Render editorial v3 sin bloque Caso Aplicado Resuelto completo: ` +
+            `renderedAplicacionResueltaCount=${String(renderedAplicacionResueltaCount)} ` +
+            `(esperado >= ${expectedAplicacionResueltaCount})`
+          : `Render editorial v3 rechazado: se exige verificación Typst real (countsSource=${String(workerResponse.countsSource ?? 'undefined')}, esperado='typst_query')`;
         logger.error('[unified-editorial-compiler] ' + reason, {
           planningId: params.planningId,
           blockIndex: params.blockIndex,
@@ -607,6 +718,13 @@ export async function compileUnifiedEditorialPdf(
             scopeKey,
             sessionCount: chapter.sesiones.length,
             renderedAplicacionResueltaCount: workerResponse.renderedAplicacionResueltaCount ?? null,
+            countsSource: workerResponse.countsSource ?? null,
+            v3Verified: scopeIsV3 ? workerResponse.countsSource === 'typst_query' : false,
+            compileMode: compileModeResolution.mode,
+            chunkCount,
+            workerMemoryLimitMb: compileModeResolution.effectiveMemoryLimitMb,
+            typstPeakMemoryMb: workerResponse.typstPeakMemoryMb ?? null,
+            durationMs: workerResponse.durationMs,
             binaryVersion: workerResponse.binaryVersion,
             source: workerResponse.source,
           },
@@ -618,6 +736,7 @@ export async function compileUnifiedEditorialPdf(
         rememberHotEditorialCache(hotKey, {
           pdfStoragePath: upload.url,
           pageCount: workerResponse.pageCount,
+          v3Verified: scopeIsV3 ? workerResponse.countsSource === 'typst_query' : false,
         });
         await updateEditorialBookStatus(bookRecord.id, 'completed', {
           pdfStoragePath: upload.url,
@@ -633,6 +752,20 @@ export async function compileUnifiedEditorialPdf(
     }
 
     finalEngine = 'typst';
+    logger.info('[unified-editorial-compiler] Compilación editorial Typst completada:', {
+      planningId: params.planningId,
+      scopeKey,
+      engine: finalEngine,
+      compileMode: compileModeResolution.mode,
+      compileModeReason: compileModeResolution.reason,
+      chunkCount,
+      pageCount: workerResponse.pageCount,
+      durationMs: Date.now() - startedAt,
+      workerCompileMs: workerResponse.durationMs,
+      typstPeakMemoryMb: workerResponse.typstPeakMemoryMb ?? null,
+      workerMemoryLimitMb: compileModeResolution.effectiveMemoryLimitMb,
+      source: workerResponse.source,
+    });
     return {
       pdfBuffer: workerResponse.pdfBuffer,
       engine: 'typst',
@@ -640,6 +773,9 @@ export async function compileUnifiedEditorialPdf(
       contentHash,
       pageCount: workerResponse.pageCount,
       source: workerResponse.source,
+      compileMode: compileModeResolution.mode,
+      chunkCount,
+      typstPeakMemoryMb: workerResponse.typstPeakMemoryMb ?? null,
       rolloutDecision: rollout.decision,
       printEdition: Boolean(printEditionNormalized),
     };
@@ -648,7 +784,8 @@ export async function compileUnifiedEditorialPdf(
       err instanceof QuotaExceededError ||
       err instanceof V3ExportBlockedError ||
       err instanceof V3ContractUpgradeRequiredError ||
-      err instanceof V3EditorialRenderError
+      err instanceof V3EditorialRenderError ||
+      err instanceof EditorialWorkerCapabilitiesUnavailableError
     ) {
       abortedByQuota = true;
       throw err;

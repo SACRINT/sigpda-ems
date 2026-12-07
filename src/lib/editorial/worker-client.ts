@@ -8,7 +8,20 @@
 
 import { StudentChapter } from './student-content-model';
 import { compileStudentChapter, compileTypstSource, isTypstAvailable } from './typst-compiler';
+import {
+  EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
+  EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS,
+  EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
+  EditorialWorkerCapabilitiesUnavailableError,
+} from './semestral-chunker';
 import { logger } from '@/lib/logger';
+
+export {
+  EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
+  EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS,
+  EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
+  EditorialWorkerCapabilitiesUnavailableError,
+};
 
 export const EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS = 50000;
 export const EDITORIAL_WORKER_MAX_BUDGET_MS = 55000;
@@ -50,6 +63,31 @@ export interface WorkerCompileOptions {
   retryDelayMs?: number;
   /** Permite fallback a `typst` local en desarrollo cuando existe el binario. Default: true. */
   allowLocalFallback?: boolean;
+  /**
+   * Activa la verificación no-tautológica mediante `typst eval/query` en el worker.
+   * Default: false en producción (compila una sola vez y calcula conteos deterministas desde el modelo).
+   */
+  verifyRenderedQueries?: boolean;
+}
+
+export interface EditorialWorkerCapabilities {
+  /** True cuando GET /health respondió HTTP 200 con JSON válido. */
+  reachable: boolean;
+  templateVersion: string | null;
+  memoryLimitMb: number | null;
+  typstVersion: string | null;
+  compileTimeoutMs: number | null;
+  /**
+   * `true` si el worker anunció `chunkRender`, `false` si respondió 200 sin anunciarlo (worker viejo),
+   * `null` si `/health` no pudo consultarse (timeout, cold start o error de red).
+   */
+  supportsChunkRender: boolean | null;
+}
+
+export interface FetchWorkerCapabilitiesOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
 }
 
 export interface TypstSourceCompileOptions extends WorkerCompileOptions {
@@ -66,6 +104,7 @@ export interface WorkerCompileResponse {
   renderedSessionCount: number;
   renderedProductoIntegradorCount: number;
   renderedAplicacionResueltaCount?: number;
+  countsSource?: 'typst_query' | 'deterministic_input';
   binaryVersion: string;
   pdfBuffer: Buffer;
   source: 'remote_worker' | 'local_fallback';
@@ -93,6 +132,7 @@ interface WorkerRawPdfJson {
   renderedSessionCount?: number;
   renderedProductoIntegradorCount?: number;
   renderedAplicacionResueltaCount?: number;
+  countsSource?: 'typst_query' | 'deterministic_input';
   binaryVersion: string;
   pdfBase64?: string;
   error?: string;
@@ -258,28 +298,86 @@ async function postToEditorialWorker(
 }
 
 /**
+ * Consulta GET /health del worker editorial remoto para obtener versión de plantilla,
+ * límite real de memoria del contenedor (`memoryLimitMb`), versión de Typst y timeout configurado.
+ */
+export async function fetchEditorialWorkerCapabilities(
+  options: number | FetchWorkerCapabilitiesOptions = 5000,
+): Promise<EditorialWorkerCapabilities> {
+  const timeoutMs = typeof options === 'number' ? options : (options.timeoutMs ?? 5000);
+  const maxRetries = typeof options === 'number' ? 1 : Math.max(0, options.maxRetries ?? 1);
+  const retryDelayMs = typeof options === 'number' ? 500 : Math.max(0, options.retryDelayMs ?? 1000);
+
+  const unreachable: EditorialWorkerCapabilities = {
+    reachable: false,
+    templateVersion: null,
+    memoryLimitMb: null,
+    typstVersion: null,
+    compileTimeoutMs: null,
+    supportsChunkRender: null,
+  };
+  const workerUrl = process.env.EDITORIAL_WORKER_URL;
+  if (!workerUrl || workerUrl.trim().length === 0) {
+    return unreachable;
+  }
+
+  const healthUrl = `${workerUrl.replace(/\/+$/, '')}/health`;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await fetch(healthUrl, { signal: AbortSignal.timeout(timeoutMs) });
+      if (response.ok) {
+        const data = (await response.json()) as {
+          templateVersion?: unknown;
+          memoryLimitMb?: unknown;
+          typstVersion?: unknown;
+          compileTimeoutMs?: unknown;
+          supportsChunkRender?: unknown;
+          capabilities?: { chunkRender?: unknown };
+        };
+        return {
+          reachable: true,
+          templateVersion:
+            typeof data.templateVersion === 'string' && data.templateVersion.length > 0
+              ? data.templateVersion
+              : null,
+          memoryLimitMb:
+            typeof data.memoryLimitMb === 'number' && Number.isFinite(data.memoryLimitMb) && data.memoryLimitMb > 0
+              ? Math.round(data.memoryLimitMb)
+              : null,
+          typstVersion:
+            typeof data.typstVersion === 'string' && data.typstVersion.length > 0
+              ? data.typstVersion
+              : null,
+          compileTimeoutMs:
+            typeof data.compileTimeoutMs === 'number' && Number.isFinite(data.compileTimeoutMs) && data.compileTimeoutMs > 0
+              ? Math.round(data.compileTimeoutMs)
+              : null,
+          supportsChunkRender:
+            data.supportsChunkRender === true || data.capabilities?.chunkRender === true,
+        };
+      }
+      // Errores 4xx no transitorios en /health no necesitan reintento
+      if (response.status >= 400 && response.status < 500) {
+        return unreachable;
+      }
+    } catch {
+      // Reintentar en fallos transitorios / cold start
+    }
+    if (attempt < maxRetries && retryDelayMs > 0) {
+      await sleepMs(retryDelayMs * (attempt + 1));
+    }
+  }
+  return unreachable;
+}
+
+/**
  * Obtiene la versión de plantilla Typst (templateVersion, sha256) que el worker
  * remotamente está ejecutando, vía GET /health. Devuelve null si no hay worker
  * configurado o si /health no responde (timeout 5s).
  */
 export async function fetchEditorialWorkerTemplateVersion(timeoutMs = 5000): Promise<string | null> {
-  const workerUrl = process.env.EDITORIAL_WORKER_URL;
-  if (!workerUrl || workerUrl.trim().length === 0) {
-    return null;
-  }
-  try {
-    const healthUrl = `${workerUrl.replace(/\/+$/, '')}/health`;
-    const response = await fetch(healthUrl, { signal: AbortSignal.timeout(timeoutMs) });
-    if (!response.ok) {
-      return null;
-    }
-    const data = (await response.json()) as { templateVersion?: unknown };
-    return typeof data.templateVersion === 'string' && data.templateVersion.length > 0
-      ? data.templateVersion
-      : null;
-  } catch {
-    return null;
-  }
+  const caps = await fetchEditorialWorkerCapabilities(timeoutMs);
+  return caps.templateVersion;
 }
 
 /**
@@ -292,14 +390,21 @@ export async function dispatchToEditorialWorker(
   if (isRemoteEditorialWorkerConfigured()) {
     try {
       logger.info(`[worker-client] Despachando capítulo a worker remoto: ${process.env.EDITORIAL_WORKER_URL}`);
+      const effectiveTimeoutMs = options.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS;
       const data = await postToEditorialWorker(
         '/compile',
         {
           chapter,
-          options: { sourceDateEpoch: options.sourceDateEpoch ?? 0 },
+          options: {
+            sourceDateEpoch: options.sourceDateEpoch ?? 0,
+            timeoutMs: effectiveTimeoutMs,
+            ...(typeof options.verifyRenderedQueries === 'boolean'
+              ? { verifyRenderedQueries: options.verifyRenderedQueries }
+              : {}),
+          },
         },
         {
-          timeoutMs: options.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
+          timeoutMs: effectiveTimeoutMs,
           maxRetries: options.maxRetries,
           retryDelayMs: options.retryDelayMs,
         },
@@ -317,6 +422,7 @@ export async function dispatchToEditorialWorker(
         ...(typeof data.renderedAplicacionResueltaCount === 'number'
           ? { renderedAplicacionResueltaCount: data.renderedAplicacionResueltaCount }
           : {}),
+        ...(data.countsSource ? { countsSource: data.countsSource } : {}),
         binaryVersion: data.binaryVersion,
         pdfBuffer: Buffer.from(data.pdfBase64!, 'base64'),
         source: 'remote_worker',
@@ -339,6 +445,7 @@ export async function dispatchToEditorialWorker(
   logger.info('[worker-client] Ejecutando compilación editorial con typst-compiler local');
   const localResult = await compileStudentChapter(chapter, {
     sourceDateEpoch: options.sourceDateEpoch ?? 0,
+    verifyRenderedQueries: options.verifyRenderedQueries,
   });
 
   return {
@@ -353,6 +460,7 @@ export async function dispatchToEditorialWorker(
     ...(typeof localResult.renderedAplicacionResueltaCount === 'number'
       ? { renderedAplicacionResueltaCount: localResult.renderedAplicacionResueltaCount }
       : {}),
+    ...(localResult.countsSource ? { countsSource: localResult.countsSource } : {}),
     binaryVersion: localResult.binaryVersion,
     pdfBuffer: localResult.pdfBuffer,
     source: 'local_fallback',

@@ -288,6 +288,7 @@ describe('PR 4.7.3 — ?contract=v3 (422 en v2) y cero fallback silencioso ante 
       renderedSessionCount: 1,
       renderedProductoIntegradorCount: 1,
       renderedAplicacionResueltaCount: 1,
+      countsSource: 'typst_query',
       binaryVersion: 'typst 0.15.1',
       pdfBuffer: Buffer.from('%PDF-1.7\n' + 'x'.repeat(200)),
       source: 'remote_worker',

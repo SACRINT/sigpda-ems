@@ -10,6 +10,7 @@ import {
   V3ExportBlockedError,
 } from '@/lib/editorial/compose-student-sessions';
 import { QuotaExceededError } from '@/lib/platform/usage-quota-guard';
+import { EditorialWorkerCapabilitiesUnavailableError } from '@/lib/editorial/semestral-chunker';
 import type { Planning } from '@/types/planning';
 
 import { logger } from '@/lib/logger';
@@ -62,7 +63,7 @@ export async function GET(
       url.searchParams.get('printEdition') === '1';
     const requiredContract = url.searchParams.get('contract') === 'v3' ? 'v3' : undefined;
 
-    const { pdf, pdfEngine, pdfRolloutDecision } = await compileSemestralWorkbook(id, planning, {
+    const { pdf, pdfEngine, pdfCompileMode, pdfRolloutDecision } = await compileSemestralWorkbook(id, planning, {
       format: 'pdf',
       printEdition,
       requiredContract,
@@ -85,6 +86,7 @@ export async function GET(
         'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
         'Cache-Control': 'no-cache',
         ...(pdfEngine ? { 'X-Editorial-Engine': pdfEngine } : {}),
+        ...(pdfCompileMode ? { 'X-Editorial-Compile-Mode': pdfCompileMode } : {}),
         ...(pdfRolloutDecision ? { 'X-Editorial-Rollout': pdfRolloutDecision } : {}),
         ...(printEdition ? { 'X-Editorial-Print-Edition': 'bleed-3mm' } : {}),
       },
@@ -111,6 +113,18 @@ export async function GET(
           dropped: error.dropped,
         },
         { status: 422 }
+      );
+    }
+    if (error instanceof EditorialWorkerCapabilitiesUnavailableError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+        },
+        {
+          status: error.statusCode,
+          headers: { 'Retry-After': String(error.retryAfterSeconds) },
+        },
       );
     }
     if (error instanceof V3EditorialRenderError) {

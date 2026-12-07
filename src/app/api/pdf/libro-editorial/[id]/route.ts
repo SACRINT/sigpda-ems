@@ -33,13 +33,22 @@ import {
   getLatestEditorialBookForPlanning,
   updateEditorialBookStatus,
 } from '@/lib/editorial/editorial-db';
+import * as workerClient from '@/lib/editorial/worker-client';
 import {
   dispatchToEditorialWorker,
   EditorialWorkerError,
   fetchEditorialWorkerTemplateVersion,
   EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
   EDITORIAL_WORKER_MAX_BUDGET_MS,
+  type EditorialWorkerCapabilities,
 } from '@/lib/editorial/worker-client';
+import {
+  compileChapterWithOptionalChunking,
+  EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
+  EditorialWorkerCapabilitiesUnavailableError,
+  isCachedEditorialRecordV3Verified,
+  resolveSemestralCompileMode,
+} from '@/lib/editorial/semestral-chunker';
 import { isEditorialPdfStorageAvailable, uploadEditorialPdfToBlob } from '@/lib/editorial/blob-storage';
 import {
   StudentChapter,
@@ -66,15 +75,15 @@ import {
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
-export const maxDuration = 60; // Timeout máximo compatible con plan Hobby y Vercel Serverless
+export const maxDuration = 300; // Permite 72 sesiones por bloques (chunked <= 512 MB) con verificación Typst v3
 
 /**
- * Presupuesto de la auto-sanación con IA antes de componer (24 s). Deja margen
- * para el dispatch al worker Typst (~7 s), la subida a Blob y el guardado (5 s+)
- * dentro del maxDuration=60 s de Vercel. Si la IA se demora de más, la red de
- * seguridad determinista completa el resto sin bloquear la exportación.
+ * Presupuesto de la auto-sanación con IA antes de componer (24 s). Para capítulos <= 24 sesiones
+ * conserva presupuesto de 55 s; para compendios multi-bloque (> 24 sesiones) usa presupuesto
+ * extendido (280 s dentro de maxDuration=300 s) con compilación secuencial por bloques.
  */
 const EDITORIAL_REPAIR_DEADLINE_MS = 24_000;
+const EDITORIAL_MULTI_BLOCK_MAX_BUDGET_MS = 280_000;
 
 export { EDITORIAL_TEMPLATE_VERSION_FALLBACK, resolveEditorialTemplateVersion };
 
@@ -463,25 +472,62 @@ export async function POST(
       });
     }
 
+    const effectiveScopeIsV3 =
+      scopeIsV3 ||
+      chapter.sesiones.some((s) => s.contractVersion === 'v3' || Boolean(s.aplicacionResuelta));
+    const expectedAplicacionResueltaCount = effectiveScopeIsV3
+      ? Math.max(1, chapter.sesiones.filter((s) => Boolean(s.aplicacionResuelta)).length)
+      : 0;
+
     // Cálculo del content_hash del capítulo para deduplicación estricta.
     // El hash se ancla a la versión REAL de la plantilla Typst que el WORKER usará
     // al compilar (GET /health → templateVersion), no a la copia local de Vercel.
-    // Si Vercel y el worker divergen durante una carrera de despliegues, la caché
-    // queda etiquetada con lo que el worker compiló, evitando envenenarla con PDFs
-    // de diseño viejo (incidente hash ff2d67c466: Vercel con .typ nuevo → hash
-    // nuevo, pero worker con plantilla vieja → PDF viejo cacheado bajo hash nuevo).
-    // El prefijo 'v2' bumpa el esquema del hash para invalidar las entradas
-    // envenenadas previas (ancladas a la versión local de Vercel).
-    const workerTemplateVersion = await fetchEditorialWorkerTemplateVersion();
+    // Para libros v3 usa el prefijo 'v3-verify' para impedir que PDFs cacheados
+    // sin certificación Typst real colisionen con la caché verificada.
+    const isMultiBlock = chapter.sesiones.length > 24;
+    const fetchCapsFn = Object.keys(workerClient).includes('fetchEditorialWorkerCapabilities')
+      ? workerClient.fetchEditorialWorkerCapabilities
+      : undefined;
+    const workerCapabilities: EditorialWorkerCapabilities =
+      typeof fetchCapsFn === 'function'
+        ? await fetchCapsFn(
+            isMultiBlock
+              ? { timeoutMs: 8000, maxRetries: 2, retryDelayMs: 1000 }
+              : { timeoutMs: 5000, maxRetries: 1, retryDelayMs: 500 },
+          )
+        : {
+            reachable: true,
+            templateVersion: await fetchEditorialWorkerTemplateVersion(),
+            memoryLimitMb: null,
+            typstVersion: null,
+            compileTimeoutMs: null,
+            supportsChunkRender: false,
+          };
+    const workerTemplateVersion = workerCapabilities.templateVersion;
     const templateVersion = workerTemplateVersion ?? resolveEditorialTemplateVersion();
     if (!workerTemplateVersion) {
       logger.warn('[api/pdf/libro-editorial] /health del worker no disponible; usando versión local de plantilla para el hash', {
         localTemplateVersion: resolveEditorialTemplateVersion(),
       });
     }
+    const isRemoteCfgFn = Object.keys(workerClient).includes('isRemoteEditorialWorkerConfigured')
+      ? workerClient.isRemoteEditorialWorkerConfigured
+      : undefined;
+    const hasRemoteWorker =
+      typeof isRemoteCfgFn === 'function'
+        ? isRemoteCfgFn()
+        : Boolean(process.env.EDITORIAL_WORKER_URL?.trim());
+    const compileModeResolution = resolveSemestralCompileMode({
+      isSingleBlock: !isMultiBlock,
+      sessionCount: chapter.sesiones.length,
+      workerMemoryLimitMb: workerCapabilities.memoryLimitMb,
+      isRemoteWorker: hasRemoteWorker,
+      workerHealthReachable: workerCapabilities.reachable,
+      workerSupportsChunkRender: workerCapabilities.supportsChunkRender,
+    });
     const contentHash = crypto
       .createHash('sha256')
-      .update('v2')
+      .update(effectiveScopeIsV3 ? 'v3-verify' : 'v2')
       .update(templateVersion)
       .update(JSON.stringify(chapter))
       .digest('hex');
@@ -490,15 +536,24 @@ export async function POST(
     );
 
     // Revisar si ya existe un libro editorial completado con exactamente este content_hash.
-    // Solo cuenta como caché si el PDF puede leerse desde este entorno: un `local://`
-    // escrito en otra instancia (BD compartida) no es descargable y debe recompilarse.
+    // Solo cuenta como caché si el PDF puede leerse desde este entorno Y, en libros v3,
+    // si la metadata certifica verificación real con Typst (`typst_query` / `v3Verified`).
     const existing = await getEditorialBookByPlanningAndHash(planningId, contentHash);
     const existingServable =
       existing && existing.status === 'completed'
         ? await isEditorialPdfStorageAvailable(existing.pdf_storage_path)
         : false;
+    const existingV3Verified =
+      !effectiveScopeIsV3 ||
+      isCachedEditorialRecordV3Verified(existing?.metadata, expectedAplicacionResueltaCount);
 
-    if (existing && existing.status === 'completed' && existing.pdf_storage_path && existingServable) {
+    if (
+      existing &&
+      existing.status === 'completed' &&
+      existing.pdf_storage_path &&
+      existingServable &&
+      existingV3Verified
+    ) {
       logger.info(`[api/pdf/libro-editorial] Libro en caché detectado para hash ${contentHash}`);
       return NextResponse.json({
         success: true,
@@ -517,6 +572,32 @@ export async function POST(
         contentHash,
         pdfStoragePath: existing.pdf_storage_path,
       });
+    } else if (existing && existing.status === 'completed' && existingServable && !existingV3Verified) {
+      logger.warn('[api/pdf/libro-editorial] Registro v3 en caché sin certificación typst_query; se recompila:', {
+        contentHash,
+        editorialBookId: existing.id,
+      });
+    }
+
+    if (compileModeResolution.capabilitiesUnavailable) {
+      const capErr = new EditorialWorkerCapabilitiesUnavailableError();
+      logger.error(
+        '[api/pdf/libro-editorial] /health del worker remoto inaccesible tras reintentos en libro multi-bloque; abortando con 503 WORKER_CAPABILITIES_UNAVAILABLE:',
+        {
+          planningId,
+          sessions: chapter.sesiones.length,
+        },
+      );
+      return NextResponse.json(
+        {
+          error: capErr.message,
+          code: capErr.code,
+        },
+        {
+          status: capErr.statusCode,
+          headers: { 'Retry-After': String(capErr.retryAfterSeconds) },
+        },
+      );
     }
 
     // Crear registro en estado 'pending' en la tabla editorial_books
@@ -528,21 +609,26 @@ export async function POST(
         uac: chapter.uac,
         bloque: chapter.bloque,
         sessionCount: chapter.sesiones.length,
+        compileMode: compileModeResolution.mode,
       },
     });
 
     // Marcar como 'processing'
     await updateEditorialBookStatus(bookRecord.id, 'processing');
 
-    // Despachar compilación al worker container de Typst con presupuesto dinámico Vercel (< 60s, AUD-R3)
+    // Despachar compilación al worker container de Typst (en bloques <= 24 sesiones si > 24 y <= 512 MB)
     const elapsedMs = Date.now() - requestStartTime;
-    const remainingBudgetMs = EDITORIAL_WORKER_MAX_BUDGET_MS - elapsedMs;
+    const effectiveMaxBudgetMs = isMultiBlock
+      ? EDITORIAL_MULTI_BLOCK_MAX_BUDGET_MS
+      : EDITORIAL_WORKER_MAX_BUDGET_MS;
+    const remainingBudgetMs = effectiveMaxBudgetMs - elapsedMs;
     const MIN_REQUIRED_BUDGET_MS = 13000;
 
     if (remainingBudgetMs < MIN_REQUIRED_BUDGET_MS) {
       logger.warn('[api/pdf/libro-editorial] Presupuesto de tiempo insuficiente antes de despachar al worker:', {
         elapsedMs,
         remainingBudgetMs,
+        isMultiBlock,
       });
       await updateEditorialBookStatus(bookRecord.id, 'failed', {
         errorMessage: 'Presupuesto de ejecución agotado antes del despacho al compilador',
@@ -556,18 +642,36 @@ export async function POST(
       );
     }
 
-    // Reservar 5s de margen para la posterior subida a Vercel Blob y persistencia en BD
-    const dynamicTimeoutMs = Math.min(EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS, remainingBudgetMs - 5000);
+    // Reservar margen para subida a Vercel Blob y persistencia en BD
+    const reserveForUploadMs = isMultiBlock ? 10000 : 5000;
+    const workerTimeoutCapMs = isMultiBlock
+      ? EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS
+      : EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS;
+    const dynamicTimeoutMs = Math.min(workerTimeoutCapMs, remainingBudgetMs - reserveForUploadMs);
 
     logger.info(
-      `[api/pdf/libro-editorial] Despachando compilación a worker para book ${bookRecord.id} (timeout: ${dynamicTimeoutMs}ms)...`,
+      `[api/pdf/libro-editorial] Despachando compilación a worker para book ${bookRecord.id} (timeout: ${dynamicTimeoutMs}ms, mode: ${compileModeResolution.mode})...`,
     );
     let workerResponse;
+    let chunkCount = 1;
     try {
-      workerResponse = await dispatchToEditorialWorker(chapter, {
-        sourceDateEpoch: 0,
+      const compiled = await compileChapterWithOptionalChunking({
+        chapter,
+        compileModeResolution,
         timeoutMs: dynamicTimeoutMs,
+        verifyRenderedQueries: effectiveScopeIsV3,
+        dispatch: (targetChapter, dispatchOpts) => dispatchToEditorialWorker(targetChapter, dispatchOpts),
+        createTimeoutError: (message) =>
+          new EditorialWorkerError(message, {
+            statusCode: 504,
+            isTimeout: true,
+            isTransient: true,
+            attempts: 1,
+          }),
+        logContext: { planningId, scopeKey: 'libro-editorial' },
       });
+      workerResponse = compiled.workerResponse;
+      chunkCount = compiled.chunkCount;
     } catch (workerErr) {
       const errMsg = workerErr instanceof Error ? workerErr.message : String(workerErr);
       const isTimeout =
@@ -607,24 +711,22 @@ export async function POST(
       );
     }
 
-    // PR 4.7.3 (P1 fail-closed): en libros v3, el worker DEBE certificar el conteo de
-    // bloques "Caso Aplicado Resuelto" renderizados; rechazar undefined, 0 o conteo menor.
-    if (scopeIsV3) {
-      const expectedAplicacionResueltaCount = Math.max(
-        1,
-        chapter.sesiones.filter((s) => Boolean(s.aplicacionResuelta)).length,
-      );
+    // PR 4.7.3 (P1 fail-closed estricto): en libros v3, el worker DEBE certificar conteo completo
+    // Y `countsSource === 'typst_query'` (jamás aceptar deterministic_input, undefined, 0 o parcial).
+    if (effectiveScopeIsV3) {
       const renderedAplicacionResueltaCount = workerResponse.renderedAplicacionResueltaCount;
-      if (
+      const missingOrPartialCount =
         typeof renderedAplicacionResueltaCount !== 'number' ||
         !Number.isFinite(renderedAplicacionResueltaCount) ||
         renderedAplicacionResueltaCount <= 0 ||
-        renderedAplicacionResueltaCount < expectedAplicacionResueltaCount
-      ) {
-        const errMsg =
-          `Render editorial v3 sin bloque Caso Aplicado Resuelto completo: ` +
-          `renderedAplicacionResueltaCount=${String(renderedAplicacionResueltaCount)} ` +
-          `(esperado >= ${expectedAplicacionResueltaCount})`;
+        renderedAplicacionResueltaCount < expectedAplicacionResueltaCount;
+      const missingTypstQueryProof = workerResponse.countsSource !== 'typst_query';
+      if (missingOrPartialCount || missingTypstQueryProof) {
+        const errMsg = missingOrPartialCount
+          ? `Render editorial v3 sin bloque Caso Aplicado Resuelto completo: ` +
+            `renderedAplicacionResueltaCount=${String(renderedAplicacionResueltaCount)} ` +
+            `(esperado >= ${expectedAplicacionResueltaCount})`
+          : `Render editorial v3 rechazado: se exige verificación Typst real (countsSource=${String(workerResponse.countsSource ?? 'undefined')}, esperado='typst_query')`;
         logger.error('[api/pdf/libro-editorial] ' + errMsg, {
           planningId,
           editorialBookId: bookRecord.id,
@@ -675,6 +777,10 @@ export async function POST(
         renderedSessionCount: workerResponse.renderedSessionCount,
         renderedProductoIntegradorCount: workerResponse.renderedProductoIntegradorCount,
         renderedAplicacionResueltaCount: workerResponse.renderedAplicacionResueltaCount ?? null,
+        countsSource: workerResponse.countsSource ?? null,
+        v3Verified: effectiveScopeIsV3 ? workerResponse.countsSource === 'typst_query' : false,
+        compileMode: compileModeResolution.mode,
+        chunkCount,
         binaryVersion: workerResponse.binaryVersion,
         storageProvider: uploadResult.provider,
       },

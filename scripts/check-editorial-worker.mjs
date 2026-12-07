@@ -37,7 +37,8 @@ function computeLocalTemplateVersion() {
   const hash = crypto.createHash('sha256');
   for (const rel of files) {
     hash.update(rel);
-    hash.update(fs.readFileSync(path.join(templateDir, rel)));
+    const normalized = fs.readFileSync(path.join(templateDir, rel), 'utf8').replace(/\r\n/g, '\n');
+    hash.update(normalized, 'utf8');
   }
   return `tpl:${hash.digest('hex').slice(0, 16)}`;
 }
@@ -69,6 +70,9 @@ async function main() {
     templateVersion: data.templateVersion,
     localTemplateVersion: localVersion,
     templateMatches: data.templateVersion === localVersion,
+    supportsChunkRender: data.supportsChunkRender === true || data.capabilities?.chunkRender === true,
+    memoryLimitMb: data.memoryLimitMb ?? null,
+    compileTimeoutMs: data.compileTimeoutMs ?? null,
     fontsCount,
     uptimeSec: data.uptimeSec ?? data.uptimeSeconds ?? null,
   }, null, 2));
