@@ -9,6 +9,7 @@ import {
   planeacionesOrchestrator,
   PlaneacionOrchestratorError,
 } from '@/lib/planeaciones/orchestrator';
+import { triggerPlanningQualityIngestion } from '@/lib/analytics/pipeline';
 
 export const maxDuration = 120;
 
@@ -142,6 +143,7 @@ export async function POST(req: Request) {
         });
 
         if (planningId) {
+          let evalPersisted = false;
           try {
             await db`
               UPDATE plannings
@@ -149,8 +151,12 @@ export async function POST(req: Request) {
                   updated_at = NOW()
               WHERE id = ${planningId}::uuid
             `;
+            evalPersisted = true;
           } catch (dbErr) {
             logger.error('Error persistiendo evaluation_json en Neon DB:', dbErr);
+          }
+          if (evalPersisted) {
+            await triggerPlanningQualityIngestion(String(planningId));
           }
         }
 
@@ -176,6 +182,7 @@ export async function POST(req: Request) {
 
     // Persistir resultado en la base de datos para que no se pierda al salir
     if (planningId) {
+      let evalPersisted = false;
       try {
         await db`
           UPDATE plannings
@@ -183,8 +190,12 @@ export async function POST(req: Request) {
               updated_at = NOW()
           WHERE id = ${planningId}::uuid
         `;
+        evalPersisted = true;
       } catch (dbErr) {
         logger.error('Error persistiendo evaluation_json en Neon DB:', dbErr);
+      }
+      if (evalPersisted) {
+        await triggerPlanningQualityIngestion(String(planningId));
       }
     }
 

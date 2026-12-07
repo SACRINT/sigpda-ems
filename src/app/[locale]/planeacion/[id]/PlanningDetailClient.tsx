@@ -328,6 +328,7 @@ function PlanningDetailModular({
   const findExtra = useCallback(
     (type: string, keyIndex: number | null, title?: string, sessionNum?: number) => {
       return extras.find((ex) => {
+        if (ex.rawTypeQuarantined) return false;
         if (ex.type !== type) return false;
         const rawEx = ex as unknown as { key_index?: number | null; keyIndex?: number | null };
         const exKey = ex.keyIndex !== undefined && ex.keyIndex !== null ? ex.keyIndex : (rawEx.key_index ?? null);

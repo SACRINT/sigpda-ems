@@ -32,7 +32,21 @@ import { sanitizeWorkbookResourceUrls } from '@/lib/resources/workbook-sanitizer
 import { resolveSchoolIdentity } from '@/lib/school-identity';
 import { resolveCurricularBlocks } from '@/lib/curricular-blocks';
 import { extractCurriculumContext } from './curriculum-context-agent';
-import { buildBlockBlueprint } from './blueprint-architect-agent';
+import {
+  buildBlockBlueprint,
+  assignProjectPiecesToMissions,
+} from './blueprint-architect-agent';
+import { resolveProjectBackboneRollout } from './project-backbone-rollout';
+import {
+  generateOrReuseSemesterProjectBackbone,
+  extractBlockProjectSlice,
+  linkSliceWithEvaluationPlan,
+  buildProjectBackboneRef,
+} from './project-backbone-agent';
+import {
+  assertBlockProjectBackboneCoherence,
+  attachTransientBlockProjectSlice,
+} from './project-backbone-integrity';
 import {
   computeContentBudget,
   resolveMissionBudgetsForBlueprint,
@@ -66,14 +80,34 @@ import {
 } from './planning-content-alignment';
 import { detectFallbackWords, type WriterInput, type WriterOutput, type PlanningActivities } from './writers/writer-contract';
 import { validateBlockCrossContamination } from './cross-contamination-guard';
+import { resolveDiversifiedEvaluationRollout } from './evaluation-rollout';
+import {
+  selectBlockEvaluationPlan,
+  assertValidBlockEvaluationPlan,
+} from './evaluation-plan-selector';
+import {
+  generateDiversifiedEvaluationInstruments,
+  attachTransientEvaluationDocuments,
+} from './evaluation-instrument-generator';
+import {
+  buildSessionMicroInstrumentsAndCompendium,
+  type EvaluationExtraDocumentDraft,
+} from './session-micro-instrument-builder';
+import { computeEvaluationExtrasHash } from './evaluation-integrity';
+import { obtenerInstrumentoPorId } from '@/lib/catalogo-instrumentos';
 import type {
   ActiveWorkTextbook,
+  BlockEvaluationPlan,
+  BlockProjectSlice,
   CanonicalSeed,
   GenerationProgressState,
+  ProjectBackboneRef,
   ProjectSection,
   EvaluationSection,
   MissionSection,
+  SemesterProjectBackbone,
   SessionPlan,
+  SessionProjectPiece,
 } from '@/types/work-textbook';
 import type {
   Planning,
@@ -154,6 +188,12 @@ export interface OrchestratorOptions {
     writerType: WriterOutput['type'],
     rawNarrativeJson: string
   ) => void | Promise<void>;
+  /** Override opcional del rollout de evaluación diversificada (PR 5.1; respeta kill-switch env). */
+  diversifiedEvaluation?: boolean;
+  /** Override opcional del rollout de diseño inverso SemesterProjectBackbone (PR 5.2; respeta kill-switch env). */
+  projectBackbone?: boolean;
+  /** Timestamp ISO inyectable para determinismo en pruebas editoriales. */
+  generatedAt?: string;
 }
 
 /**
@@ -369,6 +409,83 @@ export async function generateBlockWorkTextbook(
     hasExistingExtras: false,
   });
 
+  const deterministicPlanTimestamp =
+    options.generatedAt ||
+    (rawPlanning.updated_at instanceof Date
+      ? rawPlanning.updated_at.toISOString()
+      : typeof rawPlanning.updated_at === 'string' && rawPlanning.updated_at
+        ? rawPlanning.updated_at
+        : rawPlanning.updatedAt instanceof Date
+          ? rawPlanning.updatedAt.toISOString()
+          : typeof rawPlanning.updatedAt === 'string' && rawPlanning.updatedAt
+            ? rawPlanning.updatedAt
+            : '1970-01-01T00:00:00.000Z');
+  const workbookGeneratedAt = options.generatedAt || new Date().toISOString();
+
+  // ── Fase 3.5 (PR 5.1): Selector determinista pre-writers ($0 IA) ─────────
+  const diversifiedRollout = resolveDiversifiedEvaluationRollout({
+    planningId,
+    teacherId: planning.teacherId,
+    uacName: planning.uacName,
+    explicitOverride: options.diversifiedEvaluation,
+  });
+  const preWriterEvaluationPlan = diversifiedRollout.enabled
+    ? selectBlockEvaluationPlan({
+        blueprint,
+        planning,
+        curriculum: curriculumContext,
+        generatedAt: deterministicPlanTimestamp,
+      })
+    : null;
+  const preWriterSummativeCatalog = preWriterEvaluationPlan
+    ? obtenerInstrumentoPorId(preWriterEvaluationPlan.blockSummative.instrumentId)
+    : undefined;
+
+  // ── Fase 3.6 (PR 5.2): Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N) ─
+  const backboneRollout = resolveProjectBackboneRollout({
+    planningId,
+    teacherId: planning.teacherId,
+    uacName: planning.uacName,
+    cct: identidadEscolar.cct,
+    blockIndex,
+    explicitOverride: options.projectBackbone,
+  });
+  const isPremiumTeacher =
+    (diversifiedRollout.enabled || backboneRollout.enabled) &&
+    typeof aiProvider.resolveUserIsPremium === 'function'
+      ? await aiProvider.resolveUserIsPremium(planning.teacherId).catch(() => false)
+      : false;
+
+  let semesterBackbone: SemesterProjectBackbone | null = null;
+  let activeProjectSlice: BlockProjectSlice | null = null;
+  let piecesByMissionIndex = new Map<number, SessionProjectPiece[]>();
+  const blueprintStartSession =
+    blueprint.sessions.length > 0
+      ? Math.min(...blueprint.sessions.map((s) => s.sessionNum))
+      : 1;
+
+  if (backboneRollout.enabled) {
+    const backboneResult = await generateOrReuseSemesterProjectBackbone({
+      planning,
+      paecContext: teacherContext.paecProjectName,
+      sessionsPerBlockOverride: budget.sessionsPerBlock,
+      generatedAt: deterministicPlanTimestamp,
+      signal: options.signal,
+      isPremium: isPremiumTeacher,
+      remainingBudgetMs: Math.max(10_000, MAX_ORCHESTRATOR_BUDGET_MS - (Date.now() - startTime)),
+    });
+    semesterBackbone = backboneResult.backbone;
+    const rawSlice = extractBlockProjectSlice(semesterBackbone, blockIndex);
+    activeProjectSlice = linkSliceWithEvaluationPlan(
+      rawSlice,
+      preWriterEvaluationPlan,
+      blueprintStartSession
+    );
+    piecesByMissionIndex = assignProjectPiecesToMissions(blueprint.missions, activeProjectSlice, {
+      startSession: blueprintStartSession,
+    });
+  }
+
   // ── Fase 4: Semilla Canónica (opt-in, solo con semillas auditadas) ─────
   // Por defecto NO se reutilizan semillas: una semilla vieja puede reinyectar
   // contenido contaminado aunque el writer genere el resto del bloque.
@@ -451,6 +568,25 @@ export async function generateBlockWorkTextbook(
     percent: 35,
   });
 
+  const resolveWriterBackboneContext = (
+    writerType: WriterOutput['type']
+  ): WriterInput['blockProjectBackbone'] => {
+    if (!semesterBackbone || !activeProjectSlice) return undefined;
+    const targetMission =
+      blueprint.missions.find((m) => m.missionType === writerType) ?? blueprint.missions[0];
+    const assignedPieces = targetMission
+      ? piecesByMissionIndex.get(targetMission.missionIndex) ?? []
+      : [];
+    return {
+      semesterProjectTitle: semesterBackbone.semesterProjectTitle,
+      blockMilestoneTitle: activeProjectSlice.blockMilestoneTitle,
+      blockDeliverableName: activeProjectSlice.blockDeliverableName,
+      assemblySummary: activeProjectSlice.assemblySummary,
+      assignedPieces,
+      startSession: blueprintStartSession,
+    };
+  };
+
   const buildWriterInput = (
     writerType: WriterOutput['type'],
     requiredTerms: string[]
@@ -464,6 +600,16 @@ export async function generateBlockWorkTextbook(
       : undefined,
     surgicalSessionDirectives: options.surgicalSessionDirectivesByWriter?.[writerType],
     cachedSessionPlans: options.previousPartialSessionPlans?.[writerType],
+    blockProjectBackbone: resolveWriterBackboneContext(writerType),
+    diversifiedEvaluationHint:
+      writerType === 'evaluation' && preWriterEvaluationPlan
+        ? {
+            blockSummativeId: preWriterEvaluationPlan.blockSummative.instrumentId,
+            blockSummativeName: preWriterEvaluationPlan.blockSummative.instrumentName,
+            blockSummativeType: preWriterEvaluationPlan.blockSummative.extraType,
+            dimensiones: preWriterSummativeCatalog?.dimensionesBase ?? [],
+          }
+        : undefined,
     onPartialSessionPlans: options.onPartialSessionPlansCheckpoint
       ? (plans) => options.onPartialSessionPlansCheckpoint!(writerType, plans)
       : undefined,
@@ -656,6 +802,7 @@ export async function generateBlockWorkTextbook(
             ...baseWriterInput,
             targetWords: effectiveMissionBudgets[writerType].targetWords,
             alignmentDirective: expansionDirective,
+            blockProjectBackbone: resolveWriterBackboneContext(writerType),
           };
 
           let reRunOutput: WriterOutput;
@@ -753,6 +900,7 @@ export async function generateBlockWorkTextbook(
                 ...baseWriterInput,
                 targetWords: effectiveMissionBudgets[writerType].targetWords,
                 alignmentDirective,
+                blockProjectBackbone: resolveWriterBackboneContext(writerType),
                 previousOutput: own,
                 surgicalSessionTerms,
               };
@@ -917,6 +1065,16 @@ export async function generateBlockWorkTextbook(
   const projectSection: ProjectSection = projectOut.projectSection;
   const evaluationSection: EvaluationSection = evalOut.evaluationSection;
 
+  if (activeProjectSlice) {
+    assertBlockProjectBackboneCoherence({
+      slice: activeProjectSlice,
+      missions,
+      projectSection,
+      diversifiedPlan: null,
+      startSession: blueprintStartSession,
+    });
+  }
+
   if (validation.accepted && validation.qualityWarning) {
     logger.warn(
       `[Orchestrator] Bloque ${blockIndex} aceptado con advertencia editorial: ` +
@@ -1049,6 +1207,76 @@ export async function generateBlockWorkTextbook(
       ? 'v3'
       : 'v2';
 
+  let diversifiedEvaluationDocs: EvaluationExtraDocumentDraft[] = [];
+  let finalizedEvaluationSection: EvaluationSection = evaluationSection;
+
+  if (diversifiedRollout.enabled && preWriterEvaluationPlan) {
+    await notifyProgress({
+      phase: 'validating',
+      currentStep: 'Generando instrumentos diversificados y micro-evaluaciones de sesión...',
+      percent: 96,
+    });
+
+    const generatedInstruments = await generateDiversifiedEvaluationInstruments({
+      plan: preWriterEvaluationPlan,
+      missions,
+      projectSection,
+      evaluationSection,
+      planning,
+      curriculum: curriculumContext,
+      teacherId: planning.teacherId,
+      isPremium: isPremiumTeacher,
+      signal,
+      budgetDeadlineMs,
+    });
+
+    const microResult = buildSessionMicroInstrumentsAndCompendium({
+      plan: generatedInstruments.plan,
+      missions,
+      sessionPlans: allSessionPlans,
+      blockName,
+      uacName: planning.uacName,
+      schoolName: identidadEscolar.schoolName,
+      projectSlice: activeProjectSlice,
+    });
+
+    diversifiedEvaluationDocs = [
+      ...generatedInstruments.documents,
+      microResult.compendiumDocument,
+    ];
+    const renderedExtrasHash = computeEvaluationExtrasHash(diversifiedEvaluationDocs);
+
+    const completeDiversifiedPlan: BlockEvaluationPlan = {
+      ...generatedInstruments.plan,
+      sessionMicroInstruments: microResult.microInstruments,
+      microCompendiumTitle: microResult.compendiumDocument.title,
+      microCompendiumHash: microResult.compendiumDocument.contentHash,
+      renderedExtrasHash,
+      generatedAt: deterministicPlanTimestamp,
+    };
+
+    assertValidBlockEvaluationPlan(completeDiversifiedPlan, budget.sessionsPerBlock, missions.length);
+    if (activeProjectSlice) {
+      assertBlockProjectBackboneCoherence({
+        slice: activeProjectSlice,
+        missions,
+        projectSection,
+        diversifiedPlan: completeDiversifiedPlan,
+        startSession: blueprintStartSession,
+      });
+    }
+    finalizedEvaluationSection = {
+      ...evaluationSection,
+      source: 'generated_fresh',
+      diversifiedPlan: completeDiversifiedPlan,
+    };
+  }
+
+  const projectBackboneRef: ProjectBackboneRef | undefined =
+    semesterBackbone && activeProjectSlice
+      ? buildProjectBackboneRef(semesterBackbone, (blockIndex as 0 | 1 | 2))
+      : undefined;
+
   const activeWorkTextbook: ActiveWorkTextbook = {
     id: `wtb-${planningId}-b${blockIndex}`,
     planningId,
@@ -1076,7 +1304,7 @@ export async function generateBlockWorkTextbook(
       aiWords,
       fallbackWords,
     },
-    generatedAt: new Date().toISOString(),
+    generatedAt: workbookGeneratedAt,
     qualityScore: validation.qualityScore,
     qualityWarning:
       validation.qualityWarning ||
@@ -1101,7 +1329,8 @@ export async function generateBlockWorkTextbook(
     tableOfContents,
     missions,
     projectSection,
-    evaluationSection,
+    evaluationSection: finalizedEvaluationSection,
+    ...(projectBackboneRef ? { projectBackboneRef } : {}),
   };
 
   activeWorkTextbook.planningAlignment = {
@@ -1119,6 +1348,12 @@ export async function generateBlockWorkTextbook(
     );
   }
   const finalizedWorkbook = sanitizedWorkbook;
+  if (diversifiedEvaluationDocs.length > 0) {
+    attachTransientEvaluationDocuments(finalizedWorkbook, diversifiedEvaluationDocs);
+  }
+  if (activeProjectSlice) {
+    attachTransientBlockProjectSlice(finalizedWorkbook, activeProjectSlice);
+  }
 
   // ── Fase 10: Persistencia en DB con Versionamiento ─────────────────────
   // Si persistWorkbook es false (ej. ejecutado por el worker con persistencia única), el worker guardará al completar.
@@ -1130,7 +1365,30 @@ export async function generateBlockWorkTextbook(
       );
       finalizedWorkbook.qualityWarning = true;
     }
-    if (jobId) {
+    if (finalizedWorkbook.evaluationSection?.diversifiedPlan) {
+      const { cascadeBlockMaterials } = await import('./cascade-block-materials');
+      const cascadeRes = await cascadeBlockMaterials(
+        planningId,
+        blockIndex,
+        finalizedWorkbook,
+        planning.teacherId,
+        {
+          jobId,
+          leaseId,
+          uacName: planning.uacName,
+          component: planning.component,
+          curriculumName: planning.curriculumName || undefined,
+          failOnAnyError: true,
+          persistWorkbookAtomically: true,
+          diversifiedEvaluationDocuments: diversifiedEvaluationDocs,
+        }
+      );
+      if (!cascadeRes.success) {
+        throw new Error(
+          `[Orchestrator] Persistencia atómica fail-closed abortada en bloque ${blockIndex}: ${cascadeRes.error || 'error desconocido'}`
+        );
+      }
+    } else if (jobId) {
       await saveBlockWorkbook(planningId, blockIndex, finalizedWorkbook, jobId, leaseId);
     } else {
       await saveBlockWorkbook(planningId, blockIndex, finalizedWorkbook);

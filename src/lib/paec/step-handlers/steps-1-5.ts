@@ -8,6 +8,8 @@ import {
   type PaecAcademicBaseline,
 } from '@/lib/prompts/paec-prompts';
 import { getZoneContextForSchool } from '@/lib/zone-sync-service';
+import { getInegiDemographics } from '@/lib/data/inegi-localidades-puebla';
+import { parseInegiHtml, type InegiLocalidadDemographics } from '@/lib/inegi-demographic-parser';
 import {
   extractCleanTopicFromCatalog,
   formatCurricularCatalogForPrompt,
@@ -47,7 +49,8 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
         const comm = JSON.stringify(project.community_context);
         const school = JSON.stringify(project.school_context);
 
-        // Línea base estadística oficial (911/F11 y Cartografía de Zona)
+        // Línea base estadística oficial (911/F11, Cartografía de Zona e INEGI Censo 2020)
+        const commCtx = project.community_context as Record<string, unknown> | undefined;
         const schoolCtx = project.school_context as Record<string, unknown> | undefined;
         let baseline: PaecAcademicBaseline | null = (schoolCtx?.academicBaseline as PaecAcademicBaseline | undefined) ?? null;
 
@@ -70,6 +73,36 @@ export async function handlePaecSteps1To5(ctx: PaecStepHandlerContext): Promise<
               logger.warn(`[PAEC Paso 1] Error obteniendo contexto estadístico de zona para ${cct}:`, err);
             }
           }
+        }
+
+        // Ingestión demográfica oficial INEGI (HTML cargado o catálogo territorial; null si no coincide)
+        let inegiDemographics: InegiLocalidadDemographics | null =
+          baseline?.inegiDemographics ?? null;
+        if (!inegiDemographics) {
+          const rawInegiHtml =
+            (typeof schoolCtx?.inegiHtml === 'string' && schoolCtx.inegiHtml) ||
+            (typeof commCtx?.inegiHtml === 'string' && commCtx.inegiHtml) ||
+            null;
+          if (rawInegiHtml) {
+            inegiDemographics = parseInegiHtml(rawInegiHtml);
+          }
+        }
+        if (!inegiDemographics) {
+          const municipio =
+            typeof schoolCtx?.municipality === 'string' ? schoolCtx.municipality.trim() : '';
+          const localidad =
+            (typeof schoolCtx?.locality === 'string' && schoolCtx.locality.trim()) ||
+            (typeof commCtx?.location === 'string' && commCtx.location.trim()) ||
+            '';
+          if (localidad) {
+            inegiDemographics = getInegiDemographics(municipio || null, localidad);
+          }
+        }
+        if (inegiDemographics) {
+          baseline = {
+            ...(baseline ?? {}),
+            inegiDemographics,
+          };
         }
 
         userPrompt = buildPrompt1Diagnostico(comm, school, (project.problem_statement || project.problemStatement), baseline);

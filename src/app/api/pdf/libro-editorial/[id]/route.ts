@@ -456,6 +456,9 @@ export async function POST(
         ...(isPublishingV2 && composed.evaluationSections.length > 0
           ? { evaluationSections: composed.evaluationSections }
           : {}),
+        ...(isPublishingV2 && composed.projectMaps && composed.projectMaps.length > 0
+          ? { projectMaps: composed.projectMaps }
+          : {}),
         sesiones: finalSessions,
       });
     }

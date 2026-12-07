@@ -284,6 +284,9 @@ export async function compileUnifiedEditorialPdf(
       {
         uac_name: params.planning.uacName,
         workbooks_json: scopedWorkbooks,
+        project_backbone_json:
+          params.planning.projectBackboneJson ??
+          (params.planning as { project_backbone_json?: unknown }).project_backbone_json,
       },
       { sceneFileExists },
     );
@@ -382,6 +385,9 @@ export async function compileUnifiedEditorialPdf(
       ...(composed.projectSections.length > 0 ? { projectSections: composed.projectSections } : {}),
       ...(composed.evaluationSections.length > 0
         ? { evaluationSections: composed.evaluationSections }
+        : {}),
+      ...(composed.projectMaps && composed.projectMaps.length > 0
+        ? { projectMaps: composed.projectMaps }
         : {}),
       ...(printEditionNormalized ? { printEdition: printEditionNormalized } : {}),
       sesiones: enrichedSessions,

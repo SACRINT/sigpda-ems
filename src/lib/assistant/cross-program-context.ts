@@ -159,67 +159,409 @@ export const PROGRAM_SYSTEM_REGISTRY: Record<ProgramaPlataforma, IProgramSystem>
 
 export const PROGRAM_REGISTRY = PROGRAM_SYSTEM_REGISTRY;
 
+export interface CrossProgramPmcData {
+  found?: boolean;
+  projectId?: string;
+  schoolName?: string;
+  schoolCct?: string;
+  schoolZone?: string;
+  status?: "draft" | "completed" | "none";
+  currentStep?: number;
+  cicloEscolar?: string;
+  metaPrincipal?: string;
+  fase?: string;
+  categoriasPriorizadasCount?: number;
+  indicadoresAcademicos?: {
+    matricula?: number;
+    abandono_ant?: number;
+    et_ant?: number;
+    reprobacion_ant?: number;
+    aprobacion_ant?: number;
+  };
+}
+
+export interface CrossProgramCartografiaData {
+  cct?: string;
+  zona?: string;
+  promedioAbandono?: number;
+  promedioEficiencia?: number;
+  problematicasComunes?: string[];
+}
+
+export interface CrossProgramRelatedData {
+  paecData?: { projectName?: string; problem?: string };
+  cartografiaData?: CrossProgramCartografiaData;
+  pmcData?: CrossProgramPmcData;
+}
+
 export interface CrossProgramContextResult {
   activeProgram: IProgramSystem;
   primaryEntityName?: string;
   relatedProgramIds: ProgramaPlataforma[];
   integrationNotes: string[];
+  relatedData?: CrossProgramRelatedData;
+  bridgeSummary: string;
+  suggestedCrossActions: QuickAction[];
   contexto: ContextoAsistente;
 }
 
+interface CrossProgramSpec {
+  relatedProgramIds: ProgramaPlataforma[];
+  baseNote: string;
+  resolvePrimaryEntity: (
+    ctx: ContextoAsistente,
+    related?: CrossProgramRelatedData
+  ) => string | undefined;
+  buildActions: (
+    ctx: ContextoAsistente,
+    related?: CrossProgramRelatedData
+  ) => QuickAction[];
+}
+
+function withActionLabels(action: QuickAction): QuickAction {
+  return {
+    ...action,
+    etiqueta: action.etiqueta || action.titulo,
+    label: action.label || action.titulo,
+  };
+}
+
+function formatMetricVal(val: number | undefined, suffix = ""): string | undefined {
+  if (typeof val !== "number" || !Number.isFinite(val)) return undefined;
+  return `${val}${suffix}`;
+}
+
+export function formatZonaLabel(zona: string): string {
+  const clean = zona.trim();
+  return /^zona\b/i.test(clean) ? clean : `Zona ${clean}`;
+}
+
+export function formatPmcIndicatorsSummary(
+  pmcData?: CrossProgramPmcData
+): string | undefined {
+  if (!pmcData || pmcData.found === false) return undefined;
+
+  const parts: string[] = [];
+  if (pmcData.status) {
+    parts.push(`estado ${pmcData.status}`);
+  }
+  if (typeof pmcData.currentStep === "number" && Number.isFinite(pmcData.currentStep)) {
+    parts.push(`paso ${pmcData.currentStep}/8`);
+  }
+  if (pmcData.schoolZone) {
+    parts.push(pmcData.schoolZone);
+  }
+  if (pmcData.fase) {
+    parts.push(`fase ${pmcData.fase}`);
+  }
+  if (pmcData.metaPrincipal) {
+    parts.push(`meta: ${pmcData.metaPrincipal}`);
+  }
+  if (
+    typeof pmcData.categoriasPriorizadasCount === "number" &&
+    Number.isFinite(pmcData.categoriasPriorizadasCount)
+  ) {
+    parts.push(`${pmcData.categoriasPriorizadasCount} categorías priorizadas`);
+  }
+
+  const ind = pmcData.indicadoresAcademicos;
+  if (ind) {
+    const metrics: string[] = [];
+    const matricula = formatMetricVal(ind.matricula);
+    const abandono = formatMetricVal(ind.abandono_ant, "%");
+    const et = formatMetricVal(ind.et_ant, "%");
+    const reprobacion = formatMetricVal(ind.reprobacion_ant, "%");
+    const aprobacion = formatMetricVal(ind.aprobacion_ant, "%");
+
+    if (matricula !== undefined) metrics.push(`matrícula ${matricula}`);
+    if (abandono !== undefined) metrics.push(`abandono ${abandono}`);
+    if (et !== undefined) metrics.push(`eficiencia terminal ${et}`);
+    if (reprobacion !== undefined) metrics.push(`reprobación ${reprobacion}`);
+    if (aprobacion !== undefined) metrics.push(`aprobación ${aprobacion}`);
+    if (metrics.length > 0) {
+      parts.push(`indicadores (${metrics.join(", ")})`);
+    }
+  }
+
+  return parts.length > 0 ? parts.join(" | ") : undefined;
+}
+
+const CROSS_PROGRAM_SPECS: Record<ProgramaPlataforma, CrossProgramSpec> = {
+  planeaciones: {
+    relatedProgramIds: ["paec", "pmc"],
+    baseNote: "Articulado con problemáticas del PAEC territorial y metas del PMC CREAA.",
+    resolvePrimaryEntity: (ctx) => ctx.detallesMediaSuperior?.uac || ctx.plantel?.nombre,
+    buildActions: (ctx, related) => {
+      const paecName = ctx.detallesMediaSuperior?.paecNombre || related?.paecData?.projectName;
+      const pmcSummary = formatPmcIndicatorsSummary(related?.pmcData);
+      return [
+        withActionLabels({
+          id: "cross-plan-paec",
+          titulo: "Articular con PAEC",
+          prompt: paecName
+            ? `Vincula el Reto Situado y las sesiones de esta UAC con el proyecto PAEC "${paecName}".`
+            : "Propón cómo articular el Reto Situado de esta UAC con una problemática comunitaria del PAEC.",
+          categoria: "estrategia",
+          campoObjetivo: "retoSituado",
+        }),
+        withActionLabels({
+          id: "cross-plan-pmc",
+          titulo: "Conectar con Metas PMC",
+          prompt: pmcSummary
+            ? `Alinea las actividades formativas con los indicadores del PMC del plantel (${pmcSummary}).`
+            : "Sugiere cómo apoyar las metas de permanencia y aprobación del PMC CREAA desde esta planeación.",
+          categoria: "normativa",
+        }),
+      ];
+    },
+  },
+  paec: {
+    relatedProgramIds: ["planeaciones", "pmc", "cartografia"],
+    baseNote: "Vínculo bidireccional con Planeaciones, Cartografía de Zona y Metas del PMC CREAA.",
+    resolvePrimaryEntity: (ctx, related) =>
+      ctx.detallesMediaSuperior?.paecNombre || related?.paecData?.projectName || ctx.plantel?.nombre,
+    buildActions: (_ctx, related) => {
+      const pmcSummary = formatPmcIndicatorsSummary(related?.pmcData);
+      return [
+        withActionLabels({
+          id: "cross-paec-planeaciones",
+          titulo: "Derivar a Planeaciones UAC",
+          prompt:
+            "Traduce el proyecto PAEC en evidencias y progresiones transversales concretas para Planeaciones Didácticas.",
+          categoria: "estrategia",
+        }),
+        withActionLabels({
+          id: "cross-paec-pmc",
+          titulo: "Alinear PAEC con PMC",
+          prompt: pmcSummary
+            ? `Integra las líneas de acción del PAEC con los indicadores actuales del PMC (${pmcSummary}).`
+            : "Explica cómo alinear las metas del PAEC con las categorías priorizadas del PMC CREAA.",
+          categoria: "normativa",
+        }),
+      ];
+    },
+  },
+  pmc: {
+    relatedProgramIds: ["paec", "cartografia", "planeaciones"],
+    baseNote: "Alineación con diagnóstico de Cartografía de Zona, PAEC y Planeaciones.",
+    resolvePrimaryEntity: (ctx, related) =>
+      ctx.plantel?.nombre || related?.pmcData?.schoolName || ctx.documentoId,
+    buildActions: (_ctx, related) => {
+      const zonaRef = related?.cartografiaData?.zona || related?.pmcData?.schoolZone;
+      return [
+        withActionLabels({
+          id: "cross-pmc-cartografia",
+          titulo: "Cruzar con Cartografía",
+          prompt: zonaRef
+            ? `Contrasta los indicadores del PMC con el diagnóstico de Cartografía de Zona (${zonaRef}).`
+            : "Compara los indicadores académicos del PMC con el promedio y metas de la Cartografía de Zona.",
+          categoria: "normativa",
+        }),
+        withActionLabels({
+          id: "cross-pmc-paec",
+          titulo: "Vincular Metas con PAEC",
+          prompt:
+            "Conecta las metas prioritarias del PMC CREAA con intervenciones comunitarias del PAEC.",
+          categoria: "estrategia",
+        }),
+      ];
+    },
+  },
+  horarios: {
+    relatedProgramIds: ["cartografia", "planeaciones"],
+    baseNote: "Validación contra mapa curricular de Cartografía y asignaturas de Planeaciones.",
+    resolvePrimaryEntity: (ctx) => ctx.plantel?.nombre || ctx.documentoId,
+    buildActions: () => [
+      withActionLabels({
+        id: "cross-horarios-cartografia",
+        titulo: "Validar contra Cartografía",
+        prompt:
+          "Verifica la congruencia entre la carga horaria de las UAC, grupos registrados y el mapa curricular en Cartografía.",
+        categoria: "normativa",
+      }),
+      withActionLabels({
+        id: "cross-horarios-planeaciones",
+        titulo: "Sincronizar con Planeaciones",
+        prompt:
+          "Calcula el impacto de las horas semanales asignadas en la dosificación por bloques de las Planeaciones.",
+        categoria: "estrategia",
+      }),
+    ],
+  },
+  cartografia: {
+    relatedProgramIds: ["pmc", "horarios", "planeaciones"],
+    baseNote:
+      "Estructura base de asignaturas, grupos e indicadores para PMC CREAA, Horarios y Planeaciones.",
+    resolvePrimaryEntity: (ctx, related) =>
+      ctx.plantel?.nombre || related?.cartografiaData?.zona || ctx.documentoId,
+    buildActions: () => [
+      withActionLabels({
+        id: "cross-cartografia-pmc",
+        titulo: "Proyectar Metas PMC Zona",
+        prompt:
+          "Identifica qué planteles requieren priorización inmediata en su PMC CREAA con base en la Cartografía de Zona.",
+        categoria: "normativa",
+      }),
+      withActionLabels({
+        id: "cross-cartografia-horarios",
+        titulo: "Enlazar con Horarios",
+        prompt:
+          "Verifica cómo impacta la matrícula y mapa curricular de la zona en la planeación de Horarios Escolares.",
+        categoria: "estrategia",
+      }),
+    ],
+  },
+  pips: {
+    relatedProgramIds: ["cartografia", "paec"],
+    baseNote: "Articulación del PIPS institucional con la Cartografía de Zona y el PAEC.",
+    resolvePrimaryEntity: (ctx) => ctx.plantel?.nombre || ctx.documentoId,
+    buildActions: () => [
+      withActionLabels({
+        id: "cross-pips-cartografia",
+        titulo: "Conectar con Cartografía",
+        prompt:
+          "Sincroniza el proyecto PIPS con las necesidades detectadas en la Cartografía de Zona escolar.",
+        categoria: "normativa",
+      }),
+    ],
+  },
+  general: {
+    relatedProgramIds: ["planeaciones", "paec", "pmc", "cartografia", "horarios"],
+    baseNote:
+      "Visión transversal SAPCU entre Planeaciones, PAEC, PMC CREAA, Cartografía de Zona y Horarios.",
+    resolvePrimaryEntity: (ctx) => ctx.plantel?.nombre || ctx.detallesMediaSuperior?.uac,
+    buildActions: () => [
+      withActionLabels({
+        id: "cross-general-articulacion",
+        titulo: "Articular Programas del Plantel",
+        prompt:
+          "Explica cómo articular concretamente el PMC CREAA, el PAEC y las Planeaciones Didácticas de un plantel.",
+        categoria: "estrategia",
+      }),
+    ],
+  },
+};
+
 /**
- * Conecta el contexto entre dos programas para permitir transversalidad en tiempo real.
+ * Conecta el contexto entre programas para permitir transversalidad en tiempo real.
  */
 export function buildCrossProgramContext(
   contexto: ContextoAsistente,
-  relatedData?: {
-    paecData?: { projectName?: string; problem?: string };
-    cartografiaData?: { cct?: string; zona?: string };
-    pmcData?: { metaPrincipal?: string; fase?: string };
-  }
+  relatedData?: CrossProgramRelatedData
 ): CrossProgramContextResult & ContextoAsistente {
-  const enriched = { ...contexto };
+  const enriched: ContextoAsistente = {
+    ...contexto,
+    ...(contexto.detallesMediaSuperior
+      ? { detallesMediaSuperior: { ...contexto.detallesMediaSuperior } }
+      : {}),
+    ...(contexto.plantel ? { plantel: { ...contexto.plantel } } : {}),
+  };
+
   const activeProgram = PROGRAM_SYSTEM_REGISTRY[contexto.programa] || PROGRAM_SYSTEM_REGISTRY.general;
-  const relatedProgramIds: ProgramaPlataforma[] = [];
-  const integrationNotes: string[] = [];
+  const spec = CROSS_PROGRAM_SPECS[activeProgram.id] || CROSS_PROGRAM_SPECS.general;
+  const relatedProgramIds: ProgramaPlataforma[] = [...spec.relatedProgramIds];
+  const integrationNotes: string[] = [spec.baseNote];
 
-  let primaryEntityName = contexto.detallesMediaSuperior?.uac;
-
-  if (contexto.programa === "planeaciones") {
-    relatedProgramIds.push("paec");
-    integrationNotes.push("Articulado con problemáticas del PAEC territorial.");
-    if (relatedData?.paecData) {
-      enriched.detallesMediaSuperior = {
-        ...enriched.detallesMediaSuperior,
-        paecNombre: relatedData.paecData.projectName || enriched.detallesMediaSuperior?.paecNombre,
-        paecProblema: relatedData.paecData.problem || enriched.detallesMediaSuperior?.paecProblema,
-      };
+  if (relatedData?.paecData) {
+    enriched.detallesMediaSuperior = {
+      ...enriched.detallesMediaSuperior,
+      paecNombre: relatedData.paecData.projectName || enriched.detallesMediaSuperior?.paecNombre,
+      paecProblema: relatedData.paecData.problem || enriched.detallesMediaSuperior?.paecProblema,
+    };
+    if (relatedData.paecData.projectName || relatedData.paecData.problem) {
+      const paecBits = [
+        relatedData.paecData.projectName ? `Proyecto "${relatedData.paecData.projectName}"` : "",
+        relatedData.paecData.problem ? `problemática: ${relatedData.paecData.problem}` : "",
+      ].filter(Boolean);
+      integrationNotes.push(`PAEC activo: ${paecBits.join(" — ")}.`);
     }
-  } else if (contexto.programa === "paec") {
-    primaryEntityName = contexto.detallesMediaSuperior?.paecNombre;
-    relatedProgramIds.push("planeaciones", "pmc");
-    integrationNotes.push("Vínculo bidireccional con Planeaciones y Metas del PMC CREAA.");
-  } else if (contexto.programa === "pmc") {
-    primaryEntityName = contexto.plantel?.nombre;
-    relatedProgramIds.push("paec", "cartografia");
-    integrationNotes.push("Alineación con diagnóstico de Cartografía de Zona y PAEC.");
-  } else if (contexto.programa === "horarios") {
-    primaryEntityName = contexto.plantel?.nombre || contexto.documentoId;
-    relatedProgramIds.push("cartografia", "planeaciones");
-    integrationNotes.push("Validación contra mapa curricular de Cartografía y asignaturas de Planeaciones.");
-  } else if (contexto.programa === "cartografia") {
-    primaryEntityName = contexto.plantel?.nombre || contexto.documentoId;
-    relatedProgramIds.push("horarios", "planeaciones");
-    integrationNotes.push("Estructura base de asignaturas y grupos para Horarios y Planeaciones.");
   }
 
-  return Object.assign(enriched, {
+  const cartografiaCct = relatedData?.cartografiaData?.cct?.trim().toUpperCase();
+  const pmcCct = relatedData?.pmcData?.schoolCct?.trim().toUpperCase();
+  const resolvedCct = enriched.plantel?.cct || cartografiaCct || pmcCct;
+  const resolvedSchoolName =
+    enriched.plantel?.nombre ||
+    (relatedData?.pmcData?.found !== false ? relatedData?.pmcData?.schoolName : undefined);
+
+  if (resolvedCct || resolvedSchoolName) {
+    enriched.plantel = {
+      ...enriched.plantel,
+      ...(resolvedCct ? { cct: resolvedCct } : {}),
+      ...(resolvedSchoolName ? { nombre: resolvedSchoolName } : {}),
+    };
+  }
+
+  if (relatedData?.cartografiaData) {
+    const cart = relatedData.cartografiaData;
+    const cartParts: string[] = [];
+    if (cart.zona?.trim()) {
+      cartParts.push(formatZonaLabel(cart.zona));
+    }
+    if (cart.cct) cartParts.push(`CCT ${cart.cct}`);
+    if (typeof cart.promedioAbandono === "number" && Number.isFinite(cart.promedioAbandono)) {
+      cartParts.push(`abandono zona ${cart.promedioAbandono}%`);
+    }
+    if (typeof cart.promedioEficiencia === "number" && Number.isFinite(cart.promedioEficiencia)) {
+      cartParts.push(`eficiencia zona ${cart.promedioEficiencia}%`);
+    }
+    if (cartParts.length > 0) {
+      integrationNotes.push(`Cartografía de Zona: ${cartParts.join(" | ")}.`);
+    }
+    if (cart.problematicasComunes && cart.problematicasComunes.length > 0) {
+      integrationNotes.push(
+        `Problemáticas territoriales de zona: ${cart.problematicasComunes.slice(0, 3).join("; ")}.`
+      );
+    }
+  }
+
+  if (relatedData?.pmcData) {
+    const pmcSummary = formatPmcIndicatorsSummary(relatedData.pmcData);
+    if (pmcSummary) {
+      integrationNotes.push(`PMC del plantel (${resolvedCct || "CCT"}): ${pmcSummary}.`);
+    } else if (relatedData.pmcData.found === false && relatedData.pmcData.schoolCct) {
+      integrationNotes.push(
+        `Sin proyecto PMC registrado todavía para el CCT ${relatedData.pmcData.schoolCct}.`
+      );
+    }
+  }
+
+  const primaryEntityName = spec.resolvePrimaryEntity(enriched, relatedData);
+  const bridgeSummary = getProgramBridgeSummary(activeProgram.id);
+  const suggestedCrossActions = spec.buildActions(enriched, relatedData);
+
+  return {
+    ...enriched,
     activeProgram,
     primaryEntityName,
     relatedProgramIds,
     integrationNotes,
+    relatedData,
+    bridgeSummary,
+    suggestedCrossActions,
     contexto: enriched,
-  });
+  };
+}
+
+/**
+ * Formatea un bloque compacto de contexto transversal para inyectarlo en el System Prompt.
+ */
+export function formatCrossProgramPromptSection(cross: CrossProgramContextResult): string {
+  const linkedNames = cross.relatedProgramIds
+    .map((id) => PROGRAM_SYSTEM_REGISTRY[id]?.name || id)
+    .join(", ");
+
+  const lines: string[] = [
+    "PUENTE TRANSVERSAL ENTRE PROGRAMAS (SAPCU):",
+    `- Módulo origen: ${cross.bridgeSummary}`,
+    `- Programas vinculados: ${linkedNames || "Ninguno"}`,
+  ];
+
+  for (const note of cross.integrationNotes) {
+    lines.push(`- ${note}`);
+  }
+
+  return lines.join("\n");
 }
 
 export function getProgramBridgeSummary(programa: ProgramaPlataforma): string {

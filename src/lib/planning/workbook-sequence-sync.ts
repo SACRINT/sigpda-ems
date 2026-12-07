@@ -7,12 +7,16 @@
  * entre Libros, Planes de Clase, Planeación Didáctica (Sección IV) y Secuencia Didáctica.
  */
 
-import type { ActiveWorkTextbook, MissionSection, SessionPlan } from '@/types/work-textbook';
+import type { ActiveWorkTextbook, BlockProjectSlice, MissionSection, SessionPlan, SessionProjectPiece } from '@/types/work-textbook';
 import type { KeyActivityPlan, SecuenciaBloque, SecuenciaCompleta, SecuenciaSesion } from '@/types/planning';
 import {
   extractMaterialsFromWorkbook,
   resolveBlockSessionRange,
 } from '@/lib/guide-engine/material-extractor';
+import {
+  getTransientBlockProjectSlice,
+  toLocalProjectPieceSessionNumber,
+} from '@/lib/guide-engine/project-backbone-integrity';
 import { stripMaterialTokens } from '@/lib/materials/material-tokens';
 
 function cleanText(raw: string | undefined | null): string {
@@ -143,12 +147,18 @@ function resolveSessionPhase(
 export function buildBlockSequenceFromWorkbook(
   workbook: ActiveWorkTextbook,
   blockIndex: number,
-  fallbackBlockName?: string
+  fallbackBlockName?: string,
+  projectSlice?: BlockProjectSlice | null
 ): SecuenciaBloque | null {
   const missions: MissionSection[] = Array.isArray(workbook?.missions) ? workbook.missions : [];
   if (missions.length === 0) return null;
 
-  const extracted = extractMaterialsFromWorkbook(workbook);
+  const resolvedProjectSlice = projectSlice ?? getTransientBlockProjectSlice(workbook) ?? null;
+  const projectPiecesBySession = new Map<number, SessionProjectPiece>(
+    (resolvedProjectSlice?.pieces ?? []).map((piece) => [piece.sessionNumber, piece])
+  );
+
+  const extracted = extractMaterialsFromWorkbook(workbook, null, null, resolvedProjectSlice);
   const planesBySession = new Map(
     extracted.planesDeClase.map((p) => [p.numeroSesion, p])
   );
@@ -219,16 +229,44 @@ export function buildBlockSequenceFromWorkbook(
           .join(' ');
       }
 
-      const learningActivity = [
+      const localSessionNum = toLocalProjectPieceSessionNumber(sNum, startSession);
+      const projectPiece = projectPiecesBySession.get(localSessionNum) ?? null;
+      const baseLearningActivity = [
         practicePrompt ? `Práctica activa del libro: ${practicePrompt}` : '',
         applicationTask ? `Aplicación situada: ${applicationTask}` : '',
         !practicePrompt && !applicationTask ? cleanText(plan?.desarrollo.actividadEstudiante || sp.objetivo) : '',
       ]
         .filter(Boolean)
         .join(' ');
+      const projectAdvanceSuffix = projectPiece
+        ? cleanText(
+            `Avance de proyecto semestral (${projectPiece.productDeliverable}): ${projectPiece.dailyAdvance}. Insumo previo: ${projectPiece.previousSessionInput}`
+          )
+        : '';
+      const learningActivity = [baseLearningActivity, projectAdvanceSuffix]
+        .filter(Boolean)
+        .join(' ');
 
-      const evidence = cleanText(sp.productoIntegrador || plan?.cierre.productoEsperado || 'Evidencia formativa en cuaderno de trabajo');
-      const evaluation = cleanText(plan?.instrumentoEvaluacion || 'Rúbrica formativa y lista de cotejo del bloque');
+      const rawEvidence = cleanText(sp.productoIntegrador || plan?.cierre.productoEsperado || 'Evidencia formativa en cuaderno de trabajo');
+      const evidence =
+        projectPiece && !rawEvidence.toLowerCase().includes(projectPiece.productDeliverable.toLowerCase())
+          ? cleanText(`${projectPiece.productDeliverable} (${rawEvidence}) — Criterio: ${projectPiece.achievementCriterion}`)
+          : rawEvidence;
+
+      const baseEvaluation = cleanText(plan?.instrumentoEvaluacion || 'Rúbrica formativa y lista de cotejo del bloque');
+      const evaluation = projectPiece
+        ? baseEvaluation.includes(projectPiece.achievementCriterion)
+          ? projectPiece.closingInstrumentId && !baseEvaluation.includes(projectPiece.closingInstrumentId)
+            ? cleanText(`${baseEvaluation} [${projectPiece.closingInstrumentId}]`)
+            : baseEvaluation
+          : cleanText(
+              `${baseEvaluation} · Criterio de pieza: ${projectPiece.achievementCriterion}${
+                projectPiece.closingInstrumentId && !baseEvaluation.includes(projectPiece.closingInstrumentId)
+                  ? ` (${projectPiece.closingInstrumentId})`
+                  : ''
+              }`
+            )
+        : baseEvaluation;
 
       sessions.push({
         sessionNum: sNum,
@@ -246,15 +284,37 @@ export function buildBlockSequenceFromWorkbook(
       const sNum = plan.numeroSesion;
       const phase = resolveSessionPhase(sNum, totalSessions, undefined, startSession);
       const phaseData = phase === 'Apertura' ? plan.apertura : phase === 'Cierre' ? plan.cierre : plan.desarrollo;
+      const localSessionNum = toLocalProjectPieceSessionNumber(sNum, startSession);
+      const projectPiece = projectPiecesBySession.get(localSessionNum) ?? null;
+      const baseLearning = cleanText(phaseData.actividadEstudiante);
+      const learningActivity = projectPiece
+        ? cleanText(`${baseLearning} Avance de proyecto (${projectPiece.productDeliverable}): ${projectPiece.dailyAdvance}`)
+        : baseLearning;
+      const rawEvidence = cleanText(plan.cierre.productoEsperado);
+      const evidence =
+        projectPiece && !rawEvidence.toLowerCase().includes(projectPiece.productDeliverable.toLowerCase())
+          ? cleanText(`${projectPiece.productDeliverable} (${rawEvidence}) — Criterio: ${projectPiece.achievementCriterion}`)
+          : rawEvidence;
+      const baseEvaluation = cleanText(plan.instrumentoEvaluacion);
+      const evaluation =
+        projectPiece && !baseEvaluation.includes(projectPiece.achievementCriterion)
+          ? cleanText(
+              `${baseEvaluation} · Criterio de pieza: ${projectPiece.achievementCriterion}${
+                projectPiece.closingInstrumentId && !baseEvaluation.includes(projectPiece.closingInstrumentId)
+                  ? ` (${projectPiece.closingInstrumentId})`
+                  : ''
+              }`
+            )
+          : baseEvaluation;
       sessions.push({
         sessionNum: sNum,
         totalSessions,
         phase,
         title: formatObjectiveAsTitle(plan.propósitoOMeta, plan.tituloSesion, sNum),
         teachingActivity: cleanText(phaseData.actividadDocente),
-        learningActivity: cleanText(phaseData.actividadEstudiante),
-        evidence: cleanText(plan.cierre.productoEsperado),
-        evaluation: cleanText(plan.instrumentoEvaluacion),
+        learningActivity,
+        evidence,
+        evaluation,
       });
     }
   }

@@ -43,6 +43,7 @@ import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
 import {
   buildCanonicalSessionPlanInstructions,
   buildCanonicalSessionPlanJsonExample,
+  buildProjectBackboneWriterDirective,
 } from './session-prompt-contract';
 import {
   resolveCheckpoint,
@@ -145,11 +146,15 @@ ALINEACION DURA — TERMINOS OBLIGATORIOS DE LA PLANEACION (reproduce su redacci
 
   const tableColsList = discipline.defaultTableColumns.join(',');
   const tableColsJson = JSON.stringify(discipline.defaultTableColumns);
+  const backboneDirective = buildProjectBackboneWriterDirective(
+    input.blockProjectBackbone,
+    coveredSessions
+  );
   const systemInstruction = `Eres AUTOR DE LIBRO DE TEXTO práctico para estudiantes de Bachillerato en Puebla (MCCEMS), especialista en ${discipline.displayName}.
 Tu tarea es redactar la misión de ${practiceLabel} ("${missionTitle}") de un LIBRO PARA EL ESTUDIANTE, NO una guía para el docente: el estudiante debe poder realizar la actividad SOLO, leyendo el libro, sin que el maestro esté presente.
 UAC: "${input.uacName}" (${input.subsystem.toUpperCase()}).
 Equipo, recursos o instrumentos pertinentes: ${equipmentHint || 'los recursos propios de la disciplina'}.
-${planningAlignmentChunk}
+${planningAlignmentChunk}${backboneDirective}
 ${seedPromptChunk}
 FAMILIA EPISTEMOLÓGICA: ${discipline.family}.
 TABLA CANÓNICA DE REGISTRO: ${discipline.defaultTableColumns.join(', ')}.

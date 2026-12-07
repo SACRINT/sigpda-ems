@@ -3,6 +3,17 @@
  * Contratos e interfaces del DocumentIngestionEngine (SIGPDA-EMS).
  */
 
+export interface GridCell {
+  tableIndex: number;
+  originRow: number;
+  originCol: number;
+  rowSpan: number;
+  colSpan: number;
+  headerName: string;
+  rawText: string;
+  items: { index: number | null; text: string }[];
+}
+
 export interface DocumentPage {
   pageNumber: number;
   rawText: string;
@@ -21,6 +32,8 @@ export interface IngestedDocument {
   totalPages: number;
   /** Desglose por páginas individuales (cuando aplica) */
   pages: DocumentPage[];
+  /** Rejilla bidimensional de tablas extraída deterministamente (DOCX/HTML) */
+  grid?: GridCell[];
   /** Metadatos de la extracción e ingesta */
   metadata: {
     format: DocumentFormat;

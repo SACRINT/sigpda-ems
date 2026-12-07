@@ -60,6 +60,7 @@ import {
   StudentChapterSchema,
   isWorkbooksScopeV3,
   type ActiveSpaceItem,
+  type BlockProjectMap,
   type ContenidoBloque,
   type GuidedRootInquiry,
   type StudentChapter,
@@ -2381,6 +2382,284 @@ function buildGuidedRootInquiryCard(inq: GuidedRootInquiry): Table {
   );
 }
 
+function buildV2ProjectBackboneMapPage(
+  pm: BlockProjectMap,
+  palette: { primary: string; accent: string; teal: string; tealBg: string },
+): (Paragraph | Table)[] {
+  const elements: (Paragraph | Table)[] = [
+    fixedTable(
+      [CONTENT_W],
+      [
+        new TableRow({
+          cantSplit: true,
+          children: [
+            new TableCell({
+              width: { size: CONTENT_W, type: WidthType.DXA },
+              shading: { fill: palette.primary, type: ShadingType.CLEAR },
+              borders: {
+                top: borderSpec(palette.primary, 4),
+                bottom: borderSpec(palette.accent, 18),
+                left: borderSpec(palette.primary, 4),
+                right: borderSpec(palette.primary, 4),
+              },
+              margins: { top: 75, bottom: 75, left: 130, right: 130 },
+              children: [
+                new Paragraph({
+                  spacing: { before: 0, after: 20 },
+                  children: [
+                    new TextRun({
+                      text: `MAPA INVERSO DEL PROYECTO SEMESTRAL (1 -> 3 -> ${pm.sessionsPerBlock}) · BLOQUE ${pm.blockNumber}`,
+                      bold: true,
+                      size: 15,
+                      color: 'FDE68A',
+                      font: HEADING_FONT,
+                    }),
+                  ],
+                }),
+                new Paragraph({
+                  spacing: { before: 0, after: 20 },
+                  children: [
+                    new TextRun({
+                      text: cleanText(pm.semesterProjectTitle),
+                      bold: true,
+                      size: 21,
+                      color: COLORS.white,
+                      font: HEADING_FONT,
+                    }),
+                  ],
+                }),
+                new Paragraph({
+                  spacing: { before: 0, after: 0 },
+                  children: [
+                    new TextRun({
+                      text: `Hito del Bloque: ${cleanText(pm.blockMilestoneTitle)} · Entregable: ${cleanText(pm.blockDeliverableName)}`,
+                      size: 16,
+                      color: 'E2E8F0',
+                      font: BODY_FONT,
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          ],
+        }),
+      ],
+    ),
+    spacer(50),
+    buildCalloutBox({
+      title: 'Ensamblaje del bloque',
+      bgColor: COLORS.goldBg,
+      borderColor: palette.accent,
+      titleColor: COLORS.amberDark,
+      cantSplit: true,
+      bodyParagraphs: [simpleBodyParagraph(pm.assemblySummary, { size: 15, after: 0 })],
+    }),
+    spacer(50),
+  ];
+
+  const pieces = pm.pieces;
+  if (pieces.length >= 14) {
+    const half = Math.ceil(pieces.length / 2);
+    const leftPieces = pieces.slice(0, half);
+    const rightPieces = pieces.slice(half);
+    const colWidths = [580, 2250, 2250];
+    const buildSubTable = (subPieces: BlockProjectMap['pieces']): Table =>
+      fixedTable(
+        colWidths,
+        [
+          new TableRow({
+            tableHeader: true,
+            cantSplit: true,
+            children: ['Ses.', 'Insumo previo y avance', 'Pieza entregable y criterio'].map((h, i) =>
+              new TableCell({
+                width: { size: colWidths[i]!, type: WidthType.DXA },
+                shading: { fill: 'E2E8F0', type: ShadingType.CLEAR },
+                borders: uniformBorders(COLORS.border, 4),
+                margins: { top: 32, bottom: 32, left: 45, right: 45 },
+                children: [
+                  new Paragraph({
+                    spacing: { before: 0, after: 0 },
+                    children: [new TextRun({ text: h, bold: true, size: 13, color: palette.primary, font: HEADING_FONT })],
+                  }),
+                ],
+              }),
+            ),
+          }),
+          ...subPieces.map((p, idx) =>
+            new TableRow({
+              cantSplit: true,
+              children: [
+                new TableCell({
+                  width: { size: colWidths[0]!, type: WidthType.DXA },
+                  shading: { fill: idx % 2 === 0 ? COLORS.bgCard : COLORS.white, type: ShadingType.CLEAR },
+                  borders: uniformBorders(COLORS.borderSoft, 4),
+                  margins: { top: 26, bottom: 26, left: 40, right: 40 },
+                  children: [
+                    new Paragraph({
+                      spacing: { before: 0, after: 0 },
+                      children: [new TextRun({ text: `S${p.sessionNumber}`, bold: true, size: 13, color: palette.teal, font: HEADING_FONT })],
+                    }),
+                  ],
+                }),
+                new TableCell({
+                  width: { size: colWidths[1]!, type: WidthType.DXA },
+                  shading: { fill: idx % 2 === 0 ? COLORS.bgCard : COLORS.white, type: ShadingType.CLEAR },
+                  borders: uniformBorders(COLORS.borderSoft, 4),
+                  margins: { top: 26, bottom: 26, left: 45, right: 45 },
+                  children: [
+                    new Paragraph({
+                      spacing: { before: 0, after: 10, line: 215 },
+                      children: [new TextRun({ text: `De: ${cleanText(p.previousSessionInput)}`, size: 12, color: COLORS.slateMuted, font: BODY_FONT })],
+                    }),
+                    new Paragraph({
+                      spacing: { before: 0, after: 0, line: 215 },
+                      children: [new TextRun({ text: `Avance: ${cleanText(p.dailyAdvance)}`, size: 12, color: COLORS.slateDark, font: BODY_FONT })],
+                    }),
+                  ],
+                }),
+                new TableCell({
+                  width: { size: colWidths[2]!, type: WidthType.DXA },
+                  shading: { fill: idx % 2 === 0 ? COLORS.bgCard : COLORS.white, type: ShadingType.CLEAR },
+                  borders: uniformBorders(COLORS.borderSoft, 4),
+                  margins: { top: 26, bottom: 26, left: 45, right: 45 },
+                  children: [
+                    new Paragraph({
+                      spacing: { before: 0, after: 10, line: 215 },
+                      children: [new TextRun({ text: cleanText(p.productDeliverable), bold: true, size: 12, color: palette.primary, font: HEADING_FONT })],
+                    }),
+                    new Paragraph({
+                      spacing: { before: 0, after: 0, line: 215 },
+                      children: [
+                        new TextRun({
+                          text: `${cleanText(p.achievementCriterion)}${p.closingInstrumentId ? ` (${p.closingInstrumentId})` : ''}`,
+                          size: 12,
+                          color: COLORS.slateDark,
+                          font: BODY_FONT,
+                        }),
+                      ],
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          ),
+        ],
+        { totalWidth: 5080 },
+      );
+
+    elements.push(
+      fixedTable(
+        [5080, 160, 5080],
+        [
+          new TableRow({
+            children: [
+              new TableCell({
+                width: { size: 5080, type: WidthType.DXA },
+                borders: noBorders(),
+                margins: { top: 0, bottom: 0, left: 0, right: 0 },
+                children: [buildSubTable(leftPieces)],
+              }),
+              new TableCell({
+                width: { size: 160, type: WidthType.DXA },
+                borders: noBorders(),
+                margins: { top: 0, bottom: 0, left: 0, right: 0 },
+                children: [new Paragraph({ spacing: { before: 0, after: 0 }, children: [] })],
+              }),
+              new TableCell({
+                width: { size: 5080, type: WidthType.DXA },
+                borders: noBorders(),
+                margins: { top: 0, bottom: 0, left: 0, right: 0 },
+                children: [buildSubTable(rightPieces)],
+              }),
+            ],
+          }),
+        ],
+        { totalWidth: CONTENT_W },
+      ),
+    );
+  } else {
+    const tableCols = [680, 2600, 3520, 3520];
+    elements.push(
+      fixedTable(
+        tableCols,
+        [
+          new TableRow({
+            tableHeader: true,
+            cantSplit: true,
+            children: ['Ses.', 'Insumo de sesión previa', 'Avance diario y entregable', 'Criterio de logro y aporte'].map((h, i) =>
+              new TableCell({
+                width: { size: tableCols[i]!, type: WidthType.DXA },
+                shading: { fill: 'E2E8F0', type: ShadingType.CLEAR },
+                borders: uniformBorders(COLORS.border, 4),
+                margins: { top: 45, bottom: 45, left: 60, right: 60 },
+                children: [
+                  new Paragraph({
+                    spacing: { before: 0, after: 0 },
+                    children: [new TextRun({ text: h, bold: true, size: 15, color: palette.primary, font: HEADING_FONT })],
+                  }),
+                ],
+              }),
+            ),
+          }),
+          ...pieces.map((p, idx) =>
+            new TableRow({
+              cantSplit: true,
+              children: [
+                new TableCell({
+                  width: { size: tableCols[0]!, type: WidthType.DXA },
+                  shading: { fill: idx % 2 === 0 ? COLORS.bgCard : COLORS.white, type: ShadingType.CLEAR },
+                  borders: uniformBorders(COLORS.borderSoft, 4),
+                  margins: { top: 38, bottom: 38, left: 50, right: 50 },
+                  children: [
+                    new Paragraph({
+                      spacing: { before: 0, after: 0 },
+                      children: [new TextRun({ text: `S${p.sessionNumber}`, bold: true, size: 15, color: palette.teal, font: HEADING_FONT })],
+                    }),
+                  ],
+                }),
+                new TableCell({
+                  width: { size: tableCols[1]!, type: WidthType.DXA },
+                  shading: { fill: idx % 2 === 0 ? COLORS.bgCard : COLORS.white, type: ShadingType.CLEAR },
+                  borders: uniformBorders(COLORS.borderSoft, 4),
+                  margins: { top: 38, bottom: 38, left: 60, right: 60 },
+                  children: [simpleBodyParagraph(p.previousSessionInput, { size: 14, after: 0 })],
+                }),
+                new TableCell({
+                  width: { size: tableCols[2]!, type: WidthType.DXA },
+                  shading: { fill: idx % 2 === 0 ? COLORS.bgCard : COLORS.white, type: ShadingType.CLEAR },
+                  borders: uniformBorders(COLORS.borderSoft, 4),
+                  margins: { top: 38, bottom: 38, left: 60, right: 60 },
+                  children: [
+                    new Paragraph({
+                      spacing: { before: 0, after: 15, line: 230 },
+                      children: [new TextRun({ text: cleanText(p.productDeliverable), bold: true, size: 14, color: palette.primary, font: HEADING_FONT })],
+                    }),
+                    simpleBodyParagraph(p.dailyAdvance, { size: 14, after: 0 }),
+                  ],
+                }),
+                new TableCell({
+                  width: { size: tableCols[3]!, type: WidthType.DXA },
+                  shading: { fill: idx % 2 === 0 ? COLORS.bgCard : COLORS.white, type: ShadingType.CLEAR },
+                  borders: uniformBorders(COLORS.borderSoft, 4),
+                  margins: { top: 38, bottom: 38, left: 60, right: 60 },
+                  children: [
+                    simpleBodyParagraph(
+                      `${cleanText(p.achievementCriterion)} · Aporte: ${cleanText(p.finalArtifactContribution)}${p.closingInstrumentId ? ` (${p.closingInstrumentId})` : ''}`,
+                      { size: 14, after: 0 },
+                    ),
+                  ],
+                }),
+              ],
+            }),
+          ),
+        ],
+      ),
+    );
+  }
+
+  return elements;
+}
+
 function buildV2ProjectSection(
   proj: StudentProjectSection,
   palette: { primary: string; accent: string; teal: string; tealBg: string },
@@ -3136,6 +3415,7 @@ export async function renderStudentChapterToDocx(
   const missions = chapter.missions ?? [];
   const projects = chapter.projectSections ?? [];
   const evaluations = chapter.evaluationSections ?? [];
+  const projectMaps = chapter.projectMaps ?? [];
   const dividersByStartSession = new Map<number, UnifiedDocxBlockDividerSpec>();
   for (const div of options.blockDividers ?? []) {
     dividersByStartSession.set(div.startSession, div);
@@ -3149,6 +3429,15 @@ export async function renderStudentChapterToDocx(
         ...(await buildV2BlockDividerPage(divider, chapter.uac, palette)),
         new Paragraph({ spacing: { before: 0, after: 0 }, children: [new PageBreak()] }),
       );
+    }
+
+    for (const pm of projectMaps) {
+      if (pm.firstSession === s.numero) {
+        bodyChildren.push(
+          ...buildV2ProjectBackboneMapPage(pm, palette),
+          new Paragraph({ spacing: { before: 0, after: 0 }, children: [new PageBreak()] }),
+        );
+      }
     }
 
     for (const m of missions) {
@@ -3354,6 +3643,9 @@ export async function compileUnifiedEditorialDocx(
       {
         uac_name: params.planning.uacName,
         workbooks_json: scopedWorkbooks,
+        project_backbone_json:
+          params.planning.projectBackboneJson ??
+          (params.planning as unknown as { project_backbone_json?: unknown }).project_backbone_json,
       },
       { sceneFileExists },
     );
@@ -3501,6 +3793,9 @@ export async function compileUnifiedEditorialDocx(
       ...(composed.missions.length > 0 ? { missions: composed.missions } : {}),
       ...(composed.projectSections.length > 0 ? { projectSections: composed.projectSections } : {}),
       ...(composed.evaluationSections.length > 0 ? { evaluationSections: composed.evaluationSections } : {}),
+      ...(composed.projectMaps && composed.projectMaps.length > 0
+        ? { projectMaps: composed.projectMaps }
+        : {}),
       sesiones: enrichedSessions,
     });
 

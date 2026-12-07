@@ -5,15 +5,15 @@ import { mergeCompiledExtrasPdf } from '@/lib/pdf-extra-renderer';
 import { isStructuredVisualPayload } from '@/lib/materials/material-tokens';
 import { sanitizeDocFilename, type BrandingContext } from '@/lib/document-branding';
 import { shortSubjectCode } from '@/lib/short-filename';
-import { resolveBlockNumber, resolveCurricularBlocks } from '@/lib/curricular-blocks';
-import { selectExtrasForBlock, selectAllExtrasCombined } from '@/lib/planning-extras-for-block';
+import { resolveBlockNumber } from '@/lib/curricular-blocks';
 import {
-  mapExtraTypeToMaterialType,
-  reviewBlockMaterials,
-  type MaterialType,
-  type ReviewIssue,
-} from '@/lib/guide-engine/material-review';
-import type { GeneratedPlanningContent, SecuenciaBloque } from '@/types/planning';
+  isNotQuarantinedExtra,
+  selectExtrasForBlock,
+  selectAllExtrasCombined,
+  selectEvaluationExtrasOrdered,
+} from '@/lib/planning-extras-for-block';
+import { reviewCombinedExtrasBeforeExport } from '@/lib/guide-engine/combined-extras-review';
+import type { GeneratedPlanningContent } from '@/types/planning';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
@@ -108,48 +108,17 @@ async function handleCombinedPdf(request: NextRequest) {
 
     const isEvaluationType = cleanType === 'evaluation' || cleanType === 'instrumentos' || cleanType === 'instruments';
 
-    // Todos los bloques del tipo solicitado, excluyendo payloads visuales JSON (no renderizables)
+    // Todos los bloques del tipo solicitado, excluyendo cuarentena y payloads visuales JSON
     let allExtras: Awaited<ReturnType<typeof getPlanningExtrasByType>>;
     if (isEvaluationType) {
       const fullList = await getPlanningExtras(planningId, teacher.id);
-      allExtras = fullList.filter(
-        (ex) =>
-          !isStructuredVisualPayload(ex.content_text) &&
-          (['rubric', 'checklist', 'scale', 'observation_guide', 'portfolio', 'exam'].includes(ex.type) ||
-            ex.type.startsWith('evaluation') ||
-            ex.type.startsWith('instrument'))
-      );
+      const contentJson = planning.content_json as GeneratedPlanningContent | null;
+      allExtras = selectEvaluationExtrasOrdered(fullList, contentJson, blockIndex);
     } else {
       const fetched = await getPlanningExtrasByType(planningId, teacher.id, cleanType);
-      allExtras = fetched.filter((ex) => !isStructuredVisualPayload(ex.content_text));
-    }
-
-    // Descarga unificada de UN bloque o de TODOS los bloques:
-    // filtrado determinista, deduplicación y orden numérico estricto de sesiones
-    if (isEvaluationType) {
-      const contentJson = planning.content_json as GeneratedPlanningContent | null;
-      if (blockIndex !== null) {
-        const rubrics = selectExtrasForBlock(allExtras.filter((e) => e.type === 'rubric'), contentJson, blockIndex, 'rubric');
-        const checklists = selectExtrasForBlock(allExtras.filter((e) => e.type === 'checklist'), contentJson, blockIndex, 'checklist');
-        const others = allExtras.filter((e) => e.type !== 'rubric' && e.type !== 'checklist' && (e.key_index === blockIndex || (e.key_index !== null && resolveBlockNumber(e.key_index) === blockIndex + 1)));
-        allExtras = [...rubrics, ...checklists, ...others];
-      } else {
-        const blocks = resolveCurricularBlocks(contentJson);
-        const combined: typeof allExtras = [];
-        const blockList = blocks && blocks.length > 0 ? blocks : [{ blockIndex: 0 }, { blockIndex: 1 }, { blockIndex: 2 }];
-        for (const b of blockList) {
-          const bRubrics = selectExtrasForBlock(allExtras.filter((e) => e.type === 'rubric'), contentJson, b.blockIndex, 'rubric');
-          const bChecklists = selectExtrasForBlock(allExtras.filter((e) => e.type === 'checklist'), contentJson, b.blockIndex, 'checklist');
-          const bOthers = allExtras.filter((e) => e.type !== 'rubric' && e.type !== 'checklist' && (e.key_index === b.blockIndex || (e.key_index !== null && resolveBlockNumber(e.key_index) === b.blockIndex + 1)));
-          combined.push(...bRubrics, ...bChecklists, ...bOthers);
-        }
-        const seenIds = new Set(combined.map((e) => e.id));
-        for (const ex of allExtras) {
-          if (!seenIds.has(ex.id)) combined.push(ex);
-        }
-        allExtras = combined;
-      }
-    } else {
+      allExtras = fetched.filter(
+        (ex) => isNotQuarantinedExtra(ex) && !isStructuredVisualPayload(ex.content_text)
+      );
       if (blockIndex !== null) {
         allExtras = selectExtrasForBlock(
           allExtras,
@@ -166,70 +135,17 @@ async function handleCombinedPdf(request: NextRequest) {
       }
     }
 
-    if (allExtras.length === 0) {
-      return new Response('No se encontraron documentos de este tipo para combinar', { status: 404 });
-    }
-
-    // Gate determinista R1 fail-closed
-    const mTypesToCheck: MaterialType[] = isEvaluationType
-      ? ['rubric', 'checklist']
-      : [mapExtraTypeToMaterialType(cleanType)];
-
-    const blockIndicesToCheck =
-      blockIndex !== null
-        ? [blockIndex]
-        : Array.from(
-            new Set(
-              allExtras
-                .map((ex) => {
-                  const rawIdx = ex.key_index;
-                  if (rawIdx === null || rawIdx === undefined) return null;
-                  return resolveBlockNumber(rawIdx) !== null ? resolveBlockNumber(rawIdx)! - 1 : rawIdx;
-                })
-                .filter((idx): idx is number => typeof idx === 'number' && idx >= 0 && idx <= 2)
-            )
-          );
-
-    const accumulatedErrors: ReviewIssue[] = [];
-    const accumulatedWarnings: ReviewIssue[] = [];
-
-    for (const bIdx of blockIndicesToCheck) {
-      const workbook = await getBlockWorkbook(planningId, bIdx);
-      if (!workbook) continue;
-      const blockExtras =
-        blockIndex !== null
-          ? allExtras
-          : allExtras.filter((ex) => {
-              const rawIdx = ex.key_index;
-              const cIdx =
-                rawIdx !== null && rawIdx !== undefined
-                  ? (resolveBlockNumber(rawIdx) !== null ? resolveBlockNumber(rawIdx)! - 1 : rawIdx)
-                  : null;
-              return cIdx === bIdx;
-            });
-
-      const rawSeq = planning.sequence_json as Record<string | number, SecuenciaBloque> | undefined;
-      const blockSeq = rawSeq?.[bIdx] ?? rawSeq?.[String(bIdx)] ?? null;
-
-      const review = reviewBlockMaterials({
-        workbook,
-        blockSequence: blockSeq,
-        persistedExtras: blockExtras,
-        checkFullBlockPersistence: false,
-        checkLessonPlanCount: cleanType === 'lesson_plan',
-        uacName: planning.uac_name,
-        component: planning.component || '',
-        curriculumName: planning.curriculum_name || '',
+    // Gate determinista R1 fail-closed (audita también bloques con diversifiedPlan y 0 extras)
+    const { errors: accumulatedErrors, warnings: accumulatedWarnings } =
+      await reviewCombinedExtrasBeforeExport({
+        planningId,
+        planning,
+        cleanType,
+        isEvaluationType,
+        blockIndex,
+        allExtras,
+        getBlockWorkbook,
       });
-
-      for (const mType of mTypesToCheck) {
-        const scopedIssues = review.byMaterial[mType]?.issues ?? [];
-        for (const issue of scopedIssues) {
-          if (issue.severity === 'error') accumulatedErrors.push(issue);
-          else accumulatedWarnings.push(issue);
-        }
-      }
-    }
 
     if (accumulatedErrors.length > 0) {
       return NextResponse.json(
@@ -240,6 +156,10 @@ async function handleCombinedPdf(request: NextRequest) {
         },
         { status: 422 }
       );
+    }
+
+    if (allExtras.length === 0) {
+      return new Response('No se encontraron documentos de este tipo para combinar', { status: 404 });
     }
 
     // Fusionar con paginación continua única (sin pies locales "Página 1 de N")

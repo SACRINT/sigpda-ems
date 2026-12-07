@@ -15,6 +15,7 @@ import { resolveSessionsPerBlock, resolveWeeklyHours } from '@/lib/guide-engine/
 import { partitionBlockSessionsByActivities } from '@/lib/planning-session-partitioner';
 import { buildBlockSequenceFromWorkbook } from '@/lib/planning/workbook-sequence-sync';
 import { enforceUsageQuota } from '@/lib/platform/usage-quota-guard';
+import { triggerPlanningQualityIngestion } from '@/lib/analytics/pipeline';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
 
 export const runtime = 'nodejs';
@@ -243,6 +244,7 @@ export async function POST(
             [blockIndex]: syncedBlock,
           };
           const warnings: string[] = [];
+          let sequencePersisted = false;
           try {
             await db`
               UPDATE plannings
@@ -250,9 +252,13 @@ export async function POST(
                   updated_at = NOW()
               WHERE id = ${id}::uuid
             `;
+            sequencePersisted = true;
           } catch (dbErr) {
             logger.error('Error persistiendo secuencia sincronizada desde workbook:', dbErr);
             warnings.push('Secuencia sincronizada desde el libro pero no persistida en BD');
+          }
+          if (sequencePersisted) {
+            await triggerPlanningQualityIngestion(id);
           }
           return NextResponse.json({
             success: true,
@@ -343,6 +349,7 @@ export async function POST(
         };
 
         const warnings: string[] = [];
+        let sequencePersisted = false;
         try {
           await db`
             UPDATE plannings
@@ -350,9 +357,13 @@ export async function POST(
                 updated_at = NOW()
             WHERE id = ${id}::uuid
           `;
+          sequencePersisted = true;
         } catch (dbErr) {
           logger.error('Error persistiendo sequence_json en Neon DB:', dbErr);
           warnings.push('Secuencia generada pero no persistida en BD');
+        }
+        if (sequencePersisted) {
+          await triggerPlanningQualityIngestion(id);
         }
 
         return NextResponse.json({
@@ -567,6 +578,8 @@ Genera la secuencia didáctica completa de exactamente ${sessionsCount} sesiones
           updated_at = NOW()
       WHERE id = ${id}::uuid
     `;
+
+    await triggerPlanningQualityIngestion(id);
 
     return NextResponse.json({
       success: true,
@@ -788,6 +801,10 @@ export async function PUT(
           updated_at = NOW()
       WHERE id = ${id}::uuid
     `;
+
+    const isAutosave =
+      Boolean(body && typeof body === 'object' && (body as Record<string, unknown>).isAutosave);
+    await triggerPlanningQualityIngestion(id, { isAutosave });
 
     return NextResponse.json({
       success: true,

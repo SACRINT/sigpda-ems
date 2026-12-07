@@ -9,11 +9,22 @@ import type {
   ContextoAsistente,
 } from "@/types/assistant";
 import { buildLevelLabel, buildProgramLabel } from "./context-extractor";
+import {
+  buildCrossProgramContext,
+  formatCrossProgramPromptSection,
+  formatPmcIndicatorsSummary,
+  formatZonaLabel,
+  PROGRAM_SYSTEM_REGISTRY,
+  type CrossProgramContextResult,
+} from "./cross-program-context";
 
 /**
- * Genera acciones sugeridas automáticas de un clic dependiendo de la pantalla y foco actual.
+ * Genera acciones sugeridas automáticas de un clic dependiendo de la pantalla, foco y puente transversal.
  */
-export function generateQuickActions(contexto: ContextoAsistente): AccionSugerida[] {
+export function generateQuickActions(
+  contexto: ContextoAsistente,
+  crossContext?: CrossProgramContextResult
+): AccionSugerida[] {
   const rawActions: AccionSugerida[] = [];
 
   switch (contexto.programa) {
@@ -183,6 +194,15 @@ export function generateQuickActions(contexto: ContextoAsistente): AccionSugerid
       );
   }
 
+  const cross = crossContext ?? buildCrossProgramContext(contexto);
+  const seenIds = new Set(rawActions.map((act) => act.id));
+  for (const crossAction of cross.suggestedCrossActions) {
+    if (!seenIds.has(crossAction.id)) {
+      seenIds.add(crossAction.id);
+      rawActions.push(crossAction);
+    }
+  }
+
   return rawActions.map((act) => ({
     ...act,
     etiqueta: act.titulo,
@@ -191,15 +211,20 @@ export function generateQuickActions(contexto: ContextoAsistente): AccionSugerid
 }
 
 /**
- * Construye el System Prompt con las directrices institucionales de SACRINT.
+ * Construye el System Prompt con las directrices institucionales de SACRINT y contexto transversal.
  */
-export function buildSystemPrompt(contexto: ContextoAsistente): string {
-  const nivelDesc = buildLevelLabel(contexto.nivel);
-  const progDesc = buildProgramLabel(contexto.programa);
+export function buildSystemPrompt(
+  contexto: ContextoAsistente,
+  crossContext?: CrossProgramContextResult
+): string {
+  const cross = crossContext ?? buildCrossProgramContext(contexto);
+  const resolvedContext = cross.contexto;
+  const nivelDesc = buildLevelLabel(resolvedContext.nivel);
+  const progDesc = buildProgramLabel(resolvedContext.programa);
 
   let detallesEspecificos = "";
-  if (contexto.detallesMediaSuperior) {
-    const d = contexto.detallesMediaSuperior;
+  if (resolvedContext.detallesMediaSuperior) {
+    const d = resolvedContext.detallesMediaSuperior;
     detallesEspecificos = `
 DATOS DE LA UAC / MEDIA SUPERIOR:
 - UAC Activa: ${d.uac || "No especificada"}
@@ -211,6 +236,8 @@ DATOS DE LA UAC / MEDIA SUPERIOR:
 `;
   }
 
+  const crossProgramSection = formatCrossProgramPromptSection(cross);
+
   return `Eres el Asistente Pedagógico Contextual Universal (SAPCU) de SACRINT Systems IA.
 Tu misión es asistir a docentes, directores y supervisores educativos con rigor metodológico, empatía y apego estricto a las normas pedagógicas oficiales.
 Marco normativo de referencia: MCCEMS Puebla 2026-2027.
@@ -218,11 +245,12 @@ Marco normativo de referencia: MCCEMS Puebla 2026-2027.
 CONTEXTO EDUCATIVO ACTUAL:
 - Nivel Educativo: ${nivelDesc}
 - Módulo / Programa: ${progDesc}
-- Pantalla Activa: ${contexto.pantallaActiva || "Vista general"}
-- Sección en Edición: ${contexto.seccionActiva || "No especificada"}
-- Campo en Foco: ${contexto.campoEnFoco || "General"}
-- Plantel: ${contexto.plantel?.nombre || "Plantel Educativo"} (CCT: ${contexto.plantel?.cct || "N/D"})
+- Pantalla Activa: ${resolvedContext.pantallaActiva || "Vista general"}
+- Sección en Edición: ${resolvedContext.seccionActiva || "No especificada"}
+- Campo en Foco: ${resolvedContext.campoEnFoco || "General"}
+- Plantel: ${resolvedContext.plantel?.nombre || "Plantel Educativo"} (CCT: ${resolvedContext.plantel?.cct || "N/D"})
 ${detallesEspecificos}
+${crossProgramSection}
 
 CRITERIOS NORMATIVOS QUE DEBES APLICAR:
 1. Reto Situado 4/4 (MCCEMS Puebla): Debe integrar 1) Contexto territorial real, 2) Problema auténtico del entorno, 3) Acción cognitiva de orden superior (Bloom/Marzano), y 4) Producto o evidencia verificable.
@@ -234,27 +262,47 @@ CRITERIOS NORMATIVOS QUE DEBES APLICAR:
 }
 
 /**
- * Ensambla el prompt del usuario junto con el contexto adicional necesario.
+ * Ensambla el prompt del usuario junto con el contexto adicional y transversal necesario.
  */
 export function buildUserPromptWithContext(
   mensaje: string,
-  contexto: ContextoAsistente
+  contexto: ContextoAsistente,
+  crossContext?: CrossProgramContextResult
 ): string {
+  const cross = crossContext ?? buildCrossProgramContext(contexto);
+  const resolvedContext = cross.contexto;
   const parts: string[] = [];
 
-  if (contexto.campoEnFoco) {
-    parts.push(`[Campo en foco: ${contexto.campoEnFoco}]`);
+  if (resolvedContext.campoEnFoco) {
+    parts.push(`[Campo en foco: ${resolvedContext.campoEnFoco}]`);
   }
 
   const contextMeta: string[] = [];
-  if (contexto.detallesMediaSuperior?.uac) {
-    contextMeta.push(`UAC: ${contexto.detallesMediaSuperior.uac}`);
+  if (resolvedContext.detallesMediaSuperior?.uac) {
+    contextMeta.push(`UAC: ${resolvedContext.detallesMediaSuperior.uac}`);
   }
-  if (contexto.detallesMediaSuperior?.metodologiaActiva) {
-    contextMeta.push(`Metodología: ${contexto.detallesMediaSuperior.metodologiaActiva}`);
+  if (resolvedContext.detallesMediaSuperior?.metodologiaActiva) {
+    contextMeta.push(`Metodología: ${resolvedContext.detallesMediaSuperior.metodologiaActiva}`);
   }
-  if (contexto.detallesMediaSuperior?.paecNombre) {
-    contextMeta.push(`PAEC: ${contexto.detallesMediaSuperior.paecNombre}`);
+  if (resolvedContext.detallesMediaSuperior?.paecNombre) {
+    contextMeta.push(`PAEC: ${resolvedContext.detallesMediaSuperior.paecNombre}`);
+  }
+  if (resolvedContext.plantel?.cct) {
+    contextMeta.push(`CCT: ${resolvedContext.plantel.cct}`);
+  }
+  if (cross.relatedProgramIds.length > 0) {
+    const linked = cross.relatedProgramIds
+      .map((id) => PROGRAM_SYSTEM_REGISTRY[id]?.name || id)
+      .join(", ");
+    contextMeta.push(`Programas vinculados: ${linked}`);
+  }
+  const pmcSummary = formatPmcIndicatorsSummary(cross.relatedData?.pmcData);
+  if (pmcSummary) {
+    contextMeta.push(`PMC: ${pmcSummary}`);
+  }
+  const zonaRef = cross.relatedData?.cartografiaData?.zona;
+  if (zonaRef?.trim()) {
+    contextMeta.push(formatZonaLabel(zonaRef));
   }
 
   if (contextMeta.length > 0) {

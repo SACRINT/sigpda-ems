@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getZoneSupervisorDashboard } from '@/lib/zone-sync-service';
+import { loadPmcSummariesByCcts } from '@/lib/pmc-zone-bridge';
 import { logger } from '@/lib/logger';
 import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 
@@ -39,11 +40,21 @@ export async function GET(req?: NextRequest) {
     }
 
     const dashboard = await getZoneSupervisorDashboard(targetSupervisorId);
+    const ccts = (dashboard.planteles || []).map((p) => p.cct).filter(Boolean);
+    const pmcSummaries = await loadPmcSummariesByCcts(ccts);
 
-    return NextResponse.json(dashboard, { status: 200 });
+    return NextResponse.json(
+      {
+        ...dashboard,
+        pmcSummaries,
+      },
+      { status: 200 }
+    );
   } catch (error) {
     logger.error('[API-Supervisor-Dashboard] Error generando dashboard de zona:', error);
-    const message = error instanceof Error ? error.message : 'Error interno al generar dashboard de zona';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Error interno al generar dashboard de zona' },
+      { status: 500 }
+    );
   }
 }

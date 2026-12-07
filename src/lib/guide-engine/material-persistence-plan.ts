@@ -13,6 +13,7 @@
 import type { ExtractedBlockMaterials, PlanDeClaseDerivado } from './material-extractor';
 import type { MaterialReviewReport, MaterialType } from './material-review';
 import { composeDocumentTitle } from '@/lib/document-branding';
+import { EVALUATION_EXTRA_TYPES, type PlanningExtraType } from '@/lib/planning-extras-types';
 
 export type PersistenceStream =
   | 'lesson_plan'
@@ -23,14 +24,7 @@ export type PersistenceStream =
   | 'teacher_guide'
   | 'visual_asset';
 
-export type PersistedExtraType =
-  | 'lesson_plan'
-  | 'rubric'
-  | 'checklist'
-  | 'material'
-  | 'practice_guide'
-  | 'teacher_guide'
-  | 'evaluation';
+export type PersistedExtraType = PlanningExtraType;
 
 export interface PlannedInsert {
   extraType: PersistedExtraType;
@@ -92,7 +86,10 @@ export function collectOmittedFromReview(review: MaterialReviewReport): Material
  * transacción por bloque; este módulo no conoce SQL ni efectos secundarios.
  */
 export function buildMaterialPersistencePlan(
-  input: BuildMaterialPersistencePlanInput
+  input: BuildMaterialPersistencePlanInput & {
+    diversifiedPlan?: import('@/types/work-textbook').BlockEvaluationPlan;
+    diversifiedEvaluationDocuments?: import('./session-micro-instrument-builder').EvaluationExtraDocumentDraft[];
+  }
 ): MaterialPersistencePlan {
   const {
     review,
@@ -105,6 +102,8 @@ export function buildMaterialPersistencePlan(
     planMarkdownBySession,
     validVisuals,
     omittedVisualMissions,
+    diversifiedPlan,
+    diversifiedEvaluationDocuments,
   } = input;
 
   const deletes: PlannedDelete[] = [];
@@ -131,24 +130,37 @@ export function buildMaterialPersistencePlan(
     }
   }
 
-  if (rubricContent && review.byMaterial.rubric.ok) {
-    deletes.push({ kind: 'types', types: ['rubric'] });
-    inserts.push({
-      extraType: 'rubric',
-      title: composeDocumentTitle('Rúbrica Analítica de Evaluación', blockNum, blockTitle),
-      contentText: rubricContent,
-    });
+  if (diversifiedPlan && Array.isArray(diversifiedEvaluationDocuments) && diversifiedEvaluationDocuments.length > 0) {
+    // Eliminación total de tipos evaluativos en el bloque para evitar filas huérfanas (SSoT PR 5.1)
+    deletes.push({ kind: 'types', types: [...EVALUATION_EXTRA_TYPES] });
+    for (const evalDoc of diversifiedEvaluationDocuments) {
+      inserts.push({
+        extraType: evalDoc.extraType,
+        title: evalDoc.title,
+        contentText: evalDoc.contentText,
+      });
+    }
     persistedStreams.push('rubric');
-  }
+  } else {
+    if (rubricContent && review.byMaterial.rubric.ok) {
+      deletes.push({ kind: 'types', types: ['rubric'] });
+      inserts.push({
+        extraType: 'rubric',
+        title: composeDocumentTitle('Rúbrica Analítica de Evaluación', blockNum, blockTitle),
+        contentText: rubricContent,
+      });
+      persistedStreams.push('rubric');
+    }
 
-  if (checklistContent && review.byMaterial.checklist.ok) {
-    deletes.push({ kind: 'types', types: ['checklist'] });
-    inserts.push({
-      extraType: 'checklist',
-      title: composeDocumentTitle('Lista de Cotejo Formativa', blockNum, blockTitle),
-      contentText: checklistContent,
-    });
-    persistedStreams.push('checklist');
+    if (checklistContent && review.byMaterial.checklist.ok) {
+      deletes.push({ kind: 'types', types: ['checklist'] });
+      inserts.push({
+        extraType: 'checklist',
+        title: composeDocumentTitle('Lista de Cotejo Formativa', blockNum, blockTitle),
+        contentText: checklistContent,
+      });
+      persistedStreams.push('checklist');
+    }
   }
 
   if (extracted.materialDidactico && review.byMaterial.didactic_material.ok) {

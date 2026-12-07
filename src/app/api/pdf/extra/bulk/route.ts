@@ -36,8 +36,13 @@ import {
 import { isStructuredVisualPayload } from '@/lib/materials/material-tokens';
 import { sanitizeDocFilenameWithBlock, type BrandingContext } from '@/lib/document-branding';
 import { shortSubjectCode } from '@/lib/short-filename';
-import { resolveBlockNumber, resolveCurricularBlocks } from '@/lib/curricular-blocks';
-import { selectExtrasForBlock, selectAllExtrasCombined } from '@/lib/planning-extras-for-block';
+import { resolveBlockNumber } from '@/lib/curricular-blocks';
+import {
+  isNotQuarantinedExtra,
+  selectExtrasForBlock,
+  selectAllExtrasCombined,
+  selectEvaluationExtrasOrdered,
+} from '@/lib/planning-extras-for-block';
 import type { GeneratedPlanningContent, Planning, SecuenciaBloque } from '@/types/planning';
 import type { ActiveWorkTextbook } from '@/types/work-textbook';
 import {
@@ -128,7 +133,7 @@ async function handleBulkPdf(request: NextRequest) {
       mode = searchParams.get('mode') || undefined;
     }
 
-    let extras: Array<{ id: string; planning_id: string; type: string; title: string; key_index: number | null; content_text: string }> = [];
+    let extras: Array<{ id: string; planning_id: string; type: string; title: string; key_index: number | null; content_text: string; rawTypeQuarantined?: string }> = [];
     let brandingCtx: BrandingContext | undefined = undefined;
     let zipName = 'Materiales_Educativos_PDF.zip';
     let planning: Awaited<ReturnType<typeof getPlanningById>> | null = null;
@@ -212,8 +217,10 @@ async function handleBulkPdf(request: NextRequest) {
       return new Response('Parámetros insuficientes (requiere planningId o extraIds)', { status: 400 });
     }
 
-    // Excluir payloads visuales JSON (recursos gráficos almacenados como content_text)
-    extras = extras.filter((item) => !isStructuredVisualPayload(item.content_text));
+    // Excluir registros en cuarentena y payloads visuales JSON (recursos gráficos almacenados como content_text)
+    extras = extras.filter(
+      (item) => isNotQuarantinedExtra(item) && !isStructuredVisualPayload(item.content_text)
+    );
 
     // Si la descarga es por bloque y por tipo (e.g. lesson_plan), aplicar selección determinista y deduplicación
     if (planningId && blockIndex !== null && !isNaN(blockIndex) && type) {
@@ -444,25 +451,7 @@ async function handleBulkPdf(request: NextRequest) {
       }
 
       // 7. Instrumentos de Evaluación Formativa y Sumativa — Todos los bloques compilados en 1 solo PDF
-      const evalBlocks = resolveCurricularBlocks(contentJson);
-      const evalBlockList = evalBlocks && evalBlocks.length > 0 ? evalBlocks : [{ blockIndex: 0 }, { blockIndex: 1 }, { blockIndex: 2 }];
-      const combinedEvalExtras: typeof extras = [];
-      for (const b of evalBlockList) {
-        const bRubrics = selectExtrasForBlock(extras.filter((e) => e.type === 'rubric'), contentJson, b.blockIndex, 'rubric');
-        const bChecklists = selectExtrasForBlock(extras.filter((e) => e.type === 'checklist'), contentJson, b.blockIndex, 'checklist');
-        const bOthers = extras.filter((e) =>
-          ['scale', 'observation_guide', 'portfolio', 'exam'].includes(e.type) ||
-          e.type.startsWith('evaluation') ||
-          e.type.startsWith('instrument')
-        ).filter((e) => e.key_index === b.blockIndex);
-        combinedEvalExtras.push(...bRubrics, ...bChecklists, ...bOthers);
-      }
-      const seenEvalIds = new Set(combinedEvalExtras.map((e) => e.id));
-      for (const e of extras) {
-        if (!seenEvalIds.has(e.id) && (['rubric', 'checklist', 'scale', 'observation_guide', 'portfolio', 'exam'].includes(e.type) || e.type.startsWith('evaluation') || e.type.startsWith('instrument'))) {
-          combinedEvalExtras.push(e);
-        }
-      }
+      const combinedEvalExtras = selectEvaluationExtrasOrdered(extras, contentJson);
 
       if (combinedEvalExtras.length > 0) {
         const pdfBuf = await mergeExtrasToPdf(combinedEvalExtras, brandingCtx, 'INSTRUMENTOS DE EVALUACIÓN COMPILADOS');

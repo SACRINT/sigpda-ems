@@ -81,3 +81,128 @@ export function runScopePreScan(grid: GridCell[]): PreScanScopeResult {
     metaCells
   };
 }
+
+function normalizeTableHeader(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+function splitMarkdownTableCells(row: string): string[] {
+  const trimmed = row.trim();
+  const withoutEdgePipes = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+  return withoutEdgePipes.split(/(?<!\\)\|/).map((cell) => cell.replace(/\\\|/g, '|').trim());
+}
+
+function extractIndexedItemsFromCellText(rawText: string): { index: number | null; text: string }[] {
+  const cleanAnchor = rawText.replace(/⟦T\d+·R\d+·C\d+⟧\s*/g, '').trim();
+  if (!cleanAnchor) return [];
+
+  // Soportar saltos de línea y listas enumeradas inline ("1. Meta A 2. Meta B")
+  const splitCandidates = cleanAnchor
+    .replace(
+      new RegExp(
+        `(?:\\s+)(?=(?:meta\\s*)?\\d{1,2}\\s*[.)\\-:]\\s+(?!(?:${MONTHS_ES})\\b)[A-ZÁÉÍÓÚa-záéíóú0-9])`,
+        'gi'
+      ),
+      '\n'
+    )
+    .split(/[\r\n]+/);
+
+  const items: { index: number | null; text: string }[] = [];
+  for (const part of splitCandidates) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const match = META_MARKER_REGEX.exec(trimmed);
+    if (match) {
+      items.push({ index: parseInt(match[1], 10), text: trimmed });
+    } else {
+      items.push({ index: null, text: trimmed });
+    }
+  }
+  return items;
+}
+
+/**
+ * Reconstruye una rejilla `GridCell[]` determinista a partir de tablas Markdown
+ * cuando la ingesta origen (PDF, texto o mock) no expone la rejilla DOCX nativa.
+ */
+export function parseMarkdownTablesToGrid(markdown: string): GridCell[] {
+  if (!markdown || !markdown.includes('|')) return [];
+
+  const lines = markdown.split(/\r?\n/);
+  const grid: GridCell[] = [];
+  let tableIndex = 0;
+  let i = 0;
+
+  while (i < lines.length) {
+    const headerLine = lines[i]?.trim() || '';
+    const separatorLine = lines[i + 1]?.trim() || '';
+
+    const isPipeHeader = headerLine.startsWith('|') && headerLine.includes('|');
+    const isSeparator = /^\|(?:\s*:?-{3,}:?\s*\|)+\s*$/.test(separatorLine);
+
+    if (!isPipeHeader || !isSeparator) {
+      i++;
+      continue;
+    }
+
+    tableIndex++;
+    const headers = splitMarkdownTableCells(headerLine).map(normalizeTableHeader);
+    let r = i + 2;
+    let originRow = 1;
+
+    while (r < lines.length) {
+      const rowLine = lines[r]?.trim() || '';
+      if (!rowLine.startsWith('|')) break;
+
+      const cells = splitMarkdownTableCells(rowLine);
+      for (let c = 0; c < Math.max(headers.length, cells.length); c++) {
+        const rawText = (cells[c] || '').replace(/⟦T\d+·R\d+·C\d+⟧\s*/g, '').trim();
+        if (!rawText) continue;
+        grid.push({
+          tableIndex,
+          originRow,
+          originCol: c,
+          rowSpan: 1,
+          colSpan: 1,
+          headerName: headers[c] || '',
+          rawText,
+          items: extractIndexedItemsFromCellText(rawText),
+        });
+      }
+      originRow++;
+      r++;
+    }
+
+    i = r;
+  }
+
+  return grid;
+}
+
+/**
+ * Ejecuta el pre-escáner determinista (`runScopePreScan`) usando la rejilla nativa DOCX
+ * si existe o reconstruyendo la rejilla desde tablas Markdown estructuradas.
+ */
+export function resolveScopePreScanFromIngestion(ingested?: {
+  grid?: GridCell[] | null;
+  markdown?: string | null;
+}): PreScanScopeResult | undefined {
+  if (!ingested) return undefined;
+
+  if (Array.isArray(ingested.grid) && ingested.grid.length > 0) {
+    return runScopePreScan(ingested.grid);
+  }
+
+  if (typeof ingested.markdown === 'string' && ingested.markdown.includes('|')) {
+    const mdGrid = parseMarkdownTablesToGrid(ingested.markdown);
+    if (mdGrid.length > 0) {
+      return runScopePreScan(mdGrid);
+    }
+  }
+
+  return undefined;
+}
