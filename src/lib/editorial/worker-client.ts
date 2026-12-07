@@ -10,6 +10,7 @@ import { StudentChapter } from './student-content-model';
 import { compileStudentChapter, compileTypstSource, isTypstAvailable } from './typst-compiler';
 import {
   EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
+  EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS,
   EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
   EditorialWorkerCapabilitiesUnavailableError,
 } from './semestral-chunker';
@@ -17,6 +18,7 @@ import { logger } from '@/lib/logger';
 
 export {
   EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
+  EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS,
   EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
   EditorialWorkerCapabilitiesUnavailableError,
 };
@@ -458,6 +460,7 @@ export async function dispatchToEditorialWorker(
     ...(typeof localResult.renderedAplicacionResueltaCount === 'number'
       ? { renderedAplicacionResueltaCount: localResult.renderedAplicacionResueltaCount }
       : {}),
+    ...(localResult.countsSource ? { countsSource: localResult.countsSource } : {}),
     binaryVersion: localResult.binaryVersion,
     pdfBuffer: localResult.pdfBuffer,
     source: 'local_fallback',

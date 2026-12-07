@@ -22,7 +22,10 @@ import {
 import {
   buildChunkChapter,
   computeChunkSessionRanges,
+  EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
+  EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS,
   EDITORIAL_SEMESTRAL_SINGLE_PASS_MIN_RAM_MB,
+  EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
   EditorialWorkerCapabilitiesUnavailableError,
   isCachedEditorialRecordV3Verified,
   mergeChunkPdfBuffers,
@@ -30,8 +33,6 @@ import {
 } from '@/lib/editorial/semestral-chunker';
 import {
   dispatchToEditorialWorker,
-  EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
-  EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
   EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
   EDITORIAL_WORKER_MAX_BUDGET_MS,
   fetchEditorialWorkerCapabilities,
@@ -203,6 +204,19 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
       expect(
         isCachedEditorialRecordV3Verified(
           { countsSource: 'deterministic_input', v3Verified: true, renderedAplicacionResueltaCount: 2 },
+          2,
+        ),
+      ).toBe(false);
+      // Estricto: v3Verified:true sin countsSource:'typst_query' (undefined) DEBE rechazarse
+      expect(
+        isCachedEditorialRecordV3Verified(
+          { v3Verified: true, renderedAplicacionResueltaCount: 2 },
+          2,
+        ),
+      ).toBe(false);
+      expect(
+        isCachedEditorialRecordV3Verified(
+          { countsSource: 'typst_query', renderedAplicacionResueltaCount: 2 },
           2,
         ),
       ).toBe(false);
@@ -434,24 +448,26 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
     });
   });
 
-  describe('4. Plumbing de timeouts (bloque=85s/90s, semestral=240s/300s, libro-editorial=50s/55s/60s)', () => {
-    it('conserva libro-editorial en 50s/55s/60s, asigna 85s a libro-bloque (90s) y 240s a semestral (300s)', () => {
+  describe('4. Plumbing de timeouts (bloque=80s/120s, semestral=240s/300s, bulk=180s/300s, libro-editorial=300s)', () => {
+    it('asigna 80s a libro-bloque (maxDuration=120), 240s a semestral (300s), 180s a bulk y 300s/chunked a libro-editorial', () => {
       expect(EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS).toBe(50000);
       expect(EDITORIAL_WORKER_MAX_BUDGET_MS).toBe(55000);
-      expect(EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS).toBe(85000);
+      expect(EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS).toBe(80000);
       expect(EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS).toBe(240000);
+      expect(EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS).toBe(180000);
 
       const editorialRoute = fs.readFileSync(
         path.resolve(process.cwd(), 'src/app/api/pdf/libro-editorial/[id]/route.ts'),
         'utf8',
       );
-      expect(editorialRoute).toMatch(/export const maxDuration = 60;/);
+      expect(editorialRoute).toMatch(/export const maxDuration = 300;/);
+      expect(editorialRoute).toContain('compileChapterWithOptionalChunking');
 
       const blockRoute = fs.readFileSync(
         path.resolve(process.cwd(), 'src/app/api/pdf/libro-bloque/[id]/route.ts'),
         'utf8',
       );
-      expect(blockRoute).toMatch(/export const maxDuration = 90;/);
+      expect(blockRoute).toMatch(/export const maxDuration = 120;/);
       expect(blockRoute).toContain('timeoutMs: EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS');
 
       const semestralRoute = fs.readFileSync(
@@ -460,6 +476,13 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
       );
       expect(semestralRoute).toMatch(/export const maxDuration = 300;/);
       expect(semestralRoute).toContain('EditorialWorkerCapabilitiesUnavailableError');
+
+      const bulkRoute = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/app/api/pdf/extra/bulk/route.ts'),
+        'utf8',
+      );
+      expect(bulkRoute).toMatch(/export const maxDuration = 300;/);
+      expect(bulkRoute).toContain('EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS');
 
       const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf8');
       expect(renderYaml).toContain('EDITORIAL_COMPILE_TIMEOUT_MS');
@@ -520,10 +543,10 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
       expect(caps.compileTimeoutMs).toBeGreaterThanOrEqual(60000);
     });
 
-    it('POST /compile infiere v3 por defecto (typst_query), mantiene v2 determinista rápido y entrega conteos idénticos sin falsos 0s', async () => {
+    it('POST /compile exige typst_query incondicionalmente en v3 (ignora verifyRenderedQueries=false), mantiene v2 rápido y entrega conteos exactos', async () => {
       const chapterV3 = buildMultiBlockV3Chapter(1, 3);
 
-      // 1) Capítulo v3 SIN pasar verifyRenderedQueries -> worker infiere v3 y certifica con typst_query por defecto
+      // 1) Capítulo v3 SIN flag -> worker infiere v3 y certifica con typst_query
       const inferredV3Res = await dispatchToEditorialWorker(chapterV3, {
         sourceDateEpoch: 0,
         timeoutMs: 30_000,
@@ -535,21 +558,21 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
       expect(inferredV3Res.renderedProductoIntegradorCount).toBe(2);
       expect(inferredV3Res.renderedAplicacionResueltaCount).toBe(3);
 
-      // 2) Opt-out explícito verifyRenderedQueries=false -> conteo determinista coincide exactamente con typst_query
-      const fastRes = await dispatchToEditorialWorker(chapterV3, {
+      // 2) Intento de opt-out verifyRenderedQueries=false en capítulo v3 -> IGNORADO, sigue verificando con typst_query
+      const optOutV3Res = await dispatchToEditorialWorker(chapterV3, {
         sourceDateEpoch: 0,
         timeoutMs: 30_000,
         allowLocalFallback: false,
         verifyRenderedQueries: false,
       });
-      expect(fastRes.source).toBe('remote_worker');
-      expect(fastRes.countsSource).toBe('deterministic_input');
-      expect(fastRes.renderedSessionCount).toBe(inferredV3Res.renderedSessionCount);
-      expect(fastRes.renderedProductoIntegradorCount).toBe(inferredV3Res.renderedProductoIntegradorCount);
-      expect(fastRes.renderedAplicacionResueltaCount).toBe(inferredV3Res.renderedAplicacionResueltaCount);
-      expect(fastRes.sha256).toBe(inferredV3Res.sha256);
+      expect(optOutV3Res.source).toBe('remote_worker');
+      expect(optOutV3Res.countsSource).toBe('typst_query');
+      expect(optOutV3Res.renderedSessionCount).toBe(inferredV3Res.renderedSessionCount);
+      expect(optOutV3Res.renderedProductoIntegradorCount).toBe(inferredV3Res.renderedProductoIntegradorCount);
+      expect(optOutV3Res.renderedAplicacionResueltaCount).toBe(inferredV3Res.renderedAplicacionResueltaCount);
+      expect(optOutV3Res.sha256).toBe(inferredV3Res.sha256);
 
-      // 3) Capítulo v2 puro SIN flag -> determinista rápido (0ms query extra)
+      // 3) Capítulo v2 puro SIN flag -> determinista rápido (0ms query extra) y coincide con verifyRenderedQueries=true
       const chapterV2 = structuredClone(chapterV3);
       chapterV2.sesiones.forEach((s) => {
         delete s.contractVersion;
@@ -565,6 +588,17 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
       expect(v2Res.renderedSessionCount).toBe(3);
       expect(v2Res.renderedProductoIntegradorCount).toBe(2);
       expect(v2Res.renderedAplicacionResueltaCount).toBe(0);
+
+      const v2Verified = await dispatchToEditorialWorker(chapterV2, {
+        sourceDateEpoch: 0,
+        timeoutMs: 30_000,
+        allowLocalFallback: false,
+        verifyRenderedQueries: true,
+      });
+      expect(v2Verified.countsSource).toBe('typst_query');
+      expect(v2Verified.renderedSessionCount).toBe(v2Res.renderedSessionCount);
+      expect(v2Verified.renderedProductoIntegradorCount).toBe(v2Res.renderedProductoIntegradorCount);
+      expect(v2Verified.renderedAplicacionResueltaCount).toBe(0);
     }, 30_000);
 
     it('produce exactamente las mismas páginas, paginación continua, Producer=Typst y colofón exacto en modo chunked vs single', async () => {
@@ -893,6 +927,44 @@ describe('Editorial Worker Performance, RAM Auto-Switch y Compilación Semestral
         ).rejects.toThrow(EditorialWorkerCapabilitiesUnavailableError);
         expect(compileCalls).toBe(0);
         simulateHealthDown = false;
+
+        // Caso F (/health lento / cold-start en 1er intento 503 -> 2do intento 200 OK en bloque individual)
+        let healthAttempts = 0;
+        const slowHealthServer = http.createServer((req, res) => {
+          if (req.method === 'GET' && req.url === '/health') {
+            healthAttempts++;
+            if (healthAttempts === 1) {
+              setTimeout(() => {
+                res.writeHead(503, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'waking up' }));
+              }, 80);
+              return;
+            }
+          }
+          handleRequest(req, res);
+        });
+        await new Promise<void>((resolve) => slowHealthServer.listen(0, '127.0.0.1', resolve));
+        const slowAddr = slowHealthServer.address();
+        if (!slowAddr || typeof slowAddr === 'string') throw new Error('No slowAddr');
+        const prevWorkerUrlSlow = process.env.EDITORIAL_WORKER_URL;
+        process.env.EDITORIAL_WORKER_URL = `http://127.0.0.1:${slowAddr.port}`;
+        try {
+          const blockRes = await compileUnifiedEditorialPdf({
+            planningId: planning.id,
+            planning,
+            blockIndex: 0,
+            workbooksMap: { block_0: workbooksMap.block_0! },
+            fallbackWorkbook: workbooksMap.block_0!.current,
+            forceV2: true,
+            skipCache: true,
+            timeoutMs: EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
+          });
+          expect(healthAttempts).toBe(2);
+          expect(blockRes.engine).toBe('typst');
+        } finally {
+          process.env.EDITORIAL_WORKER_URL = prevWorkerUrlSlow;
+          await new Promise<void>((resolve) => slowHealthServer.close(() => resolve()));
+        }
       } finally {
         process.env.EDITORIAL_WORKER_URL = prevUrlInner;
         if (prevRam !== undefined) process.env.EDITORIAL_WORKER_RAM_MB = prevRam;

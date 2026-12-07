@@ -866,17 +866,16 @@ function handleRequest(req, res) {
         const sha256 = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
         const pageCount = extractPageCount(pdfBuffer);
 
-        // Garantía no-tautológica v3 por defecto en el worker:
-        // - En capítulos v3 (`contractVersion==='v3'` o `aplicacionResuelta`), ejecuta SIEMPRE una sola
-        //   consulta combinada Typst (`countsSource='typst_query'`), salvo opt-out explícito `verifyRenderedQueries: false`.
+        // Garantía estricta fail-closed v3 en el worker:
+        // - En capítulos v3 (`contractVersion==='v3'` o `aplicacionResuelta`), ejecuta INCONDICIONALMENTE
+        //   una sola consulta combinada Typst (`countsSource='typst_query'`); ignora `verifyRenderedQueries: false`.
         // - En capítulos v2, compila una sola vez y calcula conteos deterministas (`0ms` extra, cero falsos 0s),
         //   salvo solicitud explícita `verifyRenderedQueries: true` o `EDITORIAL_WORKER_VERIFY_QUERIES=true`.
         const isV3Chapter = chapterHasV3Sessions(safeChapter);
-        const explicitVerifyOption = payload.options?.verifyRenderedQueries;
         const verifyRenderedQueries =
-          explicitVerifyOption === true ||
-          process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true' ||
-          (explicitVerifyOption !== false && isV3Chapter);
+          isV3Chapter ||
+          payload.options?.verifyRenderedQueries === true ||
+          process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true';
 
         let counts;
         let queryVerifyMs = 0;

@@ -19,14 +19,17 @@
 import * as crypto from 'crypto';
 import * as os from 'os';
 import { PDFDocument } from 'pdf-lib';
+import { logger } from '@/lib/logger';
 import type { StudentChapter } from './student-content-model';
 
 export const EDITORIAL_SEMESTRAL_SINGLE_PASS_MIN_RAM_MB = 1200;
 export const EDITORIAL_SEMESTRAL_DEFAULT_CHUNK_SIZE = 24;
-/** Presupuesto de tiempo para `/api/pdf/libro-bloque/[id]` (`maxDuration = 90`, deja 5s de holgura). */
-export const EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS = 85000;
-/** Presupuesto de tiempo para `/api/pdf/libro-semestral/[id]` (`maxDuration = 300`, cubre cold start + 3 chunks v3). */
+/** Presupuesto de tiempo para `/api/pdf/libro-bloque/[id]` (`maxDuration = 120`, deja holgura para /health + auth + Blob). */
+export const EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS = 80000;
+/** Presupuesto de tiempo para `/api/pdf/libro-semestral/[id]` (`maxDuration = 300`, cubre /health <= 27s + 3 chunks v3). */
 export const EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS = 240000;
+/** Presupuesto acotado para semestral dentro de `/api/pdf/extra/bulk` (`maxDuration = 300`, corre en paralelo con extras). */
+export const EDITORIAL_BULK_SEMESTRAL_WORKER_TIMEOUT_MS = 180000;
 const EDITORIAL_SEMESTRAL_MIN_CHUNK_SIZE = 8;
 const EDITORIAL_SEMESTRAL_MAX_CHUNK_SIZE = 36;
 
@@ -63,19 +66,17 @@ export interface SemestralCompileModeResolution {
 }
 
 /**
- * Certifica que un registro cacheado en `editorial_books` pasó realmente por verificación
- * no-tautológica de Typst (`typst_query`) para libros bajo contrato `v3`.
- * Impide que un cache-hit de un PDF antiguo o determinista se salte el guard v3.
+ * Certifica de forma estricta que un registro cacheado en `editorial_books` pasó realmente por
+ * verificación no-tautológica de Typst (`countsSource === 'typst_query'` Y `v3Verified === true`)
+ * para libros bajo contrato `v3`. Rechaza `countsSource: undefined` o `'deterministic_input'`.
  */
 export function isCachedEditorialRecordV3Verified(
   metadata: Record<string, unknown> | null | undefined,
   expectedAplicacionResueltaCount: number,
 ): boolean {
   if (!metadata || typeof metadata !== 'object') return false;
-  if (metadata.countsSource === 'deterministic_input') return false;
-  const hasVerifiedMarker =
-    metadata.v3Verified === true || metadata.countsSource === 'typst_query';
-  if (!hasVerifiedMarker) return false;
+  if (metadata.countsSource !== 'typst_query') return false;
+  if (metadata.v3Verified !== true) return false;
   const rendered = Number(metadata.renderedAplicacionResueltaCount);
   return Number.isFinite(rendered) && rendered >= Math.max(1, expectedAplicacionResueltaCount);
 }
@@ -446,4 +447,182 @@ export async function mergeChunkPdfBuffers(
   const sha256 = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
 
   return { pdfBuffer, pageCount, sha256 };
+}
+
+export interface ChunkableCompileResult {
+  success: boolean;
+  sha256: string;
+  pageCount: number;
+  durationMs: number;
+  typstPeakMemoryMb: number | null;
+  nodeHeapDeltaMb: number;
+  renderedSessionCount: number;
+  renderedProductoIntegradorCount: number;
+  renderedAplicacionResueltaCount?: number;
+  countsSource?: 'typst_query' | 'deterministic_input';
+  binaryVersion: string;
+  pdfBuffer: Buffer;
+  source: 'remote_worker' | 'local_fallback';
+}
+
+/**
+ * Ejecuta la compilación de un capítulo editorial en modo `single` o `chunked` (secuencial por
+ * bloques <= 24 sesiones con paginación corrida continua y fusión PDF vía `pdf-lib`),
+ * compartida por `unified-editorial-compiler.ts` y `POST /api/pdf/libro-editorial/[id]`.
+ */
+export async function compileChapterWithOptionalChunking(params: {
+  chapter: StudentChapter;
+  compileModeResolution: SemestralCompileModeResolution;
+  timeoutMs: number;
+  verifyRenderedQueries: boolean;
+  dispatch: (
+    chapter: StudentChapter,
+    options: {
+      timeoutMs: number;
+      sourceDateEpoch: number;
+      verifyRenderedQueries?: boolean;
+    },
+  ) => Promise<ChunkableCompileResult>;
+  createTimeoutError: (message: string) => Error;
+  logContext?: { planningId: string; scopeKey: string };
+}): Promise<{ workerResponse: ChunkableCompileResult; chunkCount: number }> {
+  const {
+    chapter,
+    compileModeResolution,
+    timeoutMs,
+    verifyRenderedQueries,
+    dispatch,
+    createTimeoutError,
+    logContext,
+  } = params;
+
+  if (compileModeResolution.mode !== 'chunked') {
+    const workerResponse = await dispatch(chapter, {
+      timeoutMs,
+      sourceDateEpoch: 0,
+      ...(verifyRenderedQueries ? { verifyRenderedQueries: true } : {}),
+    });
+    return { workerResponse, chunkCount: 1 };
+  }
+
+  const chunkRanges = computeChunkSessionRanges(
+    chapter,
+    compileModeResolution.maxSessionsPerChunk,
+    { splitOnBlockBoundariesWhenSmall: compileModeResolution.setting === 'chunked' },
+  );
+  const chunkCount = chunkRanges.length;
+  const chunkBuffers: Buffer[] = [];
+  const chunkDeadline = Date.now() + timeoutMs;
+  let currentPageNumber = 1;
+  let totalCompileDurationMs = 0;
+  let maxTypstPeakMemoryMb: number | null = null;
+  let totalNodeHeapDeltaMb = 0;
+  let totalRenderedSessions = 0;
+  let totalRenderedProductos = 0;
+  let totalRenderedAplicaciones = 0;
+  let allChunksTypstVerified = true;
+  let anyChunkDeterministic = false;
+  let lastBinaryVersion = 'typst 0.15.1';
+  let lastSource: 'remote_worker' | 'local_fallback' = 'remote_worker';
+
+  logger.info('[editorial-chunker] Iniciando compilación semestral por bloques (chunked):', {
+    planningId: logContext?.planningId ?? null,
+    scopeKey: logContext?.scopeKey ?? null,
+    sessions: chapter.sesiones.length,
+    chunkCount,
+    reason: compileModeResolution.reason,
+    workerMemoryLimitMb: compileModeResolution.effectiveMemoryLimitMb,
+    timeoutMs,
+    verifyRenderedQueries,
+  });
+
+  for (let chunkIdx = 0; chunkIdx < chunkRanges.length; chunkIdx++) {
+    const range = chunkRanges[chunkIdx]!;
+    const remainingMs = chunkDeadline - Date.now();
+    if (remainingMs < 5000) {
+      throw createTimeoutError(
+        `Presupuesto de tiempo agotado (${timeoutMs}ms) antes de compilar bloque ${chunkIdx + 1}/${chunkRanges.length}`,
+      );
+    }
+
+    const chunkChapter = buildChunkChapter(chapter, {
+      startIndex: range.startIndex,
+      endIndex: range.endIndex,
+      chunkIndex: chunkIdx,
+      totalChunks: chunkRanges.length,
+      startPageNumber: currentPageNumber,
+    });
+
+    const chunkRes = await dispatch(chunkChapter, {
+      timeoutMs: remainingMs,
+      sourceDateEpoch: 0,
+      ...(verifyRenderedQueries ? { verifyRenderedQueries: true } : {}),
+    });
+
+    if (
+      !chunkRes.success ||
+      !chunkRes.pdfBuffer ||
+      chunkRes.pdfBuffer.length < 100 ||
+      !chunkRes.pdfBuffer.subarray(0, 5).equals(Buffer.from('%PDF-'))
+    ) {
+      throw new Error(
+        `Buffer PDF inválido devuelto por el worker editorial en chunk ${chunkIdx + 1}/${chunkRanges.length}`,
+      );
+    }
+
+    chunkBuffers.push(chunkRes.pdfBuffer);
+    currentPageNumber += chunkRes.pageCount;
+    totalCompileDurationMs += chunkRes.durationMs;
+    totalNodeHeapDeltaMb += chunkRes.nodeHeapDeltaMb;
+    totalRenderedSessions += chunkRes.renderedSessionCount;
+    totalRenderedProductos += chunkRes.renderedProductoIntegradorCount;
+    if (typeof chunkRes.renderedAplicacionResueltaCount === 'number') {
+      totalRenderedAplicaciones += chunkRes.renderedAplicacionResueltaCount;
+    }
+    if (chunkRes.countsSource === 'deterministic_input') {
+      anyChunkDeterministic = true;
+      allChunksTypstVerified = false;
+    } else if (chunkRes.countsSource !== 'typst_query') {
+      allChunksTypstVerified = false;
+    }
+    if (
+      typeof chunkRes.typstPeakMemoryMb === 'number' &&
+      Number.isFinite(chunkRes.typstPeakMemoryMb)
+    ) {
+      maxTypstPeakMemoryMb =
+        maxTypstPeakMemoryMb === null
+          ? chunkRes.typstPeakMemoryMb
+          : Math.max(maxTypstPeakMemoryMb, chunkRes.typstPeakMemoryMb);
+    }
+    lastBinaryVersion = chunkRes.binaryVersion || lastBinaryVersion;
+    lastSource = chunkRes.source;
+  }
+
+  const merged = await mergeChunkPdfBuffers(chunkBuffers, {
+    binaryVersion: lastBinaryVersion,
+    title: `${chapter.uac} — ${chapter.bloque}`,
+  });
+
+  return {
+    chunkCount,
+    workerResponse: {
+      success: true,
+      sha256: merged.sha256,
+      pageCount: merged.pageCount,
+      durationMs: totalCompileDurationMs,
+      typstPeakMemoryMb: maxTypstPeakMemoryMb,
+      nodeHeapDeltaMb: Number(totalNodeHeapDeltaMb.toFixed(2)),
+      renderedSessionCount: totalRenderedSessions,
+      renderedProductoIntegradorCount: totalRenderedProductos,
+      renderedAplicacionResueltaCount: totalRenderedAplicaciones,
+      ...(allChunksTypstVerified
+        ? { countsSource: 'typst_query' as const }
+        : anyChunkDeterministic
+          ? { countsSource: 'deterministic_input' as const }
+          : {}),
+      binaryVersion: lastBinaryVersion,
+      pdfBuffer: merged.pdfBuffer,
+      source: lastSource,
+    },
+  };
 }

@@ -58,6 +58,7 @@ export interface TypstCompileResult {
   renderedSessionCount?: number;
   renderedProductoIntegradorCount?: number;
   renderedAplicacionResueltaCount?: number;
+  countsSource?: 'typst_query' | 'deterministic_input';
   sha256: string;
   binaryVersion: string;
   stdout?: string;
@@ -353,10 +354,11 @@ export async function compileStudentChapter(
     const chapterHasV3 = chapter.sesiones.some(
       (s) => s.contractVersion === 'v3' || Boolean(s.aplicacionResuelta),
     );
+    // En capítulos v3 la verificación Typst es obligatoria e incondicional (ignora opt-out false)
     const shouldVerifyQueries =
+      chapterHasV3 ||
       options.verifyRenderedQueries === true ||
-      process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true' ||
-      (options.verifyRenderedQueries !== false && chapterHasV3);
+      process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true';
 
     let renderedSessionCount = chapter.sesiones.length;
     let renderedProductoIntegradorCount = chapter.sesiones.filter(
@@ -420,6 +422,7 @@ export async function compileStudentChapter(
       renderedSessionCount,
       renderedProductoIntegradorCount,
       renderedAplicacionResueltaCount,
+      countsSource: shouldVerifyQueries ? 'typst_query' : 'deterministic_input',
     };
   } finally {
     if (!options.keepTempFiles) {

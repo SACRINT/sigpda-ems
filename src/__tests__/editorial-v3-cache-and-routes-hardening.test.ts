@@ -16,10 +16,12 @@ import type { Planning } from '@/types/planning';
 import type { ActiveWorkTextbook, SessionPlan } from '@/types/work-textbook';
 import { buildCanonicalSessionPlanJsonExample } from '@/lib/guide-engine/writers/session-prompt-contract';
 import { getDisciplinaryAdapter } from '@/lib/prompts/disciplinary-adapters';
+import { PDFDocument } from 'pdf-lib';
 import {
   EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
-} from '@/lib/editorial/worker-client';
-import { EditorialWorkerCapabilitiesUnavailableError } from '@/lib/editorial/semestral-chunker';
+  EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS,
+  EditorialWorkerCapabilitiesUnavailableError,
+} from '@/lib/editorial/semestral-chunker';
 
 const mockAuth = vi.fn();
 const mockGetTeacherByEmail = vi.fn();
@@ -238,38 +240,170 @@ describe('Hardening PR #10: libro-editorial v3, caché v3 verificado, timeout li
     mockIsEditorialPdfStorageAvailable.mockResolvedValue(true);
   });
 
-  it('POST /api/pdf/libro-editorial/[id] envía verifyRenderedQueries=true en v3 y rechaza fail-closed (502) si recibe countsSource=deterministic_input', async () => {
-    mockGetEditorialBookByPlanningAndHash.mockResolvedValueOnce(null);
-    mockDispatchToEditorialWorker.mockResolvedValueOnce({
-      success: true,
-      sha256: 'a'.repeat(64),
-      pageCount: 10,
-      durationMs: 400,
-      typstPeakMemoryMb: 280,
-      nodeHeapDeltaMb: 2,
-      renderedSessionCount: 2,
-      renderedProductoIntegradorCount: 2,
-      renderedAplicacionResueltaCount: 2,
-      countsSource: 'deterministic_input',
-      binaryVersion: 'typst 0.15.1',
-      pdfBuffer: validPdf,
-      source: 'remote_worker',
-    });
+  it('POST /api/pdf/libro-editorial/[id] envía verifyRenderedQueries=true en v3 y rechaza fail-closed (502) ante countsSource=deterministic_input o undefined', async () => {
+    for (const badCountsSource of ['deterministic_input', undefined] as const) {
+      mockGetEditorialBookByPlanningAndHash.mockResolvedValueOnce(null);
+      mockDispatchToEditorialWorker.mockResolvedValueOnce({
+        success: true,
+        sha256: 'a'.repeat(64),
+        pageCount: 10,
+        durationMs: 400,
+        typstPeakMemoryMb: 280,
+        nodeHeapDeltaMb: 2,
+        renderedSessionCount: 2,
+        renderedProductoIntegradorCount: 2,
+        renderedAplicacionResueltaCount: 2,
+        ...(badCountsSource ? { countsSource: badCountsSource } : {}),
+        binaryVersion: 'typst 0.15.1',
+        pdfBuffer: validPdf,
+        source: 'remote_worker',
+      });
 
-    const req = new NextRequest(`http://localhost:3000/api/pdf/libro-editorial/${planningId}`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    const res = await postLibroEditorial(req, { params: Promise.resolve({ id: planningId }) });
-    const body = await res.json();
+      const req = new NextRequest(`http://localhost:3000/api/pdf/libro-editorial/${planningId}`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const res = await postLibroEditorial(req, { params: Promise.resolve({ id: planningId }) });
+      const body = await res.json();
 
+      expect(res.status).toBe(502);
+      expect(body.code).toBe('V3_RENDER_FAILED');
+      expect(body.error).toContain("esperado='typst_query'");
+    }
     expect(mockDispatchToEditorialWorker).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ verifyRenderedQueries: true }),
     );
-    expect(res.status).toBe(502);
-    expect(body.code).toBe('V3_RENDER_FAILED');
-    expect(body.error).toContain('deterministic_input');
+  });
+
+  it('POST /api/pdf/libro-editorial/[id] compila 72 sesiones (3 bloques × 24) en modo chunked con presupuesto extendido (240s/300s) y rechaza con 503 si /health cae', async () => {
+    const makeBlock24 = (blockIdx: number): ActiveWorkTextbook => {
+      const plans: SessionPlan[] = [];
+      for (let s = 1; s <= 24; s++) plans.push(makeV3Session(s));
+      return {
+        ...makeV3Workbook(),
+        id: `wb-72-${blockIdx}`,
+        blockIndex: blockIdx,
+        blockName: `Bloque ${blockIdx + 1}`,
+        missions: [
+          {
+            missionIndex: blockIdx + 1,
+            title: `Misión ${blockIdx + 1}: Reto Semestral`,
+            coveredSessions: Array.from({ length: 24 }, (_, i) => i + 1),
+            wordCount: 30000,
+            sessionPlans: plans,
+          } as unknown as ActiveWorkTextbook['missions'][number],
+        ],
+      };
+    };
+    const workbooks72 = {
+      block_0: { current: makeBlock24(0) },
+      block_1: { current: makeBlock24(1) },
+      block_2: { current: makeBlock24(2) },
+    };
+    mockEnsureEditorialPlanCompleteness.mockResolvedValue({
+      workbooksJson: workbooks72,
+      repairedCount: 0,
+    });
+    mockGetPlanningById.mockResolvedValue({
+      id: planningId,
+      teacher_id: teacherId,
+      uac_name: 'Pensamiento Matemático I',
+      semester: 1,
+      component: 'fundamental',
+      curriculum_name: 'MCCEMS',
+      paec_context: 'Comunidad escolar',
+      extracted_data: {},
+      content_json: {},
+      workbooks_json: workbooks72,
+      status: 'ready',
+      created_at: '2026-12-07T00:00:00.000Z',
+      updated_at: '2026-12-07T00:00:00.000Z',
+    });
+
+    const prevWorkerUrl = process.env.EDITORIAL_WORKER_URL;
+    process.env.EDITORIAL_WORKER_URL = 'https://sigpda-editorial-worker.example.test';
+    try {
+      // Construir un PDF real válido de 20 págs por chunk para probar la fusión real de 3 chunks
+      const makeRealPdfBytes = async (pages: number) => {
+        const doc = await PDFDocument.create({ updateMetadata: false });
+        for (let i = 0; i < pages; i++) doc.addPage();
+        return Buffer.from(await doc.save());
+      };
+      const chunkPdf = await makeRealPdfBytes(20);
+
+      mockGetEditorialBookByPlanningAndHash.mockResolvedValueOnce(null);
+      mockDispatchToEditorialWorker.mockImplementation(async (ch: { sesiones: unknown[] }) => ({
+        success: true,
+        sha256: 'f'.repeat(64),
+        pageCount: 20,
+        durationMs: 18000,
+        typstPeakMemoryMb: 288,
+        nodeHeapDeltaMb: 2,
+        renderedSessionCount: ch.sesiones.length,
+        renderedProductoIntegradorCount: ch.sesiones.length,
+        renderedAplicacionResueltaCount: ch.sesiones.length,
+        countsSource: 'typst_query',
+        binaryVersion: 'typst 0.15.1',
+        pdfBuffer: chunkPdf,
+        source: 'remote_worker',
+      }));
+
+      const req72 = new NextRequest(`http://localhost:3000/api/pdf/libro-editorial/${planningId}`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const res72 = await postLibroEditorial(req72, { params: Promise.resolve({ id: planningId }) });
+      const body72 = await res72.json();
+
+      expect(res72.status).toBe(200);
+      expect(body72.pageCount).toBe(60);
+      // 3 chunks de 24 sesiones, NO 1 llamada single-pass de 72 sesiones
+      expect(mockDispatchToEditorialWorker).toHaveBeenCalledTimes(3);
+      const firstCallOpts = mockDispatchToEditorialWorker.mock.calls[0]![1] as {
+        timeoutMs: number;
+        verifyRenderedQueries: boolean;
+      };
+      expect(firstCallOpts.verifyRenderedQueries).toBe(true);
+      expect(firstCallOpts.timeoutMs).toBeGreaterThan(180000);
+      expect(firstCallOpts.timeoutMs).toBeLessThanOrEqual(EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS);
+      expect(mockUpdateEditorialBookStatus).toHaveBeenCalledWith(
+        'book-v3-1',
+        'completed',
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            compileMode: 'chunked',
+            chunkCount: 3,
+            countsSource: 'typst_query',
+            v3Verified: true,
+          }),
+        }),
+      );
+
+      // Si /health no responde en 72 sesiones -> 503 WORKER_CAPABILITIES_UNAVAILABLE (0 llamadas a /compile)
+      mockDispatchToEditorialWorker.mockClear();
+      mockGetEditorialBookByPlanningAndHash.mockResolvedValueOnce(null);
+      mockFetchWorkerCapabilities.mockResolvedValueOnce({
+        reachable: false,
+        templateVersion: null,
+        memoryLimitMb: null,
+        typstVersion: null,
+        compileTimeoutMs: null,
+        supportsChunkRender: null,
+      });
+      const req503 = new NextRequest(`http://localhost:3000/api/pdf/libro-editorial/${planningId}`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const res503 = await postLibroEditorial(req503, { params: Promise.resolve({ id: planningId }) });
+      const body503 = await res503.json();
+      expect(res503.status).toBe(503);
+      expect(body503.code).toBe('WORKER_CAPABILITIES_UNAVAILABLE');
+      expect(mockDispatchToEditorialWorker).not.toHaveBeenCalled();
+    } finally {
+      if (prevWorkerUrl !== undefined) process.env.EDITORIAL_WORKER_URL = prevWorkerUrl;
+      else delete process.env.EDITORIAL_WORKER_URL;
+    }
   });
 
   it('POST /api/pdf/libro-editorial/[id] ignora caché v3 sin certificación typst_query y recompila; sirve caché solo si v3Verified=true', async () => {
@@ -360,7 +494,8 @@ describe('Hardening PR #10: libro-editorial v3, caché v3 verificado, timeout li
       planning_id: planningId,
       workbook_id: 'v2-block-0',
       content_hash: 'h',
-      metadata: {}, // falta v3Verified/typst_query
+      // v3Verified:true SIN countsSource:'typst_query' (countsSource:undefined) DEBE rechazarse
+      metadata: { v3Verified: true, renderedAplicacionResueltaCount: 2 },
       pdf_storage_path: 'https://blob.vercel-storage.com/editorial-books/unverified-block.pdf',
       page_count: 10,
       status: 'completed',
@@ -406,16 +541,16 @@ describe('Hardening PR #10: libro-editorial v3, caché v3 verificado, timeout li
     expect(res.cached).toBe(false);
     expect(res.engine).toBe('typst');
     expect(mockReadEditorialPdfFromStorage).not.toHaveBeenCalled();
-    expect(mockDispatchToEditorialWorker).toHaveBeenCalledWith(
+      expect(mockDispatchToEditorialWorker).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        timeoutMs: 85000,
+        timeoutMs: 80000,
         verifyRenderedQueries: true,
       }),
     );
   });
 
-  it('GET /api/pdf/libro-bloque/[id] propaga timeoutMs=85000 (EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS)', async () => {
+  it('GET /api/pdf/libro-bloque/[id] propaga timeoutMs=80000 (EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS dentro de maxDuration=120)', async () => {
     mockGetBlockWorkbook.mockResolvedValueOnce(makeV3Workbook());
     mockCompileUnifiedEditorialPdf.mockResolvedValueOnce({
       pdfBuffer: validPdf,
@@ -428,11 +563,12 @@ describe('Hardening PR #10: libro-editorial v3, caché v3 verificado, timeout li
     const res = await getLibroBloque(req, { params: Promise.resolve({ id: planningId }) });
 
     expect(res.status).toBe(200);
+    expect(EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS).toBe(80000);
     expect(mockCompileUnifiedEditorialPdf).toHaveBeenCalledWith(
       expect.objectContaining({
         planningId,
         blockIndex: 0,
-        timeoutMs: EDITORIAL_BLOCK_V3_WORKER_TIMEOUT_MS,
+        timeoutMs: 80000,
       }),
     );
   });
