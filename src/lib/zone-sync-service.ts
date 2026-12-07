@@ -17,6 +17,7 @@ import type {
   CartografiaMomento5Decidir,
 } from '@/types/cartografia';
 import type { CartografiaIdentificacion } from '@/lib/prompts/cartografia-prompts';
+import type { PmcSummaryContext } from '@/lib/pmc-zone-bridge';
 
 export interface SchoolZoneContextResponse {
   found: boolean;
@@ -39,6 +40,7 @@ export interface SchoolZoneContextResponse {
     reprobacion?: number;
     promedioGeneral?: number;
   };
+  pmcSummary?: PmcSummaryContext;
 }
 
 export interface PlantelSemaforoItem {
@@ -94,6 +96,7 @@ export interface SupervisorDashboardData {
     plantelesAtencionPrioritaria: number;
   };
   planteles: PlantelSemaforoItem[];
+  pmcSummaries?: Record<string, PmcSummaryContext>;
 }
 
 /**
@@ -188,6 +191,69 @@ export async function getZoneContextForSchool(cct: string): Promise<SchoolZoneCo
   } catch (error) {
     logger.error(`[ZoneSyncService] Error obteniendo contexto de zona para CCT ${cleanCct}:`, error);
     return { found: false };
+  }
+}
+
+/**
+ * Devuelve el conjunto normalizado de CCTs pertenecientes a la zona de un supervisor
+ * combinando `supervisor_escuelas` (activas) y `pips_projects.planteles_json`.
+ * Ante cualquier error de lectura falla cerrado devolviendo un conjunto vacío.
+ */
+export async function getSupervisorZoneCcts(supervisorId: string): Promise<Set<string>> {
+  const ccts = new Set<string>();
+  const cleanSupervisorId = (supervisorId || '').trim();
+  if (!cleanSupervisorId) {
+    return ccts;
+  }
+
+  try {
+    const db = sql();
+    const [escuelasRows, pipsRows] = await Promise.all([
+      db`
+        SELECT cct, activa
+        FROM supervisor_escuelas
+        WHERE supervisor_id = ${cleanSupervisorId}::uuid
+      `,
+      db`
+        SELECT planteles_json
+        FROM pips_projects
+        WHERE teacher_id = ${cleanSupervisorId}::uuid
+        ORDER BY updated_at DESC
+        LIMIT 1
+      `,
+    ]);
+
+    const inactiveCcts = new Set<string>();
+    for (const row of escuelasRows) {
+      const cleanCct = typeof row.cct === 'string' ? row.cct.trim().toUpperCase() : '';
+      if (!cleanCct) continue;
+      if (row.activa === false) {
+        inactiveCcts.add(cleanCct);
+        ccts.delete(cleanCct);
+        continue;
+      }
+      inactiveCcts.delete(cleanCct);
+      ccts.add(cleanCct);
+    }
+
+    const latestPips = pipsRows[0];
+    if (latestPips) {
+      const pipsCtx = buildCartografiaBaseContext(latestPips);
+      for (const plantel of pipsCtx.planteles) {
+        const cleanCct = plantel.cct.trim().toUpperCase();
+        if (cleanCct && !inactiveCcts.has(cleanCct)) {
+          ccts.add(cleanCct);
+        }
+      }
+    }
+
+    return ccts;
+  } catch (error) {
+    logger.error(
+      `[ZoneSyncService] Error resolviendo CCTs autorizados de zona para supervisor ${cleanSupervisorId}:`,
+      error
+    );
+    return new Set<string>();
   }
 }
 

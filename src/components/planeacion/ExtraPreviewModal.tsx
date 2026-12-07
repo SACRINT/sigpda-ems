@@ -14,6 +14,11 @@ import { MaterialFigure } from '@/components/planeacion/MaterialFigure';
 import { parseMaterialTokensWithFallback, resolveMaterialTokensForMarkdown, stripMaterialTokens } from '@/lib/materials/material-tokens';
 import { autoTokenizeMaterials } from '@/lib/materials/auto-tokenize';
 import {
+  isEvaluationExtraType,
+  isValidPlanningExtraType,
+  PLANNING_EXTRA_TYPE_UI_LABELS,
+} from '@/lib/planning-extras-types';
+import {
   LEVEL4_HEX,
   resolveLevel4FillHex,
   resolveLevel4TextHex,
@@ -640,7 +645,9 @@ export function ExtraPreviewModal({
   }
 
   const typeLabel =
-    type === 'rubric'
+    type && isValidPlanningExtraType(type)
+      ? PLANNING_EXTRA_TYPE_UI_LABELS[type]
+      : type === 'rubric'
       ? 'Rúbrica analítica'
       : type === 'checklist'
       ? 'Lista de cotejo'
@@ -661,6 +668,10 @@ export function ExtraPreviewModal({
       ? '#2563eb' // Azul estudiante
       : type === 'visual'
       ? '#7c3aed' // Púrpura vectorial
+      : type === 'safety_checklist'
+      ? '#b91c1c' // Rojo normativo NOM
+      : type && isEvaluationExtraType(type)
+      ? '#0e7490' // Teal evaluación formativa/sumativa
       : '#E65100'; // Naranja estándar
 
   return (

@@ -26,11 +26,13 @@ import {
   resolveSessionContractVersion,
   resolveWorkbookContractVersion,
   validateAplicacionResueltaContract,
+  type BlockProjectMap,
   type StudentEvaluationSection,
   type StudentMissionFraming,
   type StudentProjectSection,
   type StudentSession,
 } from './student-content-model';
+import { assertValidSemesterProjectBackbone } from '@/lib/guide-engine/project-backbone-integrity';
 import { evaluateSessionSemanticQualityV3 } from './semantic-quality-contract';
 import { enforceEditorialSoftMinimums } from './session-plan-minimums';
 import { findGenericContent } from '@/lib/guide-engine/quality/no-generic-content';
@@ -270,6 +272,8 @@ export interface ComposedStudentSessions {
   projectSections: StudentProjectSection[];
   /** Fase 3: Secciones de Evaluación Formativa NEM (sin clave docente). */
   evaluationSections: StudentEvaluationSection[];
+  /** PR 5.2: Mapas de piezas encadenadas del Proyecto Integrador Semestral por bloque compilado. */
+  projectMaps?: BlockProjectMap[];
 }
 
 const MISSION_STAGE_LABELS = [
@@ -282,6 +286,7 @@ const MISSION_STAGE_LABELS = [
 interface RawWorkbookLike {
   blockName?: string;
   contractVersion?: string;
+  projectBackboneRef?: { hash?: string; blockIndex?: number };
   missions?: Array<Partial<MissionSection> & { sessionPlans?: SessionPlan[] }>;
   projectSection?: ProjectSection;
   evaluationSection?: EvaluationSection;
@@ -419,6 +424,7 @@ export function composeStudentSessionsFromWorkbooks(
   rawPlanning: {
     uac_name?: string | null;
     workbooks_json?: Record<string, { current?: RawWorkbookLike } | null> | null;
+    project_backbone_json?: unknown;
   },
   options?: {
     sceneFileExists?: SceneFileExistsFn;
@@ -614,6 +620,7 @@ export function composeStudentSessionsFromWorkbooks(
 
   // Numeración global 1..N + rastreo de rangos por bloque y por misión
   const missionRanges = new Map<string, { blockIndex: number; missionPos: number; start: number; end: number }>();
+  const blockFirstSession = new Map<number, number>();
   const blockLastSession = new Map<number, number>();
 
   const sessions = validEntries.map((entry, index) => {
@@ -632,6 +639,9 @@ export function composeStudentSessionsFromWorkbooks(
       });
     } else {
       existingRange.end = globalNumber;
+    }
+    if (!blockFirstSession.has(entry.blockIndex)) {
+      blockFirstSession.set(entry.blockIndex, globalNumber);
     }
     blockLastSession.set(entry.blockIndex, globalNumber);
 
@@ -730,6 +740,68 @@ export function composeStudentSessionsFromWorkbooks(
     );
   }
 
+  // PR 5.2: Proyectar mapa compacto de piezas por bloque solo si `project_backbone_json` pasa integridad + hash SSoT real.
+  // Política fail-closed explícita ante corrupción/hash manipulado en `project_backbone_json`: se registra warning
+  // y se omite por completo `projectMaps` sin contaminar el libro ni bloquear la exportación de las sesiones ya validadas.
+  const projectMaps: BlockProjectMap[] = [];
+  if (rawPlanning.project_backbone_json) {
+    let verifiedBackbone: ReturnType<typeof assertValidSemesterProjectBackbone> | null = null;
+    try {
+      verifiedBackbone = assertValidSemesterProjectBackbone(rawPlanning.project_backbone_json, {
+        verifyHash: true,
+      });
+    } catch (err) {
+      logger.warn('[editorial/compose] project_backbone_json inválido o hash manipulado; se omite projectMaps fail-closed:', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    if (verifiedBackbone) {
+      for (const blockIndex of blocksPresent) {
+        const firstSession = blockFirstSession.get(blockIndex);
+        const slice = verifiedBackbone.slices[blockIndex];
+        const wb = blockMetaMap.get(blockIndex);
+        if (!firstSession || !slice) continue;
+        if (!wb?.projectBackboneRef) continue;
+        if (wb.projectBackboneRef.hash !== verifiedBackbone.contentHash) {
+          logger.warn('[editorial/compose] Hash divergente entre projectBackboneRef y project_backbone_json:', {
+            blockIndex,
+            refHash: wb.projectBackboneRef.hash?.slice(0, 12) ?? null,
+            backboneHash: verifiedBackbone.contentHash.slice(0, 12),
+          });
+          continue;
+        }
+        if (
+          wb.projectBackboneRef.blockIndex !== undefined &&
+          wb.projectBackboneRef.blockIndex !== blockIndex
+        ) {
+          logger.warn('[editorial/compose] blockIndex divergente en projectBackboneRef; se omite mapa del bloque:', {
+            expectedBlockIndex: blockIndex,
+            refBlockIndex: wb.projectBackboneRef.blockIndex,
+          });
+          continue;
+        }
+        projectMaps.push({
+          blockNumber: (blockIndex + 1) as 1 | 2 | 3,
+          firstSession,
+          semesterProjectTitle: verifiedBackbone.semesterProjectTitle,
+          blockMilestoneTitle: slice.blockMilestoneTitle,
+          blockDeliverableName: slice.blockDeliverableName,
+          assemblySummary: slice.assemblySummary,
+          sessionsPerBlock: slice.sessionsPerBlock,
+          pieces: slice.pieces.map((p) => ({
+            sessionNumber: firstSession + p.sessionNumber - 1,
+            previousSessionInput: p.previousSessionInput,
+            dailyAdvance: p.dailyAdvance,
+            productDeliverable: p.productDeliverable,
+            ...(p.closingInstrumentId ? { closingInstrumentId: p.closingInstrumentId } : {}),
+            achievementCriterion: p.achievementCriterion,
+            finalArtifactContribution: p.finalArtifactContribution,
+          })),
+        });
+      }
+    }
+  }
+
   return {
     sessions,
     blocksPresent,
@@ -739,5 +811,6 @@ export function composeStudentSessionsFromWorkbooks(
     missions,
     projectSections,
     evaluationSections,
+    ...(projectMaps.length > 0 ? { projectMaps } : {}),
   };
 }

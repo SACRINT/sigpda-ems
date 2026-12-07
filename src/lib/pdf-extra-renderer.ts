@@ -45,6 +45,10 @@ import {
   INSTITUTIONAL_DEFAULTS,
   type BrandingContext,
 } from '@/lib/document-branding';
+import {
+  isEvaluationExtraType,
+  isLandscapeEvaluationType,
+} from '@/lib/planning-extras-types';
 import { resolveBlockNumber } from '@/lib/curricular-blocks';
 import { getRuntimePlatformName } from '@/lib/platform/platform-name-shared';
 import { logger } from '@/lib/logger';
@@ -276,7 +280,7 @@ export function renderExtraDocument(
   const typeLabel = branding.typeLabel;
   const hasTopSup = Boolean(branding.topSup);
 
-  const isRubric = extra.type === 'rubric' || (extra.type === 'evaluation' && /r[uú]brica|matriz|escala|gu[ií]a|bit[aá]cora/i.test(normalizedTitle));
+  const isRubric = isLandscapeEvaluationType(extra.type, normalizedTitle);
   // Ajuste inteligente de densidad: el plan de clase (29-30 renglones) debe caber en
   // una sola hoja sin sacrificar legibilidad; el resto de extras conserva su métrica normal.
   const density: ExtraDensity =
@@ -293,7 +297,11 @@ export function renderExtraDocument(
   const bottomReserve = isUltra ? 12 : compact ? 15 : 16;
   // Listas de cotejo y materiales son tablas largas: se densifican para que la
   // última fila no quede huérfana en una página casi vacía al final del documento.
-  const denseTable = extra.type === 'checklist' || extra.type === 'material' || extra.type === 'evaluation';
+  const denseTable =
+    !isRubric &&
+    (extra.type === 'checklist' ||
+      extra.type === 'material' ||
+      isEvaluationExtraType(extra.type));
 
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -977,7 +985,7 @@ export function generateExtraPdfDocument(
   context?: BrandingContext,
   renderOptions?: ExtraRenderOptions
 ): jsPDF {
-  const isRubric = extra.type === 'rubric' || (extra.type === 'evaluation' && /r[uú]brica|matriz|escala|gu[ií]a|bit[aá]cora/i.test(extra.title));
+  const isRubric = isLandscapeEvaluationType(extra.type, extra.title);
   const orientation = isRubric ? 'landscape' : 'portrait';
   const doc = new jsPDF({
     orientation,

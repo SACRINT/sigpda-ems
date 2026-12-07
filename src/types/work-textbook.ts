@@ -309,6 +309,57 @@ export interface TieredExerciseLevel {
   exercises: TieredExercise[];
 }
 
+export interface DiversifiedEvaluationInstrumentSpec {
+  id: string;
+  instrumentId: string;
+  instrumentName: string;
+  instrumentShortName: string;
+  extraType: import('@/lib/planning-extras-types').EvaluationExtraType;
+  scope: 'block_summative' | 'mission_formative';
+  missionIndex?: number;
+  missionTitle?: string;
+  sessionNumbers: number[];
+  moment: 'diagnostica' | 'apertura' | 'desarrollo' | 'cierre' | 'sumativa';
+  agent: 'Heteroevaluación' | 'Coevaluación' | 'Autoevaluación';
+  rationale: string;
+  targetEvidence?: string;
+  weightingPercent: number;
+  criteriaCount?: number;
+  title?: string;
+  /** SHA-256 del Markdown renderizado en `planning_extras` (SSoT sin duplicar Markdown aquí). */
+  contentHash?: string;
+}
+
+export interface SessionMicroInstrument {
+  sessionNumber: number;
+  missionIndex: number;
+  phase: 'Apertura' | 'Desarrollo' | 'Cierre';
+  instrumentId: string;
+  instrumentName: string;
+  extraType: import('@/lib/planning-extras-types').EvaluationExtraType;
+  moment: 'diagnostica' | 'apertura' | 'desarrollo' | 'cierre' | 'sumativa';
+  agent: 'Heteroevaluación' | 'Coevaluación' | 'Autoevaluación';
+  estimatedMinutes: number; // 5..10 min
+  evidenceTarget: string;
+  observableItems: string[]; // 3..5 indicadores concretos
+}
+
+export interface BlockEvaluationPlan {
+  version: 'diversified_v1';
+  blockIndex: number;
+  sessionsPerBlock: number;
+  distinctFamiliesCount: number;
+  hasNonRubricNonChecklistInstrument: boolean;
+  blockSummative: DiversifiedEvaluationInstrumentSpec;
+  missionInstruments: DiversifiedEvaluationInstrumentSpec[];
+  sessionMicroInstruments: SessionMicroInstrument[];
+  microCompendiumTitle?: string;
+  microCompendiumHash?: string;
+  /** Hash canónico del conjunto de filas evaluativas en `planning_extras` (verificación SSoT). */
+  renderedExtrasHash?: string;
+  generatedAt: string;
+}
+
 export interface EvaluationSection {
   source: 'reused_from_extras' | 'generated_fresh';
   rubric: EvaluationRubricCriterion[];
@@ -331,6 +382,54 @@ export interface EvaluationSection {
       description: string;
     }[];
   };
+  /** Trazabilidad ligera PR 5.1; el Markdown imprimible completo vive en `planning_extras`. */
+  diversifiedPlan?: BlockEvaluationPlan;
+}
+
+// ─── PR 5.2: Diseño Inverso SemesterProjectBackbone (1 -> 3 -> N) ──────────
+
+export interface SessionProjectPiece {
+  sessionNumber: number;           // 1..sessionsPerBlock (dinámico: 6/12/18/24/30)
+  previousSessionInput: string;    // Contexto inicial PAEC en S1; productDeliverable previo en S2..SN
+  dailyAdvance: string;
+  productDeliverable: string;
+  closingInstrumentId?: string;    // Enlazado 1:1 con PR 5.1 cuando DIVERSIFIED_EVALUATION_V1 está ON
+  achievementCriterion: string;
+  finalArtifactContribution: string;
+}
+
+export interface BlockProjectSlice {
+  blockIndex: 0 | 1 | 2;
+  blockMilestoneTitle: string;
+  blockDeliverableName: string;
+  sessionsPerBlock: number;        // Dinámico: 6, 12, 18, 24 o 30
+  assemblySummary: string;
+  pieces: SessionProjectPiece[];   // Exactamente sessionsPerBlock piezas (1..N)
+}
+
+export interface SemesterProjectBackbone {
+  version: 'v1';
+  planningId: string;
+  contentHash: string;             // Hash SHA-256 determinista del backbone completo
+  semesterProjectTitle: string;
+  paecAlignmentSummary: string;
+  semesterMilestones: [string, string, string];
+  slices: [BlockProjectSlice, BlockProjectSlice, BlockProjectSlice];
+  generatedAt: string;
+}
+
+/**
+ * Puntero liviano guardado dentro de `ActiveWorkTextbook` (`workbooks_json -> block_N`).
+ * Nunca duplica los slices ni la matriz completa de sesiones en `workbooks_json`;
+ * el SSoT semestral vive en `plannings.project_backbone_json`.
+ */
+export interface ProjectBackboneRef {
+  version: 'v1';
+  hash: string;
+  blockIndex: 0 | 1 | 2;
+  semesterProjectTitle: string;
+  blockMilestoneTitle: string;
+  blockDeliverableName: string;
 }
 
 export interface ActiveWorkTextbook {
@@ -403,6 +502,8 @@ export interface ActiveWorkTextbook {
   missions: MissionSection[];
   projectSection: ProjectSection;
   evaluationSection: EvaluationSection;
+  /** Puntero liviano SSoT PR 5.2 hacia `plannings.project_backbone_json` (sin duplicación). */
+  projectBackboneRef?: ProjectBackboneRef;
   markdownContent?: string;       // Texto consolidado para renderizadores
 }
 

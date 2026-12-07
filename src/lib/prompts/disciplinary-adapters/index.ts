@@ -13,6 +13,13 @@
  *   6. Metadatos declarativos para prompts de writers (cuantitativo, normativa NOM/ISO, seguridad, bitácora, checklist).
  */
 
+import { formatImcProtocolPromptBlock } from '@/lib/health/imc-percentiles';
+
+const HEALTH_IMC_ADAPTER_IDS = new Set<DisciplinaryDomainId>([
+  'actividades_fisicas_deportivas_salud',
+  'formacion_laboral_salud_clinica',
+]);
+
 export type DisciplinaryDomainId =
   | 'pensamiento_matematico'
   | 'ciencias_fisica_ingenieria'
@@ -1965,13 +1972,17 @@ export function buildDisciplinaryPromptBlock(
     ? adapter.forbiddenCrossDomainTerms
     : [...adapter.forbiddenCrossDomainTerms, 'tabla de cortar', 'cuchillo de chef'];
 
+  const healthProtocolSection = HEALTH_IMC_ADAPTER_IDS.has(adapter.id)
+    ? `\n${formatImcProtocolPromptBlock()}\n`
+    : '';
+
   return `
 ═══════════ ESTRATEGIA DISCIPLINAR ESPECIALIZADA (${adapter.displayName.toUpperCase()}) ═══════════
 • Enfoque Epistemológico y Didáctico: ${adapter.epistemologicalApproach}
 • Directriz de Redacción Disciplinar: ${adapter.workbookVoiceDirective}
 • Equipo Físico e Instrumental Pertinente para "${uacName}": ${allowedEquipment.join(' | ')}.
 • Herramientas Digitales Pertinentes para "${uacName}": ${adapter.allowedDigitalTools.join(' | ')}.
-• PROHIBICIÓN DE CONTAMINACIÓN ENTRE DISCIPLINAS: Queda estrictamente PROHIBIDO mencionar o asignar instrumentos ajenos a "${uacName}" tales como: ${Array.from(new Set(forbiddenTerms)).join(', ')}.
+• PROHIBICIÓN DE CONTAMINACIÓN ENTRE DISCIPLINAS: Queda estrictamente PROHIBIDO mencionar o asignar instrumentos ajenos a "${uacName}" tales como: ${Array.from(new Set(forbiddenTerms)).join(', ')}.${healthProtocolSection}
 `;
 }
 

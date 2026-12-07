@@ -42,7 +42,7 @@ export async function GET(
     }
 
     const { id } = await params;
-    const extras = await getPlanningExtras(id, teacher.id);
+    const extras = (await getPlanningExtras(id, teacher.id)).filter((ex) => !ex.rawTypeQuarantined);
     return NextResponse.json(extras);
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Error desconocido';

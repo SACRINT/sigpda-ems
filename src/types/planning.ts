@@ -3,6 +3,7 @@ import type {
   DocenteOverride,
   ProductoIntegrador,
 } from '@/lib/curriculum-evidence-engine';
+import type { PlanningExtraType } from '@/lib/planning-extras-types';
 
 export type PlanningStatus = 'draft' | 'generated' | 'downloaded';
 
@@ -319,6 +320,7 @@ export interface Planning {
   sequenceJson?: Record<number, SecuenciaBloque> | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   workbooksJson?: Record<string, any> | null;
+  projectBackboneJson?: import('./work-textbook').SemesterProjectBackbone | null;
 }
 
 export interface SecuenciaSesion {
@@ -358,7 +360,8 @@ export interface CreatePlanningInput {
 export interface PlanningExtra {
   id: string;
   planningId: string;
-  type: 'rubric' | 'checklist' | 'material' | 'lesson_plan' | 'practice_guide' | 'teacher_guide' | 'visual' | 'evaluation';
+  type: PlanningExtraType;
+  rawTypeQuarantined?: string;
   title: string;
   keyIndex: number | null;
   contentText: string;

@@ -751,6 +751,141 @@
 }
 
 // ============================================================================
+// Mapa Semestral Inverso por Bloque (PR 5.2 · 1 -> 3 -> N, compacto en 1 página)
+// ============================================================================
+#let trim-map-text(s, max-chars) = {
+  let chars = s.clusters()
+  if chars.len() > max-chars {
+    chars.slice(0, max-chars).join() + "…"
+  } else {
+    s
+  }
+}
+
+#let render-project-backbone-map(
+  pm,
+  primary-color: rgb("0f294a"),
+  accent-color: rgb("c98a2c"),
+  teal-color: rgb("0d766e"),
+) = [
+  #metadata((blockNumber: pm.blockNumber, semesterProjectTitle: pm.semesterProjectTitle, piecesCount: pm.pieces.len())) <rendered-project-backbone-map>
+  #let pieces = pm.pieces
+  #let piece-count = pieces.len()
+  #let map-body = [
+    #set par(leading: 0.36em)
+    #block(
+      width: 100%,
+      fill: primary-color,
+      radius: 4pt,
+      inset: (x: 8pt, y: 4.5pt),
+      [
+        #text(fill: accent-color.lighten(45%), weight: "bold", size: 7.2pt)[
+          MAPA INVERSO DEL PROYECTO SEMESTRAL (1 -> 3 -> #pm.sessionsPerBlock) · BLOQUE #pm.blockNumber
+        ]\
+        #text(fill: white, weight: "bold", size: 10.6pt)[#pm.semesterProjectTitle]\
+        #text(fill: rgb("e2e8f0"), size: 7.5pt)[
+          *Hito del Bloque:* #pm.blockMilestoneTitle · *Entregable:* #pm.blockDeliverableName
+        ]
+      ]
+    )
+    #v(3pt)
+    #block(
+      width: 100%,
+      fill: rgb("fefce8"),
+      stroke: (left: 3pt + accent-color, rest: 0.5pt + rgb("fde68a")),
+      radius: (right: 3pt),
+      inset: (x: 6pt, y: 3.5pt),
+      [
+        #text(fill: rgb("1e293b"), size: 7.2pt)[
+          *Ensamblaje del bloque:* #trim-map-text(pm.assemblySummary, 200)
+        ]
+      ]
+    )
+    #v(3pt)
+    #if piece-count >= 14 [
+      #let half = calc.quo(piece-count + 1, 2)
+      #let left-pieces = pieces.slice(0, half)
+      #let right-pieces = pieces.slice(half)
+      #let render-compact-col(sub-pieces) = table(
+        columns: (20pt, 1fr, 1fr),
+        stroke: 0.4pt + rgb("cbd5e1"),
+        inset: (x: 2.5pt, y: 1.8pt),
+        fill: (_, row) => if row == 0 { primary-color.lighten(90%) } else if calc.odd(row) { rgb("f8fafc") } else { white },
+        text(fill: primary-color, weight: "bold", size: 6.2pt)[Ses.],
+        text(fill: primary-color, weight: "bold", size: 6.2pt)[Insumo previo y avance],
+        text(fill: primary-color, weight: "bold", size: 6.2pt)[Pieza entregable y criterio],
+        ..sub-pieces.map(p => (
+          text(fill: teal-color, weight: "bold", size: 6.2pt)[S#p.sessionNumber],
+          [
+            #text(fill: rgb("475569"), size: 5.7pt)[*De:* #trim-map-text(p.previousSessionInput, 62)]\
+            #text(fill: rgb("1e293b"), size: 5.8pt)[*Avance:* #trim-map-text(p.dailyAdvance, 62)]
+          ],
+          [
+            #text(fill: primary-color, weight: "bold", size: 5.8pt)[#trim-map-text(p.productDeliverable, 58)]\
+            #text(fill: rgb("334155"), size: 5.6pt)[#trim-map-text(p.achievementCriterion, 58)]
+            #if "closingInstrumentId" in p and p.closingInstrumentId != none [
+              #text(fill: teal-color, weight: "bold", size: 5.4pt)[ · (#p.closingInstrumentId)]
+            ]
+          ],
+        )).flatten()
+      )
+      #grid(
+        columns: (1fr, 1fr),
+        gutter: 4.5pt,
+        render-compact-col(left-pieces),
+        render-compact-col(right-pieces),
+      )
+    ] else [
+      #table(
+        columns: (26pt, 1.05fr, 1.25fr, 1.15fr),
+        stroke: 0.45pt + rgb("cbd5e1"),
+        inset: (x: 4pt, y: 2.5pt),
+        fill: (_, row) => if row == 0 { primary-color.lighten(88%) } else if calc.odd(row) { rgb("f8fafc") } else { white },
+        text(fill: primary-color, weight: "bold", size: 7pt)[Ses.],
+        text(fill: primary-color, weight: "bold", size: 7pt)[Insumo de sesión previa],
+        text(fill: primary-color, weight: "bold", size: 7pt)[Avance diario y entregable],
+        text(fill: primary-color, weight: "bold", size: 7pt)[Criterio de logro y aporte],
+        ..pieces.map(p => (
+          text(fill: teal-color, weight: "bold", size: 7pt)[S#p.sessionNumber],
+          text(fill: rgb("334155"), size: 6.8pt)[#trim-map-text(p.previousSessionInput, 95)],
+          [
+            #text(fill: primary-color, weight: "bold", size: 6.8pt)[#trim-map-text(p.productDeliverable, 80)]\
+            #text(fill: rgb("1e293b"), size: 6.7pt)[#trim-map-text(p.dailyAdvance, 90)]
+          ],
+          [
+            #text(fill: rgb("1e293b"), size: 6.7pt)[#trim-map-text(p.achievementCriterion, 85)]\
+            #text(fill: rgb("475569"), size: 6.5pt)[Aporte: #trim-map-text(p.finalArtifactContribution, 85)]
+            #if "closingInstrumentId" in p and p.closingInstrumentId != none [
+              #text(fill: teal-color, weight: "bold", size: 6.3pt)[ · (#p.closingInstrumentId)]
+            ]
+          ],
+        )).flatten()
+      )
+    ]
+  ]
+  #layout(size => {
+    let natural-full = measure(box(width: size.width, map-body)).height
+    let avail = size.height - 6pt
+    if natural-full > avail and natural-full > 0pt {
+      let f-est = calc.max(avail / natural-full, 0.68)
+      let wide-w = size.width / f-est
+      let natural-wide = measure(box(width: wide-w, map-body)).height
+      let f = calc.min(calc.max(avail / natural-wide, 0.68), 1.0)
+      let final-w = size.width / f
+      let natural-final = measure(box(width: final-w, map-body)).height
+      block(
+        width: size.width,
+        height: calc.min(natural-final * f, avail),
+        clip: true,
+        scale(x: f * 100%, y: f * 100%, origin: top + left, box(width: final-w, map-body)),
+      )
+    } else {
+      map-body
+    }
+  })
+]
+
+// ============================================================================
 // Función Maestra: Renderizado del Capítulo Completo
 // ============================================================================
 #let render-student-chapter(chapter) = [
@@ -897,8 +1032,15 @@
   #let chapter-missions = if "missions" in chapter and chapter.missions != none { chapter.missions } else { () }
   #let chapter-projects = if "projectSections" in chapter and chapter.projectSections != none { chapter.projectSections } else { () }
   #let chapter-evals = if "evaluationSections" in chapter and chapter.evaluationSections != none { chapter.evaluationSections } else { () }
+  #let chapter-project-maps = if "projectMaps" in chapter and chapter.projectMaps != none { chapter.projectMaps } else { () }
   #let session-list = chapter.sesiones
   #for (session-idx, s) in session-list.enumerate() [
+    #for pm in chapter-project-maps [
+      #if pm.firstSession == s.numero [
+        #render-project-backbone-map(pm, primary-color: ch-primary, accent-color: ch-accent, teal-color: ch-teal)
+        #pagebreak()
+      ]
+    ]
     #for m in chapter-missions [
       #if m.startSession == s.numero [
         #render-mission-banner(m, chapter, primary-color: ch-primary, accent-color: ch-accent)

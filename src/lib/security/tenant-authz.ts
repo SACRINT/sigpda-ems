@@ -279,6 +279,7 @@ export async function getSupervisorAuthorizedCcts(
   const authorized = new Set<string>();
   if (Array.isArray(rows)) {
     for (const row of rows) {
+      if ((row as { activa?: unknown })?.activa === false) continue;
       const normalized = normalizeCct(row?.cct);
       if (normalized) authorized.add(normalized);
     }

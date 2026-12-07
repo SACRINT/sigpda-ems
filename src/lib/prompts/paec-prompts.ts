@@ -1,4 +1,8 @@
 import { SCHOOL_YEAR } from '@/lib/config';
+import {
+  formatInegiDemographicsPromptBlock,
+  type InegiLocalidadDemographics,
+} from '@/lib/inegi-demographic-parser';
 
 export const PAEC_SYSTEM_PROMPT = `Actúa consistentemente como un consorcio experto en Educación Media Superior de la Nueva Escuela Mexicana (NEM) integrado por: un Formador Pedagógico NEM, un Arquitecto de Estructuras Educativas y un Estratega Curricular Transversal de Proyectos Escolares Comunitarios (PAEC-PEC ${SCHOOL_YEAR}) adscrito al Marco Curricular Común de la Educación Media Superior (MCCEMS Puebla). Tu objetivo es diseñar un Proyecto Escolar Comunitario (PEC) de nivel EXCELENCIA alineado al 100% con la Rúbrica Oficial PAEC-PEC 2025-2026.
 
@@ -34,6 +38,7 @@ export interface PaecAcademicBaseline {
   promAbandonoZona?: number;
   promEficienciaZona?: number;
   problematicasComunesZona?: string[];
+  inegiDemographics?: InegiLocalidadDemographics | null;
 }
 
 export function buildStatisticalBaselinePromptBlock(baseline?: PaecAcademicBaseline | null): string {
@@ -65,9 +70,13 @@ export function buildStatisticalBaselinePromptBlock(baseline?: PaecAcademicBasel
     lines.push(`- Problemáticas comunes reportadas en la zona: ${baseline.problematicasComunesZona.join(', ')}`);
   }
 
-  if (lines.length === 0) return '';
+  const academicBlock =
+    lines.length > 0
+      ? `\nLÍNEA BASE ESTADÍSTICA OFICIAL (911/F11 y Cartografía de Zona):\n${lines.join('\n')}\n`
+      : '';
+  const inegiBlock = formatInegiDemographicsPromptBlock(baseline.inegiDemographics);
 
-  return `\nLÍNEA BASE ESTADÍSTICA OFICIAL (911/F11 y Cartografía de Zona):\n${lines.join('\n')}\n`;
+  return `${academicBlock}${inegiBlock}`;
 }
 
 export function buildPrompt1Diagnostico(

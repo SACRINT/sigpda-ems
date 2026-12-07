@@ -4,9 +4,14 @@ import { generateDocx, generateSecuenciaDocx } from '@/lib/docx-generator';
 import { buildCombinedExtraDocx } from '@/lib/docx-helpers';
 import { mergeCompiledExtrasPdf } from '@/lib/pdf-extra-renderer';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
-import { selectAllExtrasCombined, selectExtrasForBlock } from '@/lib/planning-extras-for-block';
-import { resolveCurricularBlocks } from '@/lib/curricular-blocks';
+import {
+  selectAllExtrasCombined,
+  selectEvaluationExtrasOrdered,
+} from '@/lib/planning-extras-for-block';
 import { getAllBlockWorkbooks } from '@/lib/db';
+import { getPlanningProjectBackbone } from '@/lib/db/plannings';
+import { assertValidSemesterProjectBackbone } from '@/lib/guide-engine/project-backbone-integrity';
+import { extractBlockProjectSlice } from '@/lib/guide-engine/project-backbone-agent';
 import {
   buildSacrintDeck,
   collectWorkbookTheorySources,
@@ -30,7 +35,7 @@ import {
   generateWorksheetsPdf,
 } from '@/lib/aula-package-renderers';
 import type { GeneratedPlanningContent, Planning, SecuenciaBloque } from '@/types/planning';
-import type { ActiveWorkTextbook } from '@/types/work-textbook';
+import type { ActiveWorkTextbook, BlockProjectSlice, SemesterProjectBackbone } from '@/types/work-textbook';
 
 type PlanningRow = NonNullable<Awaited<ReturnType<typeof import('@/lib/db').getPlanningById>>>;
 type ExtraRow = Awaited<ReturnType<typeof import('@/lib/db').getPlanningExtras>>[number];
@@ -50,38 +55,7 @@ async function mergeExtraPdfs(
 }
 
 function evaluationExtras(extras: ExtraRow[], content: GeneratedPlanningContent | null): ExtraRow[] {
-  const blocks = resolveCurricularBlocks(content);
-  const blockList = blocks && blocks.length > 0
-    ? blocks
-    : [{ blockIndex: 0 }, { blockIndex: 1 }, { blockIndex: 2 }];
-  const combined: ExtraRow[] = [];
-
-  for (const block of blockList) {
-    combined.push(
-      ...selectExtrasForBlock(extras.filter((item) => item.type === 'rubric'), content, block.blockIndex, 'rubric'),
-      ...selectExtrasForBlock(extras.filter((item) => item.type === 'checklist'), content, block.blockIndex, 'checklist'),
-      ...extras
-        .filter((item) =>
-          ['scale', 'observation_guide', 'portfolio', 'exam'].includes(item.type) ||
-          item.type.startsWith('evaluation') ||
-          item.type.startsWith('instrument')
-        )
-        .filter((item) => item.key_index === block.blockIndex)
-    );
-  }
-
-  const seen = new Set(combined.map((item) => item.id));
-  for (const item of extras) {
-    if (seen.has(item.id)) continue;
-    if (
-      ['rubric', 'checklist', 'scale', 'observation_guide', 'portfolio', 'exam'].includes(item.type) ||
-      item.type.startsWith('evaluation') ||
-      item.type.startsWith('instrument')
-    ) {
-      combined.push(item);
-    }
-  }
-  return combined;
+  return selectEvaluationExtrasOrdered(extras, content);
 }
 
 function workbookEntries(workbooks: Record<string, { current?: ActiveWorkTextbook }>) {
@@ -109,6 +83,30 @@ export async function buildAulaPackageZip(
   const workbooks = await getAllBlockWorkbooks(planning.id).catch(() => ({}));
   const entries = workbookEntries(workbooks as Record<string, { current?: ActiveWorkTextbook }>);
   const hasWorkbooks = entries.length > 0;
+  const rawProjectBackbone = (planning as unknown as { project_backbone_json?: unknown }).project_backbone_json;
+  let validatedBackbone: SemesterProjectBackbone | null = null;
+  if (rawProjectBackbone) {
+    try {
+      validatedBackbone = assertValidSemesterProjectBackbone(rawProjectBackbone, {
+        expectedPlanningId: planning.id,
+        verifyHash: true,
+      });
+    } catch (backboneErr) {
+      logger.warn('[AulaPackage] project_backbone_json inválido o hash manipulado; se omite propagación:', {
+        planningId: planning.id,
+        error: backboneErr instanceof Error ? backboneErr.message : String(backboneErr),
+      });
+    }
+  } else if (rawProjectBackbone === undefined && entries.some((e) => Boolean(e.workbook.projectBackboneRef))) {
+    try {
+      validatedBackbone = await getPlanningProjectBackbone(planning.id);
+    } catch (backboneErr) {
+      logger.warn('[AulaPackage] No se pudo recuperar project_backbone_json desde BD:', {
+        planningId: planning.id,
+        error: backboneErr instanceof Error ? backboneErr.message : String(backboneErr),
+      });
+    }
+  }
   const zip = new JSZip();
   const warnings: string[] = [];
   const brandingCtx: BrandingContext = {
@@ -137,6 +135,7 @@ export async function buildAulaPackageZip(
     metodologiaActiva: (planning as unknown as { metodologia_activa?: string }).metodologia_activa || undefined,
     sequenceJson: rawSequenceJson,
     workbooksJson: (planning as unknown as { workbooks_json?: Record<string, { current?: ActiveWorkTextbook }> }).workbooks_json || null,
+    projectBackboneJson: validatedBackbone ?? undefined,
     status: planning.status,
     createdAt: planning.created_at,
     updatedAt: planning.updated_at,
@@ -187,9 +186,12 @@ export async function buildAulaPackageZip(
     warnings.push('La secuencia didáctica aún no está generada.');
   }
 
+  // Filtro defensivo: nunca empaquetar filas con tipos desconocidos puestos en cuarentena
+  const activeExtras = extras.filter((item) => !item.rawTypeQuarantined);
+
   // 3. Planes de clase
   const lessonPlans = selectAllExtrasCombined(
-    extras.filter((item) => item.type === 'lesson_plan'),
+    activeExtras.filter((item) => item.type === 'lesson_plan'),
     content,
     'lesson_plan'
   );
@@ -211,7 +213,7 @@ export async function buildAulaPackageZip(
 
   // 4. Solucionario docente
   const teacherGuides = selectAllExtrasCombined(
-    extras.filter((item) => item.type === 'teacher_guide'),
+    activeExtras.filter((item) => item.type === 'teacher_guide'),
     content,
     'teacher_guide'
   );
@@ -231,7 +233,7 @@ export async function buildAulaPackageZip(
 
   // 5. Fichas de trabajo / guías de práctica
   const practiceGuides = selectAllExtrasCombined(
-    extras.filter((item) => item.type === 'practice_guide'),
+    activeExtras.filter((item) => item.type === 'practice_guide'),
     content,
     'practice_guide'
   );
@@ -276,7 +278,7 @@ export async function buildAulaPackageZip(
   }
 
   // 7. Instrumentos de evaluación
-  const evaluations = evaluationExtras(extras, content);
+  const evaluations = evaluationExtras(activeExtras, content);
   if (evaluations.length > 0) {
     const evalPdf = await mergeExtraPdfs(evaluations, brandingCtx, 'INSTRUMENTOS DE EVALUACIÓN COMPILADOS');
     if (evalPdf) zip.file(`07_Instrumentos_${subjectCode}.pdf`, evalPdf);
@@ -305,9 +307,33 @@ export async function buildAulaPackageZip(
       const sceneLoader = createNodeSceneLoader();
 
       for (const entry of entries) {
+        let projectSlice: BlockProjectSlice | null = null;
+        if (
+          validatedBackbone &&
+          entry.workbook.projectBackboneRef &&
+          entry.workbook.projectBackboneRef.hash === validatedBackbone.contentHash &&
+          (entry.workbook.projectBackboneRef.blockIndex === undefined ||
+            entry.workbook.projectBackboneRef.blockIndex === entry.blockIndex)
+        ) {
+          try {
+            projectSlice = extractBlockProjectSlice(validatedBackbone, entry.blockIndex);
+          } catch {
+            projectSlice = null;
+          }
+        }
+
         let extracted: ExtractedBlockMaterials | undefined;
         try {
-          extracted = extractMaterialsFromWorkbook(entry.workbook);
+          // Solo inyectar rawSequenceJson cuando el bloque está vinculado al Proyecto Semestral PR 5.2;
+          // en libros sin backbone se preserva exactamente la llamada baseline de extractMaterialsFromWorkbook(workbook).
+          extracted = projectSlice
+            ? extractMaterialsFromWorkbook(
+                entry.workbook,
+                rawSequenceJson?.[entry.blockIndex] ?? null,
+                null,
+                projectSlice
+              )
+            : extractMaterialsFromWorkbook(entry.workbook);
         } catch {
           extracted = undefined;
         }

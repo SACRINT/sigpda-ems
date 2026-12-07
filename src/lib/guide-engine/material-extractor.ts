@@ -1,5 +1,9 @@
-import type { ActiveWorkTextbook, MissionSection, SessionPlan } from '@/types/work-textbook';
+import type { ActiveWorkTextbook, BlockProjectSlice, MissionSection, SessionPlan } from '@/types/work-textbook';
 import type { SecuenciaBloque } from '@/types/planning';
+import {
+  getTransientBlockProjectSlice,
+  toLocalProjectPieceSessionNumber,
+} from './project-backbone-integrity';
 import {
   isStemSubject,
   isHumanitiesSubject,
@@ -299,9 +303,11 @@ export function resolveBlockSessionRange(
 export function extractMaterialsFromWorkbook(
   workbook: ActiveWorkTextbook,
   blockSequence?: SecuenciaBloque | null,
-  curricularAnchor?: BlockCurricularAnchor | null
+  curricularAnchor?: BlockCurricularAnchor | null,
+  projectSlice?: BlockProjectSlice | null
 ): ExtractedBlockMaterials {
   const startTime = performance.now();
+  const resolvedProjectSlice = projectSlice ?? getTransientBlockProjectSlice(workbook) ?? null;
 
   const missions = workbook.missions || [];
   if (missions.length === 0) {
@@ -326,7 +332,17 @@ export function extractMaterialsFromWorkbook(
 
       for (const sNum of sessions) {
         if (sNum >= startSession && sNum <= endSession) {
-          planesDeClase.push(buildPlanDeClase(workbook, mission, sNum, blockSequence, curricularAnchor));
+          planesDeClase.push(
+            buildPlanDeClase(
+              workbook,
+              mission,
+              sNum,
+              blockSequence,
+              curricularAnchor,
+              resolvedProjectSlice,
+              startSession
+            )
+          );
         }
       }
     }
@@ -340,7 +356,17 @@ export function extractMaterialsFromWorkbook(
     for (let sNum = startSession; sNum <= endSession && planesDeClase.length < TARGET_SESSIONS; sNum++) {
       if (!presentSessions.has(sNum)) {
         const parentMission = missions[(sNum - startSession) % missions.length];
-        planesDeClase.push(buildPlanDeClase(workbook, parentMission, sNum, blockSequence, curricularAnchor));
+        planesDeClase.push(
+          buildPlanDeClase(
+            workbook,
+            parentMission,
+            sNum,
+            blockSequence,
+            curricularAnchor,
+            resolvedProjectSlice,
+            startSession
+          )
+        );
         presentSessions.add(sNum);
       }
     }
@@ -411,7 +437,9 @@ function buildPlanDeClase(
   mission: MissionSection,
   sessionNum: number,
   blockSequence?: SecuenciaBloque | null,
-  curricularAnchor?: BlockCurricularAnchor | null
+  curricularAnchor?: BlockCurricularAnchor | null,
+  projectSlice?: BlockProjectSlice | null,
+  blockStartSession?: number
 ): PlanDeClaseDerivado {
   const paecText = workbook.coverData?.paecProjectName
     ? `Vinculación PAEC: ${workbook.coverData.paecProjectName}. Impacto escolar y comunitario.`
@@ -575,6 +603,34 @@ function buildPlanDeClase(
     mission.formativeCheckpoint?.reflectionPrompts?.join(' ') ||
     `Reflexión sobre el proceso de aprendizaje de "${missionTopicLabel}".`;
 
+  const resolvedStartSession =
+    blockStartSession ?? resolveBlockSessionRange(workbook, blockSequence).startSession;
+  const localSessionNum = toLocalProjectPieceSessionNumber(sessionNum, resolvedStartSession);
+  const diversifiedMicro =
+    workbook.evaluationSection?.diversifiedPlan?.sessionMicroInstruments?.find(
+      (item) => item.sessionNumber === sessionNum
+    ) ??
+    (localSessionNum !== sessionNum
+      ? workbook.evaluationSection?.diversifiedPlan?.sessionMicroInstruments?.find(
+          (item) => item.sessionNumber === localSessionNum
+        )
+      : undefined);
+  const projectPiece = (projectSlice ?? getTransientBlockProjectSlice(workbook))?.pieces.find(
+    (piece) => piece.sessionNumber === localSessionNum
+  );
+  if (projectPiece) {
+    aperturaEstudiante = `${aperturaEstudiante} Retomar pieza previa de proyecto: ${projectPiece.previousSessionInput}.`.trim();
+    desarrolloEstudiante = `${desarrolloEstudiante} Avance de pieza (${projectPiece.dailyAdvance}) -> Entregable: ${projectPiece.productDeliverable}.`.trim();
+    cierreEstudiante = `${cierreEstudiante} Aporte al artefacto del bloque: ${projectPiece.finalArtifactContribution}.`.trim();
+  }
+  const resolvedInstrumentoEvaluacion = diversifiedMicro
+    ? `${diversifiedMicro.instrumentName} (${diversifiedMicro.moment} · ${diversifiedMicro.agent}, ${diversifiedMicro.estimatedMinutes} min) · Evidencia: ${diversifiedMicro.evidenceTarget}${projectPiece ? ` · Criterio pieza: ${projectPiece.achievementCriterion}` : ''} · Sesión ${sessionNum}`
+    : projectPiece && projectPiece.closingInstrumentId
+      ? `Rúbrica de Desempeño y Lista de Cotejo (${projectPiece.closingInstrumentId}) · Criterio: ${projectPiece.achievementCriterion} · Sesión ${sessionNum}`
+      : sessionFromSeq?.evaluation
+        ? `${sessionFromSeq.evaluation.replace(/\s*·\s*Sesi[oó]n\s*\d+\s*[:.\-–—].*$/i, '').trim()} · Sesión ${sessionNum}`
+        : `Rúbrica de Desempeño y Lista de Cotejo · ${missionTopicLabel} · Sesión ${sessionNum}`;
+
   return {
     numeroSesion: sessionNum,
     duracionMinutos: 50,
@@ -605,9 +661,7 @@ function buildPlanDeClase(
       productoEsperado,
       tiempoMinutos: tiempoCierre,
     },
-    instrumentoEvaluacion: sessionFromSeq?.evaluation
-      ? `${sessionFromSeq.evaluation.replace(/\s*·\s*Sesi[oó]n\s*\d+\s*[:.\-–—].*$/i, '').trim()} · Sesión ${sessionNum}`
-      : `Rúbrica de Desempeño y Lista de Cotejo · ${missionTopicLabel} · Sesión ${sessionNum}`,
+    instrumentoEvaluacion: resolvedInstrumentoEvaluacion,
   };
 }
 

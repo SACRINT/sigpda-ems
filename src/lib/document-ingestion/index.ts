@@ -28,7 +28,7 @@ export { parseImageDocumentWithGemini } from './parsers/image-parser';
  * garantizando que mejoras en reconstructores de tablas (GridCell/Markdown) o parsers se apliquen
  * de inmediato sin servir análisis viejos.
  */
-export const DOCUMENT_INGESTION_PARSER_VERSION = 'v8.2-docx-grid-dedup';
+export const DOCUMENT_INGESTION_PARSER_VERSION = 'v8.3-docx-grid-prescan';
 
 /**
  * Calcula el hash SHA-256 de los bytes del documento más el límite de páginas de la petición

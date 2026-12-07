@@ -27,6 +27,7 @@ import type {
   ProjectSection,
   EvaluationSection,
   SessionPlan,
+  SessionProjectPiece,
   SessionQualityAudit,
   SessionVisualSynthesis,
   PracticaItem,
@@ -125,6 +126,25 @@ export interface WriterInput {
    * Vacío/undefined cuando `KNOWLEDGE_LAYER_ENABLED=false`.
    */
   institutionalContext?: string;
+  /**
+   * Sugerencia liviana pre-writer del selector determinista (PR 5.1) para alinear al redactor
+   * con el instrumento sumativo elegido sin inflar el prompt.
+   */
+  diversifiedEvaluationHint?: {
+    blockSummativeId: string;
+    blockSummativeName: string;
+    blockSummativeType: string;
+    dimensiones: string[];
+  };
+  /** Contexto PR 5.2 (Diseño Inverso `1 -> 3 -> N`) inyectado por `sessionNumber` asignado a este writer. */
+  blockProjectBackbone?: {
+    semesterProjectTitle: string;
+    blockMilestoneTitle: string;
+    blockDeliverableName: string;
+    assemblySummary: string;
+    assignedPieces: SessionProjectPiece[];
+    startSession?: number;
+  };
   /**
    * Marca de tiempo absoluta (epoch ms) límite del presupuesto editorial del job.
    */

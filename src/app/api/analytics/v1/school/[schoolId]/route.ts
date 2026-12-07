@@ -47,6 +47,7 @@ export async function GET(
         p.quality_score,
         p.quality_status,
         p.quality_checks,
+        p.quality_evaluated_at,
         p.created_at,
         p.updated_at,
         t.id as teacher_id,
@@ -58,6 +59,36 @@ export async function GET(
       ORDER BY p.updated_at DESC
       LIMIT 100
     `;
+
+    let scoredPlanningsCount = 0;
+    let sumQualityScore = 0;
+    let retoSituadoApproved = 0;
+    let tresSaberesApproved = 0;
+    let balancedHoursCount = 0;
+
+    for (const row of plannings) {
+      const score =
+        row.quality_score !== null && row.quality_score !== undefined
+          ? Number(row.quality_score)
+          : null;
+      if (score !== null && !Number.isNaN(score)) {
+        scoredPlanningsCount++;
+        sumQualityScore += score;
+      }
+      const checks = (row.quality_checks || {}) as Record<string, Record<string, unknown>>;
+      if (checks.retoSituado && Number(checks.retoSituado.score) === 4) {
+        retoSituadoApproved++;
+      }
+      if (checks.tresSaberes && Number(checks.tresSaberes.coverageScore) === 3) {
+        tresSaberesApproved++;
+      }
+      if (checks.horasPorCorte && Boolean(checks.horasPorCorte.isValid)) {
+        balancedHoursCount++;
+      }
+    }
+
+    const avgQualityScore =
+      scoredPlanningsCount > 0 ? Math.round(sumQualityScore / scoredPlanningsCount) : 0;
 
     // 2. Obtener estado de PMC y PAEC
     const [pmcRow] = await db`
@@ -81,6 +112,13 @@ export async function GET(
       pmc: pmcRow || null,
       paec: paecRow || null,
       planningsCount: plannings.length,
+      summary: {
+        scoredPlanningsCount,
+        avgQualityScore,
+        retoSituadoApproved,
+        tresSaberesApproved,
+        balancedHoursCount,
+      },
       plannings,
       timestamp: new Date().toISOString(),
     });

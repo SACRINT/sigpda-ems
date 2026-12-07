@@ -148,6 +148,13 @@ export function parseInegiHtml(htmlContent: string): InegiLocalidadDemographics 
     return found;
   };
 
+  const totalPoblacion = pMap['población total'] || pMap['poblacion total'] || 0;
+  const totalViviendas = vMap['total de viviendas'] || 0;
+
+  if (totalPoblacion <= 0 || totalViviendas <= 0) {
+    return null;
+  }
+
   return {
     entidad: entidad || 'Puebla',
     cveEntidad: cveEntidad || '21',
@@ -156,7 +163,7 @@ export function parseInegiHtml(htmlContent: string): InegiLocalidadDemographics 
     localidad,
     cveLocalidad,
     poblacion: {
-      total: pMap['población total'] || pMap['poblacion total'] || 0,
+      total: totalPoblacion,
       femenina: pMap['población femenina'] || pMap['poblacion femenina'] || 0,
       masculina: pMap['población masculina'] || pMap['poblacion masculina'] || 0,
       rango0a14: pMap['población de 0 a 14 años'] || pMap['poblacion de 0 a 14 anos'] || 0,
@@ -169,7 +176,7 @@ export function parseInegiHtml(htmlContent: string): InegiLocalidadDemographics 
       gradoPromedioMasculino: pMap['grado promedio de escolaridad de la población masculina'] || undefined,
     },
     viviendas: {
-      total: vMap['total de viviendas'] || 0,
+      total: totalViviendas,
       particularesHabitadas: vMap['total de viviendas particulares habitadas'] || 0,
       promedioOcupantes: vMap['promedio de ocupantes en viviendas particulares habitadas'] || 0,
       disponenDrenaje: vMap['viviendas particulares habitadas que disponen de drenaje'] || 0,
@@ -187,4 +194,49 @@ export function parseInegiHtml(htmlContent: string): InegiLocalidadDemographics 
     fuente: 'INEGI · Censo de Población y Vivienda 2020 (México en Cifras)',
     anioCenso: 2020,
   };
+}
+
+/**
+ * Formatea un bloque de contexto con cifras oficiales de INEGI para prompts de PAEC.
+ * Devuelve cadena vacía si no hay registro verificado (cero datos sintéticos).
+ */
+export function formatInegiDemographicsPromptBlock(
+  demo?: InegiLocalidadDemographics | null
+): string {
+  if (!demo || !demo.poblacion || demo.poblacion.total <= 0) return '';
+
+  const p = demo.poblacion;
+  const v = demo.viviendas;
+  const lines: string[] = [
+    `- Población total: ${p.total.toLocaleString('en-US')} habitantes (${p.femenina.toLocaleString('en-US')} mujeres, ${p.masculina.toLocaleString('en-US')} hombres)`,
+    `- Grupos de edad: 0-14 años (${p.rango0a14.toLocaleString('en-US')}), 15-29 años (${p.rango15a29.toLocaleString('en-US')}), 30-59 años (${p.rango30a59.toLocaleString('en-US')}), 60+ años (${p.rango60mas.toLocaleString('en-US')})`,
+    `- Población con discapacidad: ${p.conDiscapacidad.toLocaleString('en-US')} personas`,
+    `- Grado promedio de escolaridad: ${p.gradoPromedioEscolaridad} años`,
+    `- Viviendas: ${v.total.toLocaleString('en-US')} totales, ${v.particularesHabitadas.toLocaleString('en-US')} particulares habitadas (promedio ${v.promedioOcupantes} ocupantes)`,
+    `- Servicios en viviendas habitadas: drenaje (${v.disponenDrenaje.toLocaleString('en-US')}), energía eléctrica (${v.disponenEnergiaElectrica.toLocaleString('en-US')}), sanitario (${v.disponenSanitario.toLocaleString('en-US')}), piso diferente de tierra (${v.pisoMaterialDiferenteTierra.toLocaleString('en-US')})`,
+  ];
+
+  const envParts: string[] = [];
+  if (demo.entornoUrbano.alumbradoPublico) {
+    envParts.push(`alumbrado público en todas (${demo.entornoUrbano.alumbradoPublico.enTodas} manzanas)`);
+  }
+  if (demo.entornoUrbano.banquetas) {
+    envParts.push(`banquetas en todas (${demo.entornoUrbano.banquetas.enTodas})`);
+  }
+  if (demo.entornoUrbano.recubrimientoCalle) {
+    envParts.push(`recubrimiento de calle en todas (${demo.entornoUrbano.recubrimientoCalle.enTodas})`);
+  }
+  if (demo.entornoUrbano.arbolesPalmeras) {
+    envParts.push(`árboles/palmeras en todas (${demo.entornoUrbano.arbolesPalmeras.enTodas})`);
+  }
+  if (demo.entornoUrbano.drenajePluvial) {
+    envParts.push(`drenaje pluvial en todas (${demo.entornoUrbano.drenajePluvial.enTodas})`);
+  }
+  if (envParts.length > 0) {
+    lines.push(`- Entorno urbano (manzanas): ${envParts.join('; ')}`);
+  }
+
+  lines.push(`- Fuente verificada: ${demo.fuente}`);
+
+  return `\nESTADÍSTICA DEMOGRÁFICA OFICIAL INEGI (Censo ${demo.anioCenso} · ${demo.localidad}, ${demo.municipio}, ${demo.entidad} · Clave ${demo.cveLocalidad}):\n${lines.join('\n')}\n`;
 }

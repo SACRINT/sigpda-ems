@@ -239,6 +239,31 @@ export const StudentEvaluationSectionSchema = z.object({
 
 export type StudentEvaluationSection = z.infer<typeof StudentEvaluationSectionSchema>;
 
+export const ProjectPieceMapItemSchema = z.object({
+  sessionNumber: z.number().int().positive(),
+  previousSessionInput: z.string().min(4),
+  dailyAdvance: z.string().min(4),
+  productDeliverable: z.string().min(4),
+  closingInstrumentId: z.string().optional(),
+  achievementCriterion: z.string().min(4),
+  finalArtifactContribution: z.string().min(4),
+});
+
+export type ProjectPieceMapItem = z.infer<typeof ProjectPieceMapItemSchema>;
+
+export const BlockProjectMapSchema = z.object({
+  blockNumber: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  firstSession: z.number().int().positive(),
+  semesterProjectTitle: z.string().min(3),
+  blockMilestoneTitle: z.string().min(3),
+  blockDeliverableName: z.string().min(3),
+  assemblySummary: z.string().min(4),
+  sessionsPerBlock: z.number().int().positive(),
+  pieces: z.array(ProjectPieceMapItemSchema).min(1),
+});
+
+export type BlockProjectMap = z.infer<typeof BlockProjectMapSchema>;
+
 export type { AplicacionResuelta, EditorialQualityContractVersion };
 
 export interface StudentSession {
@@ -289,6 +314,7 @@ export interface StudentChapter {
   missions?: StudentMissionFraming[];
   projectSections?: StudentProjectSection[];
   evaluationSections?: StudentEvaluationSection[];
+  projectMaps?: BlockProjectMap[];
   printEdition?: PrintEditionConfig;
   sesiones: StudentSession[];
 }
@@ -521,6 +547,7 @@ export const StudentChapterSchema = z.object({
   missions: z.array(StudentMissionFramingSchema).optional(),
   projectSections: z.array(StudentProjectSectionSchema).optional(),
   evaluationSections: z.array(StudentEvaluationSectionSchema).optional(),
+  projectMaps: z.array(BlockProjectMapSchema).optional(),
   printEdition: PrintEditionConfigSchema.optional(),
   sesiones: z
     .array(z.union([StudentSessionSchema, LegacyV2StudentSessionSchema]))
