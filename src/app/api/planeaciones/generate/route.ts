@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
 import { isFeatureEnabled } from '@/lib/platform/feature-flags';
 import { planeacionesOrchestrator, PlaneacionOrchestratorError } from '@/lib/planeaciones/orchestrator';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { logger } from '@/lib/logger';
 
 export const runtime = 'nodejs';
@@ -27,10 +28,13 @@ export const maxDuration = 60;
  */
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+
+    const rateLimited = await enforceRateLimit(request, 'ai_generation', {
+      userIdentifier: authGuard.principal.id,
+    });
+    if (rateLimited) return rateLimited;
 
     // Strangler Fig: Si la feature flag está inactiva (legacy default = false), retornar 501
     if (!isFeatureEnabled('PLANEACION_ORCHESTRATOR_V2')) {

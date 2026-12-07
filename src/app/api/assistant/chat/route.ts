@@ -5,9 +5,9 @@
  */
 
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
-import { sql } from "@/lib/db/client";
 import { generateWithRotation } from "@/lib/ai-provider";
+import { guardActivePrincipal } from "@/lib/security/tenant-authz";
+import { enforceRateLimit } from "@/lib/security/rate-limiter";
 import { logger } from "@/lib/logger";
 import type {
   ContextoAsistente,
@@ -25,13 +25,14 @@ export const maxDuration = 60;
 
 export async function POST(req: Request) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json(
-        { error: "No autorizado. Inicie sesión para interactuar con SAPCU." },
-        { status: 401 }
-      );
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const teacherId = authGuard.principal.id;
+
+    const rateLimited = await enforceRateLimit(req, "ai_generation", {
+      userIdentifier: teacherId,
+    });
+    if (rateLimited) return rateLimited;
 
     const body: PeticionAsistente = await req.json();
     const { mensaje, contexto, historial = [], campoObjetivo } = body;
@@ -47,20 +48,6 @@ export async function POST(req: Request) {
       nivel: "media_superior",
       programa: "general",
     };
-
-    // Resolver teacherId de la base de datos para rotación de claves si existe
-    let teacherId: string | undefined;
-    try {
-      if (process.env.DATABASE_URL) {
-        const db = sql();
-        const teachers = await db`SELECT id FROM teachers WHERE email = ${session.user.email} LIMIT 1`;
-        if (teachers[0]?.id) {
-          teacherId = teachers[0].id as string;
-        }
-      }
-    } catch {
-      // Continuar con pool general si la BD no está configurada o no responde
-    }
 
     // 1. Construir Prompts
     const systemPrompt = buildSystemPrompt(safeContext);
@@ -111,11 +98,9 @@ export async function POST(req: Request) {
       ...responseData,
     });
   } catch (error: unknown) {
-    const errMessage =
-      error instanceof Error ? error.message : "Error inesperado en SAPCU";
     logger.error("Error en endpoint /api/assistant/chat:", error);
     return NextResponse.json(
-      { error: errMessage, success: false },
+      { error: "Error inesperado en SAPCU", success: false },
       { status: 500 }
     );
   }

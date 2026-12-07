@@ -10,13 +10,11 @@ import {
 } from './db';
 import { isEnvAdmin } from './admin-env';
 import { logger } from './logger';
+import { validateAuthSecret } from './security/auth-secret';
 
-const JWT_REFRESH_TTL_MS = 15 * 60 * 1000;
+const JWT_REFRESH_TTL_MS = 2 * 60 * 1000;
 
-const authSecret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
-if (!authSecret) {
-  throw new Error('AUTH_SECRET or NEXTAUTH_SECRET environment variable is required');
-}
+const authSecret = validateAuthSecret(process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET);
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   secret: authSecret,

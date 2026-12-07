@@ -12,6 +12,7 @@
  */
 
 import ExcelJS from 'exceljs';
+import { assertSafeZipArchive, UnsafeZipError } from './zip-guard';
 
 export const MAX_EXCEL_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB
 export const MAX_PDF_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
@@ -31,6 +32,7 @@ export class UnsafeExcelError extends Error {
     | 'SHEET_LIMIT_EXCEEDED'
     | 'ROW_LIMIT_EXCEEDED'
     | 'PARSE_TIMEOUT'
+    | 'ZIP_BOMB_DETECTED'
     | 'INVALID_EXCEL';
 
   constructor(
@@ -307,6 +309,20 @@ export async function readExcelSheetsSafe(
       'MACRO_NOT_ALLOWED',
       'El archivo contiene código VBA/macros (vbaProject.bin) y fue rechazado por seguridad.'
     );
+  }
+
+  // A6: Protección contra zip-bomb y zip-slip antes de inflar el contenedor OOXML con ExcelJS
+  try {
+    assertSafeZipArchive(bytes, { format: 'xlsx' });
+  } catch (zipErr) {
+    if (zipErr instanceof UnsafeZipError) {
+      throw new UnsafeExcelError(
+        zipErr.code === 'INVALID_ZIP' ? 'INVALID_EXCEL' : 'ZIP_BOMB_DETECTED',
+        zipErr.message,
+        zipErr.status
+      );
+    }
+    throw zipErr;
   }
 
   const workbook = options.createWorkbook ? options.createWorkbook() : new ExcelJS.Workbook();

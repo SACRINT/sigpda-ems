@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { 
-  getTeacherByEmail, 
-  getPlanningById, 
+import {
+  getPlanningById,
   getProgramByUacAndSemester,
   getFfeContinuity,
   getAuditResultByPlanningId,
 } from '@/lib/db';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { generateStreamWithRotation, resolveUserIsPremium, logActivity } from '@/lib/ai-provider';
 import { SYSTEM_PROMPT } from '@/lib/prompts/system-prompt';
 import { logger } from '@/lib/logger';
@@ -52,15 +52,14 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher, email: principalEmail } = authGuard.principal;
 
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const rateLimited = await enforceRateLimit(request, 'ai_generation', {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const { id } = await params;
     const planning = await getPlanningById(id, teacher.id);
@@ -88,7 +87,7 @@ export async function POST(
     // PR 4.2: Cuota por periodo Stripe + rate limit horario + idempotencia (nunca cuenta doble en reintento)
     const quota = await enforceUsageQuota({
       teacherId: teacher.id,
-      teacherEmail: session.user.email,
+      teacherEmail: principalEmail,
       metric: 'ai_planning',
       idempotencyKey: idempotencyKey || `${id}:plan-generate`,
     });
@@ -212,7 +211,7 @@ export async function POST(
       ragContext
     );
 
-    const libraryContext = await getUserLibraryContext(session.user.email!);
+    const libraryContext = await getUserLibraryContext(principalEmail);
 
     // NOTA: La normativa oficial NO se inyecta en planeaciones didácticas de aula.
     // Decisión de diseño institucional: solo PMC y PIPS llevan fundamentación jurídica.
@@ -242,7 +241,7 @@ export async function POST(
       fullUserPrompt += `\n\n${libraryContext}`;
     }
 
-    const teacherEmail = session.user.email!;
+    const teacherEmail = principalEmail;
     const encoder = new TextEncoder();
 
     // ReadableStream: feed AI chunks to the frontend
@@ -397,7 +396,7 @@ export async function POST(
             parsedContent.sectionI.totalHoursWeekly = resolvedWeeklyHours;
             if (!parsedContent.sectionI.teacherName) {
               parsedContent.sectionI.teacherName =
-                session.user?.name || (typeof (teacher as { name?: string }).name === 'string' ? (teacher as { name?: string }).name : '') || 'Docente Titular';
+                (typeof (teacher as { name?: string }).name === 'string' ? (teacher as { name?: string }).name : '') || 'Docente Titular';
             }
             if (!parsedContent.sectionI.schoolName) {
               parsedContent.sectionI.schoolName = 'Plantel EMS';

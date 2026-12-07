@@ -625,6 +625,14 @@ describe('PlaneacionOrchestrator (Piloto Nivel 1 & Strangler Fig)', () => {
 
   it('16. Fase 3 / Strangler Fig: /api/planeaciones/generate conmuta entre 501 legacy y 200 orquestador con paridad HTTP', async () => {
     vi.mocked(auth).mockResolvedValue({ user: { email: 'docente@bachillerato.edu.mx' } } as never);
+    mockDb.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000099',
+        email: 'docente@bachillerato.edu.mx',
+        role: 'docente',
+        is_blocked: false,
+      },
+    ]);
 
     // 1. Con flag OFF (default legacy): responde 501
     setFeatureFlag('PLANEACION_ORCHESTRATOR_V2', false);

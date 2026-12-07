@@ -13,6 +13,7 @@ import { getUserLibraryContext } from '@/lib/context-extractor';
 import { getNormativaForGenerator } from '@/lib/normativa-context';
 import { getInstitutionalContext } from '@/lib/institutional-context';
 import { extractIdempotencyKey, checkIdempotencyKey, createIdempotencyKey } from '@/lib/idempotency';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 
 export const runtime = 'nodejs';
 export const maxDuration = 180; // 3 minutos máximo en Next.js/Vercel
@@ -27,6 +28,11 @@ export async function POST(
     const guard = await guardRole(SUPERVISION_ROLES);
     if (!guard.ok) return guard.response;
     const { teacher, email } = guard.context;
+
+    const rateLimited = await enforceRateLimit(req, 'ai_generation', {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const { id } = await params;
 

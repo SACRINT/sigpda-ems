@@ -18,6 +18,12 @@ import {
   resolveLevel4FillHex,
   resolveLevel4TextHex,
 } from '@/lib/visual-engine/design-tokens';
+import {
+  escapeHtml,
+  extractFirstSvgBlock,
+  sanitizeCssColor,
+  sanitizeSvgMarkup,
+} from '@/lib/security/html-sanitizer';
 
 interface ExtraPreviewModalProps {
   isOpen: boolean;
@@ -328,22 +334,40 @@ export function ExtraPreviewModal({
             </li>
           );
         } else if (line.startsWith('<svg') || line.includes('<svg')) {
-          elements.push(
-            <div
-              key={key++}
-              style={{
-                maxWidth: '750px',
-                margin: '16px auto',
-                background: '#ffffff',
-                borderRadius: '8px',
-                padding: '16px',
-                textAlign: 'center',
-                boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.2)',
-                overflow: 'hidden',
-              }}
-              dangerouslySetInnerHTML={{ __html: line }}
-            />
-          );
+          const rawSvgBlock = extractFirstSvgBlock(line);
+          const safeSvg = rawSvgBlock ? sanitizeSvgMarkup(rawSvgBlock) : '';
+          if (safeSvg) {
+            elements.push(
+              <div
+                key={key++}
+                style={{
+                  maxWidth: '750px',
+                  margin: '16px auto',
+                  background: '#ffffff',
+                  borderRadius: '8px',
+                  padding: '16px',
+                  textAlign: 'center',
+                  boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.2)',
+                  overflow: 'hidden',
+                }}
+                dangerouslySetInnerHTML={{ __html: safeSvg }}
+              />
+            );
+          } else {
+            elements.push(
+              <p
+                key={key++}
+                style={{
+                  margin: '10px 0',
+                  color: 'var(--c-text-2, #cbd5e1)',
+                  fontSize: '13.5px',
+                  lineHeight: 1.6,
+                }}
+              >
+                {renderTextFormatting(line)}
+              </p>
+            );
+          }
         } else {
           // Paragraph
           elements.push(
@@ -512,16 +536,24 @@ export function ExtraPreviewModal({
         .map((a) => {
           const anchor = a.align === 'center' ? 'middle' : a.align === 'end' ? 'end' : 'start';
           const weight = a.bold ? '700' : '500';
-          const color = a.color || '#1e293b';
-          const escapedText = a.text
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
-          return `<text x="${a.svgX}" y="${a.svgY}" text-anchor="${anchor}" font-size="${a.fontSize}" font-weight="${weight}" fill="${color}" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">${escapedText}</text>`;
+          const color = sanitizeCssColor(a.color, '#1e293b');
+          const safeX = Number.isFinite(Number(a.svgX)) ? Number(a.svgX) : 0;
+          const safeY = Number.isFinite(Number(a.svgY)) ? Number(a.svgY) : 0;
+          const safeFontSize = Number.isFinite(Number(a.fontSize)) ? Math.max(6, Math.min(96, Number(a.fontSize))) : 12;
+          const escapedText = escapeHtml(String(a.text ?? ''));
+          return `<text x="${safeX}" y="${safeY}" text-anchor="${anchor}" font-size="${safeFontSize}" font-weight="${weight}" fill="${color}" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">${escapedText}</text>`;
         })
         .join('\n');
       enrichedSvg = svg.replace('</svg>', `${textElements}\n</svg>`);
+    }
+
+    const safeEnrichedSvg = sanitizeSvgMarkup(enrichedSvg);
+    if (!safeEnrichedSvg) {
+      return (
+        <div style={{ padding: '24px', textAlign: 'center', color: '#f87171' }}>
+          <p style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>⚠️ Recurso gráfico bloqueado por validación de seguridad</p>
+        </div>
+      );
     }
 
     return (
@@ -537,7 +569,7 @@ export function ExtraPreviewModal({
           </div>
         )}
 
-        {/* Lienzo SVG de Alta Resolución */}
+        {/* Lienzo SVG de Alta Resolución (sanitizado por allowlist) */}
         <div
           style={{
             width: '100%',
@@ -552,7 +584,7 @@ export function ExtraPreviewModal({
             alignItems: 'center',
             overflow: 'hidden',
           }}
-          dangerouslySetInnerHTML={{ __html: enrichedSvg }}
+          dangerouslySetInnerHTML={{ __html: safeEnrichedSvg }}
         />
 
         {/* Pie de figura institucional */}

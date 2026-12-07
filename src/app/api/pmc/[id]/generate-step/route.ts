@@ -7,6 +7,7 @@ import { extractIdempotencyKey, checkIdempotencyKey, createIdempotencyKey } from
 import { isFeatureEnabled } from '@/lib/platform/feature-flags';
 import { pmcOrchestrator, PmcOrchestratorError } from '@/lib/pmc/orchestrator';
 import { executePmcStepGeneration, type PmcStepType } from '@/lib/pmc/step-generator';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -18,6 +19,11 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     const guard = await guardRole(DIRECTIVO_ROLES);
     if (!guard.ok) return guard.response;
     const { teacher } = guard.context;
+
+    const rateLimited = await enforceRateLimit(request, 'ai_generation', {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     // PASO 1 — Gate de suscripción institucional en PMC
     const subStatus = await getSubscriptionStatus(teacher.id, teacher.email);

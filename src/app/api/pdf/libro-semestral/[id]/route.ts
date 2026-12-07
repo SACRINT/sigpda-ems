@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { shortSubjectCode } from '@/lib/short-filename';
-import { auth } from '@/lib/auth';
-import { getPlanningById, getTeacherByEmail } from '@/lib/db';
+import { getPlanningById } from '@/lib/db';
 import { compileSemestralWorkbook } from '@/lib/master-workbook-compiler';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import {
   V3ContractUpgradeRequiredError,
   V3EditorialRenderError,
@@ -20,15 +21,14 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher, email: principalEmail } = authGuard.principal;
 
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 401 });
-    }
+    const rateLimited = await enforceRateLimit(request, 'pdf_export', {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const { id } = await params;
     const rawPlanning = await getPlanningById(id);
@@ -68,7 +68,7 @@ export async function GET(
       requiredContract,
       quotaContext: {
         teacherId: teacher.id,
-        teacherEmail: session.user.email,
+        teacherEmail: principalEmail,
         idempotencyKey: request.headers.get('x-idempotency-key') || undefined,
       },
     });

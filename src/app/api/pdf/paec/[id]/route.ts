@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail, getPaecProjectById, mapRawPaecProject } from '@/lib/db';
+import { getPaecProjectById, mapRawPaecProject } from '@/lib/db';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { generatePaecPDF } from '@/lib/paec-pdf-generator';
 import { prepareAndAuditPaecExportWithCatalog } from '@/lib/paec/export-semantic-gate';
 import {
@@ -22,14 +23,14 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher } = authGuard.principal;
+
+    const rateLimited = await enforceRateLimit(request, 'pdf_export', {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const { id } = await params;
     const rawProject = await getPaecProjectById(id, teacher.id);

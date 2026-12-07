@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail, sql } from '@/lib/db';
+import { sql } from '@/lib/db';
+import { guardActiveTeacher } from '@/lib/security/tenant-authz';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { generateCartografiaPDF } from '@/lib/cartografia-pdf-generator';
 import { auditCartografiaProject } from '@/lib/cartografia-quality-gate';
 import {
@@ -20,17 +21,16 @@ export const maxDuration = 60;
 
 type RouteCtx = { params: Promise<{ id: string }> };
 
-export async function GET(_req: NextRequest, { params }: RouteCtx) {
+export async function GET(req: NextRequest, { params }: RouteCtx) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    }
+    const authGuard = await guardActiveTeacher();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher } = authGuard.identity;
 
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const rateLimited = await enforceRateLimit(req, 'pdf_export', {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const { id } = await params;
     const db = sql();

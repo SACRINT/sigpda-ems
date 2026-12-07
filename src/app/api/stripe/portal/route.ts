@@ -1,21 +1,14 @@
 import { NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
 import { createStripePortalSession } from '@/lib/stripe';
 import { sql } from '@/lib/db';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
 import { logger } from '@/lib/logger';
 
-export async function POST(req: Request) {
+export async function POST() {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
-    }
-
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return NextResponse.json({ error: 'Docente no encontrado' }, { status: 404 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher } = authGuard.principal;
 
     // Obtener stripe_customer_id del docente
     const subRows = await sql()`
@@ -40,10 +33,10 @@ export async function POST(req: Request) {
     );
 
     return NextResponse.redirect(portalSession.url, 303);
-  } catch (error: any) {
+  } catch (error: unknown) {
     logger.error('[Stripe Portal] Error:', error);
     return NextResponse.json(
-      { error: error.message || 'Error interno' },
+      { error: 'Error interno al abrir portal de facturación' },
       { status: 500 }
     );
   }

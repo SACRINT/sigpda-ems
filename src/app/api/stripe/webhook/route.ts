@@ -99,7 +99,36 @@ export async function POST(req: Request) {
       case 'checkout.session.completed': {
         const session = event.data.object as Stripe.Checkout.Session;
         if (session.mode !== 'subscription') break;
+        // A8: Solo activar si el pago quedó liquidado (o exento de pago); pagos diferidos (OXXO/SPEI) se activan en async_payment_succeeded
+        if (
+          session.payment_status !== 'paid' &&
+          session.payment_status !== 'no_payment_required'
+        ) {
+          logger.info('[Webhook] Checkout session completed without paid status; deferring activation:', {
+            sessionId: session.id,
+            paymentStatus: session.payment_status,
+          });
+          break;
+        }
         await handleCheckoutCompleted(session);
+        break;
+      }
+
+      // ── Pago asíncrono confirmado (OXXO / transferencia bancaria) ──────────
+      case 'checkout.session.async_payment_succeeded': {
+        const session = event.data.object as Stripe.Checkout.Session;
+        if (session.mode !== 'subscription') break;
+        await handleCheckoutCompleted(session);
+        break;
+      }
+
+      // ── Pago asíncrono fallido ───────────────────────────────────────────
+      case 'checkout.session.async_payment_failed': {
+        const session = event.data.object as Stripe.Checkout.Session;
+        logger.warn('[Webhook] Async checkout payment failed; subscription remains inactive:', {
+          sessionId: session.id,
+          teacherId: session.metadata?.teacher_id,
+        });
         break;
       }
 

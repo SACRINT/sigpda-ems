@@ -83,31 +83,48 @@ export function buscarPlantelPorCct(cct: string | null | undefined): EscuelaCata
   return CATALOGO_BY_CCT.get(limpio) ?? null;
 }
 
+const GENERIC_SUBSTRING_SCHOOL_NAMES = new Set([
+  'BACHILLERATO',
+  'BACHILLERATO GENERAL',
+  'BACHILLERATO GENERAL OFICIAL',
+  'BACHILLERATO GENERAL ESTATAL',
+  'BACHILLERATO DIGITAL',
+  'TELEBACHILLERATO',
+  'TELEBACHILLERATO COMUNITARIO',
+  'COLEGIO DE BACHILLERES',
+  'PREPARATORIA',
+  'PREPARATORIA OFICIAL',
+  'CECYTE',
+  'CONALEP',
+  'CBTIS',
+  'CBTA',
+]);
+
+/**
+ * Busca un plantel de forma inequívoca por nombre en el catálogo oficial SEP.
+ * Si existen múltiples homónimos (p. ej. "Benito Juárez" o "Bachillerato General"),
+ * retorna `null` para evitar sobrescribir el CCT de un plantel con el de otro.
+ */
 export function buscarPlantelPorNombre(nombre: string | null | undefined): EscuelaCatalogo | null {
   const consulta = normalizarNombrePlantel(nombre);
-  if (consulta.length < 5) return null;
+  if (consulta.length < 5 || GENERIC_SUBSTRING_SCHOOL_NAMES.has(consulta)) return null;
 
   const nombres = getNormalizedNameIndex();
 
   const exactos = nombres.filter((c) => c.n === consulta);
-  if (exactos.length > 0) {
-    // Priorizar registros con zona escolar confirmada ante homónimos
-    exactos.sort((a, b) => (b.e.zonaEscolar ? 1 : 0) - (a.e.zonaEscolar ? 1 : 0));
+  if (exactos.length === 1) {
     return exactos[0].e;
+  }
+  if (exactos.length > 1) {
+    return null;
   }
 
   const candidatos = nombres.filter(
     (c) =>
-      (consulta.includes(c.n) && c.n.length >= 5) || (c.n.includes(consulta) && consulta.length >= 5)
+      !GENERIC_SUBSTRING_SCHOOL_NAMES.has(c.n) &&
+      ((consulta.includes(c.n) && c.n.length >= 6) || (c.n.includes(consulta) && consulta.length >= 6))
   );
-  if (candidatos.length === 0) return null;
+  if (candidatos.length !== 1) return null;
 
-  const puntaje = (n: string) => (consulta.includes(n) ? 0 : 1);
-  candidatos.sort(
-    (a, b) =>
-      puntaje(a.n) - puntaje(b.n) ||
-      (b.e.zonaEscolar ? 1 : 0) - (a.e.zonaEscolar ? 1 : 0) ||
-      a.n.length - b.n.length
-  );
   return candidatos[0].e;
 }

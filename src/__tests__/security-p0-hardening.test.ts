@@ -441,6 +441,7 @@ describe('Seguridad P0/P1 — Aceptación Arquitectónica (C-1..C-4, A-1, M-1, M
           object: {
             id: 'cs_test_1',
             mode: 'subscription',
+            payment_status: 'paid',
             customer: 'cus_123',
             subscription: 'sub_123',
             metadata: {

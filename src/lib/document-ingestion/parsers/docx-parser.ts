@@ -13,6 +13,9 @@
 import mammoth from 'mammoth';
 import * as cheerio from 'cheerio';
 import type { IngestedDocument } from '../types';
+import { assertSafeZipArchive } from '@/lib/security/zip-guard';
+
+const MAX_DOCX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
 
 export interface GridCell {
   tableIndex: number;
@@ -211,6 +214,13 @@ export function parseHtmlToNormalizedGrid(rawHtml: string): { grid: GridCell[]; 
 }
 
 export async function parseDocxDocument(buffer: Buffer): Promise<IngestedDocument> {
+  if (buffer.length > MAX_DOCX_UPLOAD_BYTES) {
+    throw new Error('El archivo Word (.docx) excede el límite máximo de 25 MB.');
+  }
+
+  // A6: Inspección del directorio central ZIP antes de inflar con mammoth (anti zip-bomb / zip-slip)
+  assertSafeZipArchive(buffer, { format: 'docx' });
+
   // 1. Extraer a HTML limpio con mammoth
   const htmlResult = await mammoth.convertToHtml(
     { buffer },

@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 /**
  * MarkdownWithMermaid — Fase 11
@@ -8,6 +8,7 @@
 
 import React from 'react';
 import dynamic from 'next/dynamic';
+import { sanitizeMarkdownToSafeHtml } from '@/lib/security/html-sanitizer';
 
 // Lazy load del componente de diagrama para no bloquear el render inicial
 const MermaidDiagram = dynamic(() => import('./MermaidDiagram'), { ssr: false });
@@ -43,28 +44,9 @@ function parseMarkdownSegments(md: string): Segment[] {
   return segments;
 }
 
-/** Convierte Markdown sencillo a HTML (sin librería pesada) */
+/** Convierte Markdown sencillo a HTML escapado de forma segura contra XSS */
 function simpleMarkdownToHtml(md: string): string {
-  return md
-    // Headers
-    .replace(/^#### (.+)$/gm, '<h4 style="font-size:14px;font-weight:700;margin:14px 0 4px;">$1</h4>')
-    .replace(/^### (.+)$/gm, '<h3 style="font-size:15px;font-weight:700;margin:16px 0 6px;color:var(--c-text, #0f172a);">\$1</h3>')
-    .replace(/^## (.+)$/gm, '<h2 style="font-size:16px;font-weight:800;margin:18px 0 8px;color:var(--c-accent-bright, #1d4ed8);">\$1</h2>')
-    .replace(/^# (.+)$/gm, '<h1 style="font-size:18px;font-weight:900;margin:20px 0 10px;color:var(--c-accent-bright, #1d4ed8);">\$1</h1>')
-    // Bold / Italic
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    // Unordered lists
-    .replace(/^[\s]*[-*] (.+)$/gm, '<li style="margin-bottom:4px;">$1</li>')
-    // Ordered lists
-    .replace(/^[\s]*\d+\. (.+)$/gm, '<li style="margin-bottom:4px;">$1</li>')
-    // Horizontal rule
-    .replace(/^---+$/gm, '<hr style="border:none;border-top:1px solid #e2e8f0;margin:16px 0;"/>')
-    // Code inline
-    .replace(/`([^`]+)`/g, '<code style="background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:12px;font-family:monospace;">$1</code>')
-    // Line breaks (double newline = paragraph)
-    .replace(/\n\n/g, '</p><p style="margin:0 0 10px;line-height:1.65;font-size:13.5px;">')
-    .replace(/\n/g, '<br/>');
+  return sanitizeMarkdownToSafeHtml(md);
 }
 
 export default function MarkdownWithMermaid({ markdown }: Props) {

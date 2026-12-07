@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail, sql } from '@/lib/db';
+import { sql } from '@/lib/db';
+import { guardActivePrincipal } from '@/lib/security/tenant-authz';
+import { enforceRateLimit } from '@/lib/security/rate-limiter';
 import { generatePmcDocx, type PmcProject } from '@/lib/pmc-docx-generator';
 import {
   generatePmcDocxMaestro,
@@ -27,15 +28,14 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return new NextResponse('No autorizado', { status: 401 });
-    }
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) return authGuard.response;
+    const { teacher } = authGuard.principal;
 
-    const teacher = await getTeacherByEmail(session.user.email);
-    if (!teacher) {
-      return new NextResponse('Docente no encontrado', { status: 404 });
-    }
+    const rateLimited = await enforceRateLimit(request, 'pdf_export', {
+      userIdentifier: teacher.id,
+    });
+    if (rateLimited) return rateLimited;
 
     const { id } = await params;
     const db = sql();

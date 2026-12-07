@@ -1,19 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
-import { getTeacherByEmail } from '@/lib/db';
 import { loadPaecContext } from '@/lib/paec-context';
+import { assertSchoolScopeAccess, guardActivePrincipal } from '@/lib/security/tenant-authz';
 import { logger } from '@/lib/logger';
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
+    const authGuard = await guardActivePrincipal();
+    if (!authGuard.ok) {
+      return authGuard.response;
+    }
+    const { principal } = authGuard;
+
+    const { searchParams } = new URL(request.url);
+    const requestedCct = (searchParams.get('cct') || principal.cct || '').trim();
+    if (!requestedCct) {
+      return NextResponse.json({ found: false });
     }
 
-    const teacher = await getTeacherByEmail(session.user.email);
-    const { searchParams } = new URL(request.url);
-    const cct = searchParams.get('cct') || teacher?.cct || '';
+    const scope = await assertSchoolScopeAccess(principal, requestedCct, {
+      allowDocenteOwnCct: true,
+    });
+    if (!scope.authorized) {
+      return NextResponse.json(
+        {
+          error: scope.error,
+          ...(scope.code ? { code: scope.code } : {}),
+        },
+        { status: scope.status }
+      );
+    }
+
     const semester = searchParams.get('semester') ? Number(searchParams.get('semester')) : undefined;
     const uacName = searchParams.get('uac') || undefined;
     const totalActivitiesParam = searchParams.get('totalActivities');
@@ -21,10 +37,10 @@ export async function GET(request: NextRequest) {
       ? Number(totalActivitiesParam)
       : undefined;
 
-    const context = await loadPaecContext(cct, {
+    const context = await loadPaecContext(scope.cct, {
       semester,
       uacName,
-      teacherId: teacher?.id,
+      teacherId: principal.id,
       totalCurricularActivities,
     });
 
