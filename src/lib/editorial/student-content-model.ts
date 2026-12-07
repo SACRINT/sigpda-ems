@@ -299,6 +299,25 @@ export const PrintEditionConfigSchema = z.object({
 
 export type PrintEditionConfig = z.infer<typeof PrintEditionConfigSchema>;
 
+export const ChunkRenderFrontmatterSessionSchema = z.object({
+  numero: z.number().int().positive(),
+  titulo: z.string().min(1),
+  objetivo: z.string().min(1),
+});
+
+export const ChunkRenderConfigSchema = z.object({
+  includeCover: z.boolean().default(true),
+  includeFrontmatter: z.boolean().default(true),
+  includeTrailingSections: z.boolean().default(true),
+  startPageNumber: z.number().int().positive().default(1),
+  startSessionNumber: z.number().int().positive().default(1),
+  frontmatterSessions: z.array(ChunkRenderFrontmatterSessionSchema).optional(),
+  chunkIndex: z.number().int().nonnegative().optional(),
+  totalChunks: z.number().int().positive().optional(),
+});
+
+export type ChunkRenderConfig = z.infer<typeof ChunkRenderConfigSchema>;
+
 export interface StudentChapter {
   uac: string;
   bloque: string;
@@ -316,6 +335,7 @@ export interface StudentChapter {
   evaluationSections?: StudentEvaluationSection[];
   projectMaps?: BlockProjectMap[];
   printEdition?: PrintEditionConfig;
+  chunkRender?: ChunkRenderConfig;
   sesiones: StudentSession[];
 }
 
@@ -549,14 +569,16 @@ export const StudentChapterSchema = z.object({
   evaluationSections: z.array(StudentEvaluationSectionSchema).optional(),
   projectMaps: z.array(BlockProjectMapSchema).optional(),
   printEdition: PrintEditionConfigSchema.optional(),
+  chunkRender: ChunkRenderConfigSchema.optional(),
   sesiones: z
     .array(z.union([StudentSessionSchema, LegacyV2StudentSessionSchema]))
     .min(1, 'El capítulo debe contener sesiones'),
 }).superRefine((chapter, ctx) => {
-  // Invariante Load-Bearing anti-F11: continuidad estricta 1..N sin omisiones ni desorden
+  // Invariante Load-Bearing anti-F11: continuidad estricta start..start+N-1 sin omisiones ni desorden
+  const startNum = chapter.chunkRender?.startSessionNumber ?? 1;
   for (let i = 0; i < chapter.sesiones.length; i++) {
     const s = chapter.sesiones[i];
-    const expectedNum = i + 1;
+    const expectedNum = startNum + i;
     if (s.numero !== expectedNum) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

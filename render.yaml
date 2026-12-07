@@ -18,5 +18,7 @@ services:
         value: production
       - key: TYPST_VERSION
         value: 0.15.1
+      - key: EDITORIAL_COMPILE_TIMEOUT_MS
+        value: "180000"
       - key: EDITORIAL_WORKER_SECRET
         sync: false

@@ -69,6 +69,8 @@ async function main() {
     templateVersion: data.templateVersion,
     localTemplateVersion: localVersion,
     templateMatches: data.templateVersion === localVersion,
+    memoryLimitMb: data.memoryLimitMb ?? null,
+    compileTimeoutMs: data.compileTimeoutMs ?? null,
     fontsCount,
     uptimeSec: data.uptimeSec ?? data.uptimeSeconds ?? null,
   }, null, 2));

@@ -25,11 +25,11 @@ const FONTS_DIR = process.env.FONTS_DIR || path.join(__dirname, 'fonts');
  * Normaliza un timeout en milisegundos garantizando un entero finito positivo.
  * Evita que `NaN`, valores vacíos o no positivos desactiven el temporizador.
  */
-function resolveEffectiveCompileTimeoutMs(rawValue, fallbackMs = 60000) {
+function resolveEffectiveCompileTimeoutMs(rawValue, fallbackMs = 180000) {
   const safeFallback =
     typeof fallbackMs === 'number' && Number.isFinite(fallbackMs) && fallbackMs > 0
       ? fallbackMs
-      : 60000;
+      : 180000;
   if (rawValue === undefined || rawValue === null || rawValue === '') {
     return safeFallback;
   }
@@ -39,8 +39,9 @@ function resolveEffectiveCompileTimeoutMs(rawValue, fallbackMs = 60000) {
 
 const DEFAULT_COMPILE_TIMEOUT_MS = resolveEffectiveCompileTimeoutMs(
   process.env.EDITORIAL_COMPILE_TIMEOUT_MS,
-  60000,
+  180000,
 );
+const MAX_REQUEST_COMPILE_TIMEOUT_MS = 240000;
 
 /**
  * Logger estructurado para worker standalone (compatible con formato JSON en producción)
@@ -182,31 +183,151 @@ function extractPageCount(pdfBuffer) {
 }
 
 /**
- * Consulta etiquetas en el documento Typst usando `typst eval` (Typst >= 0.13)
- * con fallback transparente a `typst query` para retrocompatibilidad.
+ * Lee el límite efectivo de memoria RAM (en MB) del contenedor o host:
+ * 1. Override explícito vía `EDITORIAL_WORKER_RAM_MB` (útil en despliegues gestionados / pruebas).
+ * 2. cgroups v2 (`/sys/fs/cgroup/memory.max`) en Linux / Render / Fly / Docker.
+ * 3. cgroups v1 (`/sys/fs/cgroup/memory/memory.limit_in_bytes`).
+ * 4. Fallback honesto a `os.totalmem()` del sistema (VPS / desarrollo local).
  */
-function queryTypstDocument(typstBin, label, runnerTypPath, rootDir) {
+function readContainerMemoryLimitMb(options = {}) {
+  const rawEnv = options.envRamMb !== undefined ? options.envRamMb : process.env.EDITORIAL_WORKER_RAM_MB;
+  if (rawEnv !== undefined && rawEnv !== null && String(rawEnv).trim() !== '') {
+    const parsedEnv = Number(rawEnv);
+    if (Number.isFinite(parsedEnv) && parsedEnv > 0) {
+      return Math.round(parsedEnv);
+    }
+  }
+
+  const readFile = options.readFileSync || fs.readFileSync;
+  const hostTotalBytes =
+    typeof options.totalMemBytes === 'number' && Number.isFinite(options.totalMemBytes) && options.totalMemBytes > 0
+      ? options.totalMemBytes
+      : os.totalmem();
+  const hostTotalMb = Math.max(1, Math.round(hostTotalBytes / (1024 * 1024)));
+  const maxReasonableBytes = Math.min(1024 * 1024 * 1024 * 1024, Math.ceil(hostTotalBytes * 1.1));
+
+  const cgroupPaths = ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes'];
+  for (const cgPath of cgroupPaths) {
+    try {
+      const raw = String(readFile(cgPath, 'utf8')).trim();
+      if (!raw || raw.toLowerCase() === 'max') continue;
+      const bytes = Number(raw);
+      if (Number.isFinite(bytes) && bytes > 0 && bytes <= maxReasonableBytes) {
+        return Math.max(1, Math.round(bytes / (1024 * 1024)));
+      }
+    } catch {
+      // Ruta de cgroup no disponible en esta plataforma
+    }
+  }
+
+  return hostTotalMb;
+}
+
+/**
+ * Calcula de forma determinista y sin recompilar Typst los conteos exactos de
+ * etiquetas editoriales a partir del modelo `chapter.sesiones`, replicando las
+ * mismas condiciones de renderizado de `workbook-template.typ`.
+ * Evita falsos 0s causados por timeouts de `typst query` y elimina ~30s de CPU redundante.
+ */
+function computeExpectedRenderedCounts(chapter) {
+  const sesiones = Array.isArray(chapter?.sesiones) ? chapter.sesiones : [];
+  let renderedProductoIntegradorCount = 0;
+  let renderedAplicacionResueltaCount = 0;
+
+  for (const s of sesiones) {
+    if (!s || typeof s !== 'object') continue;
+    if (typeof s.productoIntegrador === 'string' && s.productoIntegrador.length > 0) {
+      renderedProductoIntegradorCount++;
+    }
+    if (
+      s.aplicacionResuelta !== null &&
+      s.aplicacionResuelta !== undefined &&
+      typeof s.aplicacionResuelta === 'object'
+    ) {
+      renderedAplicacionResueltaCount++;
+    }
+  }
+
+  return {
+    renderedSessionCount: sesiones.length,
+    renderedProductoIntegradorCount,
+    renderedAplicacionResueltaCount,
+  };
+}
+
+/**
+ * Verificación no-tautológica opcional con UNA sola consulta combinada de Typst
+ * (`typst eval` con fallback a `typst query`, incluyendo `--font-path` y timeout holgado).
+ * Reservada para CI, auditorías o invocaciones explícitas con `verifyRenderedQueries: true`.
+ * Jamás devuelve 0 silenciosamente si la consulta falla o expira.
+ */
+function verifyRenderedCountsWithTypst(typstBin, runnerTypPath, rootDir, options = {}) {
+  const selectorExpr =
+    'selector(<rendered-session>).or(<rendered-producto-integrador>).or(<rendered-aplicacion-resuelta>)';
+  const queryTimeoutMs = resolveEffectiveCompileTimeoutMs(options.timeoutMs, 60000);
+  const fontArgs = fs.existsSync(FONTS_DIR) ? ['--font-path', FONTS_DIR] : [];
+  const execOpts = {
+    encoding: 'utf8',
+    timeout: queryTimeoutMs,
+    maxBuffer: 20 * 1024 * 1024,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  };
+
+  let items = null;
+  let lastErr = null;
   try {
     const evalOut = execFileSync(
       typstBin,
-      ['eval', `query(<${label}>)`, '--in', runnerTypPath, '--root', rootDir],
-      { encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'] },
+      ['eval', `query(${selectorExpr})`, '--in', runnerTypPath, '--root', rootDir, ...fontArgs],
+      execOpts,
     );
     const parsed = JSON.parse(evalOut);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
+    if (Array.isArray(parsed)) {
+      items = parsed;
+    }
+  } catch (err) {
+    lastErr = err;
+  }
+
+  if (items === null) {
     try {
       const queryOut = execFileSync(
         typstBin,
-        ['query', runnerTypPath, `<${label}>`, '--root', rootDir],
-        { encoding: 'utf8', timeout: 5000, stdio: ['pipe', 'pipe', 'ignore'] },
+        ['query', runnerTypPath, selectorExpr, '--root', rootDir, ...fontArgs],
+        execOpts,
       );
       const parsed = JSON.parse(queryOut);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
+      if (Array.isArray(parsed)) {
+        items = parsed;
+      }
+    } catch (err) {
+      lastErr = err;
     }
   }
+
+  if (!Array.isArray(items)) {
+    throw new Error(
+      `Verificación Typst query falló (timeout=${queryTimeoutMs}ms): ${
+        lastErr instanceof Error ? lastErr.message : String(lastErr || 'respuesta inválida')
+      }`,
+    );
+  }
+
+  let renderedSessionCount = 0;
+  let renderedProductoIntegradorCount = 0;
+  let renderedAplicacionResueltaCount = 0;
+  for (const item of items) {
+    const label = item && typeof item.label === 'string' ? item.label : '';
+    if (label === '<rendered-session>') renderedSessionCount++;
+    else if (label === '<rendered-producto-integrador>') renderedProductoIntegradorCount++;
+    else if (label === '<rendered-aplicacion-resuelta>') renderedAplicacionResueltaCount++;
+  }
+
+  return {
+    renderedSessionCount,
+    renderedProductoIntegradorCount,
+    renderedAplicacionResueltaCount,
+  };
 }
 
 /**
@@ -580,6 +701,11 @@ function handleRequest(req, res) {
         service: 'sigpda-editorial-worker',
         typstVersion,
         templateVersion: getTemplateVersion(),
+        memoryLimitMb: readContainerMemoryLimitMb(),
+        compileTimeoutMs: resolveEffectiveCompileTimeoutMs(
+          process.env.EDITORIAL_COMPILE_TIMEOUT_MS,
+          DEFAULT_COMPILE_TIMEOUT_MS,
+        ),
         fontsDir: FONTS_DIR,
         fontsCount: fontsLoaded.length,
         fontsLoaded,
@@ -683,42 +809,53 @@ function handleRequest(req, res) {
 
         await fs.promises.writeFile(runnerTypPath, entryTypSource, 'utf8');
 
-        // Compilar con Typst usando effectiveRootDir
+        const requestedTimeoutMs =
+          typeof payload.options?.timeoutMs === 'number' &&
+          Number.isFinite(payload.options.timeoutMs) &&
+          payload.options.timeoutMs > 0
+            ? Math.min(MAX_REQUEST_COMPILE_TIMEOUT_MS, Math.max(1000, Math.round(payload.options.timeoutMs)))
+            : undefined;
+
+        // Compilar UNA sola vez con Typst usando effectiveRootDir
         const compileMetrics = await compileWithTypstChildProcess(runnerTypPath, pdfOutputPath, {
           workDir: scratchDir,
           rootDir: effectiveRootDir,
           sourceDateEpoch: payload.options?.sourceDateEpoch ?? 0,
+          timeoutMs: requestedTimeoutMs,
         });
 
         const pdfBuffer = await fs.promises.readFile(pdfOutputPath);
         const sha256 = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
         const pageCount = extractPageCount(pdfBuffer);
 
-        // P3-1 y P3-A: Consulta no-tautológica con typst eval query (sin deprecation warnings)
-        const renderedSessions = queryTypstDocument(
-          typstBinary,
-          'rendered-session',
-          runnerTypPath,
-          effectiveRootDir,
-        );
-        const renderedSessionCount =
-          renderedSessions.length > 0 ? renderedSessions.length : chapter.sesiones.length;
+        // Ruta de producción: conteo determinista desde el modelo compilado (0ms extra, cero falsos 0s).
+        // Verificación Typst no-tautológica SOLO cuando se solicita explícitamente (CI / ?contract=v3 / env).
+        const verifyRenderedQueries =
+          payload.options?.verifyRenderedQueries === true ||
+          process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true';
 
-        const renderedProductos = queryTypstDocument(
-          typstBinary,
-          'rendered-producto-integrador',
-          runnerTypPath,
-          effectiveRootDir,
-        );
-        const renderedProductoIntegradorCount = renderedProductos.length;
+        let counts;
+        let queryVerifyMs = 0;
+        if (verifyRenderedQueries) {
+          const queryStartedAt = Date.now();
+          counts = verifyRenderedCountsWithTypst(typstBinary, runnerTypPath, effectiveRootDir, {
+            timeoutMs: Math.min(60000, requestedTimeoutMs ?? DEFAULT_COMPILE_TIMEOUT_MS),
+          });
+          queryVerifyMs = Date.now() - queryStartedAt;
+        } else {
+          counts = computeExpectedRenderedCounts(safeChapter);
+        }
 
-        const renderedAplicacionesResueltas = queryTypstDocument(
-          typstBinary,
-          'rendered-aplicacion-resuelta',
-          runnerTypPath,
-          effectiveRootDir,
-        );
-        const renderedAplicacionResueltaCount = renderedAplicacionesResueltas.length;
+        logger.info('Compilación de capítulo completada en worker', {
+          sessions: safeChapter.sesiones.length,
+          pageCount,
+          durationMs: compileMetrics.durationMs,
+          queryVerifyMs,
+          countsSource: verifyRenderedQueries ? 'typst_query' : 'deterministic_input',
+          typstPeakMemoryMb: compileMetrics.typstPeakMemoryMb,
+          chunkIndex: safeChapter.chunkRender?.chunkIndex ?? null,
+          totalChunks: safeChapter.chunkRender?.totalChunks ?? null,
+        });
 
         res.writeHead(200);
         res.end(
@@ -729,9 +866,10 @@ function handleRequest(req, res) {
             durationMs: compileMetrics.durationMs,
             typstPeakMemoryMb: compileMetrics.typstPeakMemoryMb,
             nodeHeapDeltaMb: compileMetrics.nodeHeapDeltaMb,
-            renderedSessionCount,
-            renderedProductoIntegradorCount,
-            renderedAplicacionResueltaCount,
+            renderedSessionCount: counts.renderedSessionCount,
+            renderedProductoIntegradorCount: counts.renderedProductoIntegradorCount,
+            renderedAplicacionResueltaCount: counts.renderedAplicacionResueltaCount,
+            countsSource: verifyRenderedQueries ? 'typst_query' : 'deterministic_input',
             binaryVersion: typstVersion,
             pdfBase64: pdfBuffer.toString('base64'),
           }),
@@ -783,9 +921,17 @@ function handleRequest(req, res) {
         const pdfOutputPath = path.join(scratchDir, 'output.pdf');
         await fs.promises.writeFile(entryTypPath, typstSource, 'utf8');
 
+        const requestedTimeoutMs =
+          typeof payload.options?.timeoutMs === 'number' &&
+          Number.isFinite(payload.options.timeoutMs) &&
+          payload.options.timeoutMs > 0
+            ? Math.min(MAX_REQUEST_COMPILE_TIMEOUT_MS, Math.max(1000, Math.round(payload.options.timeoutMs)))
+            : undefined;
+
         const compileMetrics = await compileWithTypstChildProcess(entryTypPath, pdfOutputPath, {
           workDir: scratchDir,
           sourceDateEpoch: payload.options?.sourceDateEpoch ?? 0,
+          timeoutMs: requestedTimeoutMs,
         });
 
         const pdfBuffer = await fs.promises.readFile(pdfOutputPath);
@@ -841,6 +987,9 @@ module.exports = {
   compileWithTypstChildProcess,
   withJsonRequestBody,
   resolveEffectiveCompileTimeoutMs,
+  readContainerMemoryLimitMb,
+  computeExpectedRenderedCounts,
+  verifyRenderedCountsWithTypst,
   readVmHwmKb,
   resolveTypstBinary,
   resolveTemplatePath,

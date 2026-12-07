@@ -39,12 +39,22 @@ import {
   type EditorialRolloutDecision,
 } from './rollout-policy';
 import { resolveEditorialTemplateVersion } from './template-version';
+import * as workerClient from './worker-client';
 import {
   dispatchToEditorialWorker,
   EditorialWorkerError,
   fetchEditorialWorkerTemplateVersion,
   EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
+  type EditorialWorkerCapabilities,
+  type WorkerCompileResponse,
 } from './worker-client';
+import {
+  buildChunkChapter,
+  computeChunkSessionRanges,
+  mergeChunkPdfBuffers,
+  resolveSemestralCompileMode,
+  type ResolvedSemestralCompileMode,
+} from './semestral-chunker';
 import {
   createEditorialBook,
   getEditorialBookByPlanningAndHash,
@@ -132,6 +142,9 @@ export interface UnifiedEditorialCompileResult {
   contentHash?: string;
   pageCount?: number;
   source?: 'remote_worker' | 'local_fallback';
+  compileMode?: ResolvedSemestralCompileMode;
+  chunkCount?: number;
+  typstPeakMemoryMb?: number | null;
   fallbackReason?: string;
   rolloutDecision?: EditorialRolloutDecision;
   shadowValidated?: boolean;
@@ -393,9 +406,28 @@ export async function compileUnifiedEditorialPdf(
       sesiones: enrichedSessions,
     });
 
-    // Anclar content_hash a la versión real de plantilla en Render (o local si Render no responde)
-    const workerTemplateVersion = await fetchEditorialWorkerTemplateVersion();
-    const templateVersion = workerTemplateVersion ?? resolveEditorialTemplateVersion();
+    // Anclar content_hash a la versión real de plantilla en Render y leer RAM real del worker en una sola llamada /health
+    const workerCapabilities: EditorialWorkerCapabilities =
+      typeof workerClient.fetchEditorialWorkerCapabilities === 'function'
+        ? await workerClient.fetchEditorialWorkerCapabilities()
+        : {
+            templateVersion: await fetchEditorialWorkerTemplateVersion(),
+            memoryLimitMb: null,
+            typstVersion: null,
+            compileTimeoutMs: null,
+          };
+    const templateVersion = workerCapabilities.templateVersion ?? resolveEditorialTemplateVersion();
+    const effectiveTimeoutMs = params.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS;
+    const hasRemoteWorker =
+      typeof workerClient.isRemoteEditorialWorkerConfigured === 'function'
+        ? workerClient.isRemoteEditorialWorkerConfigured()
+        : Boolean(process.env.EDITORIAL_WORKER_URL?.trim());
+    const compileModeResolution = resolveSemestralCompileMode({
+      isSingleBlock,
+      sessionCount: chapter.sesiones.length,
+      workerMemoryLimitMb: workerCapabilities.memoryLimitMb,
+      isRemoteWorker: hasRemoteWorker,
+    });
     const scopeKey = scopeLabel;
     const contentHash = crypto
       .createHash('sha256')
@@ -481,7 +513,7 @@ export async function compileUnifiedEditorialPdf(
         teacherEmail: params.quotaContext.teacherEmail,
         scope: 'pdf_compile',
         resourceId: `${params.planningId}:${scopeKey}`,
-        ttlSeconds: 180,
+        ttlSeconds: Math.max(180, Math.ceil(effectiveTimeoutMs / 1000) + 30),
       });
       if (!lock.acquired) {
         throw new QuotaExceededError({
@@ -512,11 +544,128 @@ export async function compileUnifiedEditorialPdf(
       consumedQuota = quota;
     }
 
-    // 2. Compilar en Render (o typst.exe local en desarrollo)
-    const workerResponse = await dispatchToEditorialWorker(chapter, {
-      timeoutMs: params.timeoutMs ?? EDITORIAL_WORKER_DEFAULT_TIMEOUT_MS,
-      sourceDateEpoch: 0,
-    });
+    // 2. Compilar en Render (o typst.exe local en desarrollo):
+    // - En modo `auto`, si es compendio semestral (>24 sesiones) y el worker reporta < 1200 MB RAM
+    //   (ej. Render Free/Starter 512 MB), compila secuencialmente por bloques (pico ~290 MB c/u)
+    //   y une los PDFs preservando paginación corrida y Producer=Typst.
+    // - Cuando el hosting tiene >= 1200 MB RAM (ej. VPS 4 GB, Fly 2 GB, Render Standard 2 GB),
+    //   conmuta automáticamente a compilación de una sola pasada (`single`).
+    const verifyRenderedQueries = params.requiredContract === 'v3';
+    let workerResponse: WorkerCompileResponse;
+    let chunkCount = 1;
+
+    if (compileModeResolution.mode === 'chunked') {
+      const chunkRanges = computeChunkSessionRanges(
+        chapter,
+        compileModeResolution.maxSessionsPerChunk,
+      );
+      chunkCount = chunkRanges.length;
+      const chunkBuffers: Buffer[] = [];
+      const chunkDeadline = Date.now() + effectiveTimeoutMs;
+      let currentPageNumber = 1;
+      let totalCompileDurationMs = 0;
+      let maxTypstPeakMemoryMb: number | null = null;
+      let totalNodeHeapDeltaMb = 0;
+      let totalRenderedSessions = 0;
+      let totalRenderedProductos = 0;
+      let totalRenderedAplicaciones = 0;
+      let lastBinaryVersion = 'typst 0.15.1';
+      let lastSource: 'remote_worker' | 'local_fallback' = 'remote_worker';
+
+      logger.info('[unified-editorial-compiler] Iniciando compilación semestral por bloques (chunked):', {
+        planningId: params.planningId,
+        scopeKey,
+        sessions: chapter.sesiones.length,
+        chunkCount,
+        reason: compileModeResolution.reason,
+        workerMemoryLimitMb: compileModeResolution.effectiveMemoryLimitMb,
+        timeoutMs: effectiveTimeoutMs,
+        verifyRenderedQueries,
+      });
+
+      for (let chunkIdx = 0; chunkIdx < chunkRanges.length; chunkIdx++) {
+        const range = chunkRanges[chunkIdx]!;
+        const remainingMs = chunkDeadline - Date.now();
+        if (remainingMs < 5000) {
+          throw new EditorialWorkerError(
+            `Presupuesto de tiempo agotado (${effectiveTimeoutMs}ms) antes de compilar bloque ${chunkIdx + 1}/${chunkRanges.length}`,
+            { statusCode: 504, isTimeout: true, isTransient: true, attempts: 1 },
+          );
+        }
+
+        const chunkChapter = buildChunkChapter(chapter, {
+          startIndex: range.startIndex,
+          endIndex: range.endIndex,
+          chunkIndex: chunkIdx,
+          totalChunks: chunkRanges.length,
+          startPageNumber: currentPageNumber,
+        });
+
+        const chunkRes = await dispatchToEditorialWorker(chunkChapter, {
+          timeoutMs: remainingMs,
+          sourceDateEpoch: 0,
+          ...(verifyRenderedQueries ? { verifyRenderedQueries: true } : {}),
+        });
+
+        if (
+          !chunkRes.success ||
+          !chunkRes.pdfBuffer ||
+          chunkRes.pdfBuffer.length < 100 ||
+          !chunkRes.pdfBuffer.subarray(0, 5).equals(Buffer.from('%PDF-'))
+        ) {
+          throw new Error(
+            `Buffer PDF inválido devuelto por el worker editorial en chunk ${chunkIdx + 1}/${chunkRanges.length}`,
+          );
+        }
+
+        chunkBuffers.push(chunkRes.pdfBuffer);
+        currentPageNumber += chunkRes.pageCount;
+        totalCompileDurationMs += chunkRes.durationMs;
+        totalNodeHeapDeltaMb += chunkRes.nodeHeapDeltaMb;
+        totalRenderedSessions += chunkRes.renderedSessionCount;
+        totalRenderedProductos += chunkRes.renderedProductoIntegradorCount;
+        if (typeof chunkRes.renderedAplicacionResueltaCount === 'number') {
+          totalRenderedAplicaciones += chunkRes.renderedAplicacionResueltaCount;
+        }
+        if (
+          typeof chunkRes.typstPeakMemoryMb === 'number' &&
+          Number.isFinite(chunkRes.typstPeakMemoryMb)
+        ) {
+          maxTypstPeakMemoryMb =
+            maxTypstPeakMemoryMb === null
+              ? chunkRes.typstPeakMemoryMb
+              : Math.max(maxTypstPeakMemoryMb, chunkRes.typstPeakMemoryMb);
+        }
+        lastBinaryVersion = chunkRes.binaryVersion || lastBinaryVersion;
+        lastSource = chunkRes.source;
+      }
+
+      const merged = await mergeChunkPdfBuffers(chunkBuffers, {
+        binaryVersion: lastBinaryVersion,
+        title: `${chapter.uac} — ${chapter.bloque}`,
+      });
+
+      workerResponse = {
+        success: true,
+        sha256: merged.sha256,
+        pageCount: merged.pageCount,
+        durationMs: totalCompileDurationMs,
+        typstPeakMemoryMb: maxTypstPeakMemoryMb,
+        nodeHeapDeltaMb: Number(totalNodeHeapDeltaMb.toFixed(2)),
+        renderedSessionCount: totalRenderedSessions,
+        renderedProductoIntegradorCount: totalRenderedProductos,
+        renderedAplicacionResueltaCount: totalRenderedAplicaciones,
+        binaryVersion: lastBinaryVersion,
+        pdfBuffer: merged.pdfBuffer,
+        source: lastSource,
+      };
+    } else {
+      workerResponse = await dispatchToEditorialWorker(chapter, {
+        timeoutMs: effectiveTimeoutMs,
+        sourceDateEpoch: 0,
+        ...(verifyRenderedQueries ? { verifyRenderedQueries: true } : {}),
+      });
+    }
 
     if (
       !workerResponse.success ||
@@ -607,6 +756,11 @@ export async function compileUnifiedEditorialPdf(
             scopeKey,
             sessionCount: chapter.sesiones.length,
             renderedAplicacionResueltaCount: workerResponse.renderedAplicacionResueltaCount ?? null,
+            compileMode: compileModeResolution.mode,
+            chunkCount,
+            workerMemoryLimitMb: compileModeResolution.effectiveMemoryLimitMb,
+            typstPeakMemoryMb: workerResponse.typstPeakMemoryMb ?? null,
+            durationMs: workerResponse.durationMs,
             binaryVersion: workerResponse.binaryVersion,
             source: workerResponse.source,
           },
@@ -633,6 +787,20 @@ export async function compileUnifiedEditorialPdf(
     }
 
     finalEngine = 'typst';
+    logger.info('[unified-editorial-compiler] Compilación editorial Typst completada:', {
+      planningId: params.planningId,
+      scopeKey,
+      engine: finalEngine,
+      compileMode: compileModeResolution.mode,
+      compileModeReason: compileModeResolution.reason,
+      chunkCount,
+      pageCount: workerResponse.pageCount,
+      durationMs: Date.now() - startedAt,
+      workerCompileMs: workerResponse.durationMs,
+      typstPeakMemoryMb: workerResponse.typstPeakMemoryMb ?? null,
+      workerMemoryLimitMb: compileModeResolution.effectiveMemoryLimitMb,
+      source: workerResponse.source,
+    });
     return {
       pdfBuffer: workerResponse.pdfBuffer,
       engine: 'typst',
@@ -640,6 +808,9 @@ export async function compileUnifiedEditorialPdf(
       contentHash,
       pageCount: workerResponse.pageCount,
       source: workerResponse.source,
+      compileMode: compileModeResolution.mode,
+      chunkCount,
+      typstPeakMemoryMb: workerResponse.typstPeakMemoryMb ?? null,
       rolloutDecision: rollout.decision,
       printEdition: Boolean(printEditionNormalized),
     };

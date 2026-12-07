@@ -25,6 +25,8 @@ import {
   compileUnifiedEditorialPdf,
   type UnifiedPdfEngine,
 } from '@/lib/editorial/unified-editorial-compiler';
+import { EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS } from '@/lib/editorial/worker-client';
+import type { ResolvedSemestralCompileMode } from '@/lib/editorial/semestral-chunker';
 import { resolveWorkbookContractVersion } from '@/lib/editorial/student-content-model';
 import type { EditorialRolloutDecision } from '@/lib/editorial/rollout-policy';
 import { validateSemestralGuideQuality, type SemestralValidationOutput } from '@/lib/guide-engine/quality-validator';
@@ -36,6 +38,8 @@ export interface CompileSemestralOptions {
   printEdition?: boolean;
   /** Contrato mínimo exigido (`?contract=v3` en PR 4.7.3). */
   requiredContract?: 'v2' | 'v3';
+  /** Presupuesto de tiempo para compilar el compendio semestral en el worker (default 180_000 ms). */
+  timeoutMs?: number;
   quotaContext?: {
     teacherId: string;
     teacherEmail?: string;
@@ -55,6 +59,7 @@ export async function compileSemestralWorkbook(
   docxEngine?: UnifiedDocxEngine;
   pdf?: Buffer;
   pdfEngine?: UnifiedPdfEngine;
+  pdfCompileMode?: ResolvedSemestralCompileMode;
   pdfRolloutDecision?: EditorialRolloutDecision;
   semestralQuality: SemestralValidationOutput;
 }> {
@@ -90,7 +95,9 @@ export async function compileSemestralWorkbook(
   let docxEngine: UnifiedDocxEngine | undefined;
   let pdfBuffer: Buffer | undefined;
   let pdfEngine: UnifiedPdfEngine | undefined;
+  let pdfCompileMode: ResolvedSemestralCompileMode | undefined;
   let pdfRolloutDecision: EditorialRolloutDecision | undefined;
+  const semestralTimeoutMs = options.timeoutMs ?? EDITORIAL_SEMESTRAL_WORKER_TIMEOUT_MS;
 
   if (format === 'docx') {
     const unifiedDocx = await compileUnifiedEditorialDocx({
@@ -110,10 +117,12 @@ export async function compileSemestralWorkbook(
       fallbackWorkbook: consolidatedBook,
       printEdition: options.printEdition,
       requiredContract: options.requiredContract,
+      timeoutMs: semestralTimeoutMs,
       quotaContext: options.quotaContext,
     });
     pdfBuffer = unified.pdfBuffer;
     pdfEngine = unified.engine;
+    pdfCompileMode = unified.compileMode;
     pdfRolloutDecision = unified.rolloutDecision;
   } else {
     const unifiedDocx = await compileUnifiedEditorialDocx({
@@ -132,10 +141,12 @@ export async function compileSemestralWorkbook(
       fallbackWorkbook: consolidatedBook,
       printEdition: options.printEdition,
       requiredContract: options.requiredContract,
+      timeoutMs: semestralTimeoutMs,
       quotaContext: options.quotaContext,
     });
     pdfBuffer = unified.pdfBuffer;
     pdfEngine = unified.engine;
+    pdfCompileMode = unified.compileMode;
     pdfRolloutDecision = unified.rolloutDecision;
   }
 
@@ -144,6 +155,7 @@ export async function compileSemestralWorkbook(
     docxEngine,
     pdf: pdfBuffer,
     pdfEngine,
+    pdfCompileMode,
     pdfRolloutDecision,
     semestralQuality,
   };

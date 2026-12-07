@@ -62,7 +62,7 @@ export async function GET(
       url.searchParams.get('printEdition') === '1';
     const requiredContract = url.searchParams.get('contract') === 'v3' ? 'v3' : undefined;
 
-    const { pdf, pdfEngine, pdfRolloutDecision } = await compileSemestralWorkbook(id, planning, {
+    const { pdf, pdfEngine, pdfCompileMode, pdfRolloutDecision } = await compileSemestralWorkbook(id, planning, {
       format: 'pdf',
       printEdition,
       requiredContract,
@@ -85,6 +85,7 @@ export async function GET(
         'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
         'Cache-Control': 'no-cache',
         ...(pdfEngine ? { 'X-Editorial-Engine': pdfEngine } : {}),
+        ...(pdfCompileMode ? { 'X-Editorial-Compile-Mode': pdfCompileMode } : {}),
         ...(pdfRolloutDecision ? { 'X-Editorial-Rollout': pdfRolloutDecision } : {}),
         ...(printEdition ? { 'X-Editorial-Print-Edition': 'bleed-3mm' } : {}),
       },

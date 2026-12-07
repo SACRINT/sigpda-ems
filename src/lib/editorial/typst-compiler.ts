@@ -38,6 +38,7 @@ export interface TypstCompileOptions {
   workDir?: string;
   sourceDateEpoch?: number | string;
   keepTempFiles?: boolean;
+  verifyRenderedQueries?: boolean;
 }
 
 export interface TypstCompileResult {
@@ -349,48 +350,50 @@ export async function compileStudentChapter(
       workDir: tempDir,
     });
 
-    let renderedSessionCount: number | undefined;
-    let renderedProductoIntegradorCount: number | undefined;
-    let renderedAplicacionResueltaCount: number | undefined;
-    try {
+    const shouldVerifyQueries =
+      options.verifyRenderedQueries === true || process.env.EDITORIAL_WORKER_VERIFY_QUERIES === 'true';
+
+    let renderedSessionCount = chapter.sesiones.length;
+    let renderedProductoIntegradorCount = chapter.sesiones.filter(
+      (s) => typeof s.productoIntegrador === 'string' && s.productoIntegrador.length > 0,
+    ).length;
+    let renderedAplicacionResueltaCount = chapter.sesiones.filter(
+      (s) => Boolean(s.aplicacionResuelta),
+    ).length;
+
+    if (shouldVerifyQueries) {
       const binary = resolveTypstBinary(options.binaryPath);
-      const { stdout: queryOut } = await execFileAsync(binary, [
-        'query',
-        '--root',
-        effectiveRootDir,
-        typPath,
-        '<rendered-session>',
-      ]);
-      const parsed = JSON.parse(queryOut);
-      if (Array.isArray(parsed)) {
-        renderedSessionCount = parsed.length;
+      const selectorExpr =
+        'selector(<rendered-session>).or(<rendered-producto-integrador>).or(<rendered-aplicacion-resuelta>)';
+      const fontsDir = path.join(/*turbopackIgnore: true*/ repoRoot, 'worker-editorial', 'fonts');
+      const fontArgs = fs.existsSync(fontsDir) ? ['--font-path', fontsDir] : [];
+      let queryItems: Array<{ label?: string }> | null = null;
+      try {
+        const { stdout: evalOut } = await execFileAsync(
+          binary,
+          ['eval', `query(${selectorExpr})`, '--in', typPath, '--root', effectiveRootDir, ...fontArgs],
+          { maxBuffer: 20 * 1024 * 1024 },
+        );
+        const parsed = JSON.parse(evalOut);
+        if (Array.isArray(parsed)) queryItems = parsed;
+      } catch {
+        const { stdout: queryOut } = await execFileAsync(
+          binary,
+          ['query', '--root', effectiveRootDir, ...fontArgs, typPath, selectorExpr],
+          { maxBuffer: 20 * 1024 * 1024 },
+        );
+        const parsed = JSON.parse(queryOut);
+        if (Array.isArray(parsed)) queryItems = parsed;
       }
-
-      const { stdout: prodOut } = await execFileAsync(binary, [
-        'query',
-        '--root',
-        effectiveRootDir,
-        typPath,
-        '<rendered-producto-integrador>',
-      ]);
-      const parsedProd = JSON.parse(prodOut);
-      if (Array.isArray(parsedProd)) {
-        renderedProductoIntegradorCount = parsedProd.length;
+      if (Array.isArray(queryItems)) {
+        renderedSessionCount = queryItems.filter((i) => i?.label === '<rendered-session>').length;
+        renderedProductoIntegradorCount = queryItems.filter(
+          (i) => i?.label === '<rendered-producto-integrador>',
+        ).length;
+        renderedAplicacionResueltaCount = queryItems.filter(
+          (i) => i?.label === '<rendered-aplicacion-resuelta>',
+        ).length;
       }
-
-      const { stdout: appResOut } = await execFileAsync(binary, [
-        'query',
-        '--root',
-        effectiveRootDir,
-        typPath,
-        '<rendered-aplicacion-resuelta>',
-      ]);
-      const parsedAppRes = JSON.parse(appResOut);
-      if (Array.isArray(parsedAppRes)) {
-        renderedAplicacionResueltaCount = parsedAppRes.length;
-      }
-    } catch {
-      // Fallback tolerante si la consulta no está soportada
     }
 
     return {
